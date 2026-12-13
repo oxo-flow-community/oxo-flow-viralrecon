@@ -96,6 +96,15 @@ kraken2_db_name = "human"
 kraken2_variants_host_filter = false
 kraken2_assembly_host_filter = true
 # --- Nextclade dataset (upstream genome config for MN908947.3) ---
+# When left empty, get_nextclade_dataset downloads the dataset pinned by
+# nextclade_dataset_name/tag. When set to a pre-staged dataset directory
+# (bench hosts with air-gapped compute nodes stage one under
+# refdata/viralrecon/), get_nextclade_dataset copies that directory into
+# reference/nextclade_db instead of downloading — the workdir-normalized
+# same treatment additional_annotation gives its user-provided GFF — so
+# every downstream consumer keeps reading reference/nextclade_db unchanged
+# (upstream derives `nextclade_db = params.nextclade_dataset ?:
+# NEXTCLADE_DATASETGET.out`).
 nextclade_dataset = ""
 nextclade_dataset_name = "sars-cov-2"
 nextclade_dataset_tag = "2024-10-17--16-48-48Z"
@@ -445,13 +454,21 @@ conda = "envs/bowtie2.yaml"
 name = "get_nextclade_dataset"
 input = ["reference/genome.fa"]
 output = ["reference/nextclade_db"]
-description = "Download the Nextclade dataset (upstream NEXTCLADE_DATASETGET)"
-when = "!config.skip_consensus && !config.skip_nextclade && config.nextclade_dataset == ''"
+description = "Download the Nextclade dataset, or copy a pre-staged one when config.nextclade_dataset is set (upstream NEXTCLADE_DATASETGET)"
+when = "!config.skip_consensus && !config.skip_nextclade"
 shell = """
-nextclade dataset get \\
-    --name {config.nextclade_dataset_name} \\
-    --tag {config.nextclade_dataset_tag} \\
-    --output-dir {output[0]}
+if [ -n '{config.nextclade_dataset}' ]; then
+    # Pre-staged dataset (air-gapped compute nodes; staged under
+    # BENCH refdata/): normalize it into the workdir path every consumer
+    # reads, exactly like the download branch below populates it.
+    mkdir -p '{output[0]}'
+    cp -r '{config.nextclade_dataset}/.' '{output[0]}/'
+else
+    nextclade dataset get \\
+        --name {config.nextclade_dataset_name} \\
+        --tag {config.nextclade_dataset_tag} \\
+        --output-dir {output[0]}
+fi
 """
 
 [rules.resources]
