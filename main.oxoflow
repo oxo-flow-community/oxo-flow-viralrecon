@@ -911,10 +911,14 @@ description = "Mark (and optionally filter) duplicates with Picard, then index a
 # pre-dedup BAM)
 when = "!config.skip_variants && !config.skip_markduplicates && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
 shell = """
-mkdir -p variants/bowtie2/samtools_stats variants/bowtie2/picard_metrics
+mkdir -p variants/bowtie2/samtools_stats variants/bowtie2/picard_metrics .tmp
+# per-sample TMP_DIR: a shared fixed 'tmp' directory lets concurrent cohort
+# instances contend on Picard's spill files
+tmp=$(mktemp -d .tmp/picard_markdup_{sample}.XXXXXX)
+trap 'rm -rf "$tmp"' EXIT
 # upstream ext.args: --ASSUME_SORTED true --VALIDATION_STRINGENCY LENIENT
 # --TMP_DIR tmp, plus REMOVE_DUPLICATES=true when params.filter_duplicates
-args="--ASSUME_SORTED true --VALIDATION_STRINGENCY LENIENT --TMP_DIR tmp"
+args="--ASSUME_SORTED true --VALIDATION_STRINGENCY LENIENT --TMP_DIR $tmp"
 [ "{config.filter_duplicates}" != "false" ] && args="$args REMOVE_DUPLICATES=true"
 # -Xmx28800M = upstream task.memory.mega * 0.8 (process_medium = 36GB)
 picard \\
@@ -953,10 +957,14 @@ output = [
 description = "Mark (and optionally filter) duplicates with Picard on untrimmed reads (upstream BAM_MARKDUPLICATES_PICARD, metagenomic branch)"
 when = "!config.skip_variants && !config.skip_markduplicates && config.protocol == 'metagenomic' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
 shell = """
-mkdir -p variants/bowtie2/samtools_stats variants/bowtie2/picard_metrics
+mkdir -p variants/bowtie2/samtools_stats variants/bowtie2/picard_metrics .tmp
+# per-sample TMP_DIR: a shared fixed 'tmp' directory lets concurrent cohort
+# instances contend on Picard's spill files
+tmp=$(mktemp -d .tmp/picard_markdup_{sample}.XXXXXX)
+trap 'rm -rf "$tmp"' EXIT
 # upstream ext.args: --ASSUME_SORTED true --VALIDATION_STRINGENCY LENIENT
 # --TMP_DIR tmp, plus REMOVE_DUPLICATES=true when params.filter_duplicates
-args="--ASSUME_SORTED true --VALIDATION_STRINGENCY LENIENT --TMP_DIR tmp"
+args="--ASSUME_SORTED true --VALIDATION_STRINGENCY LENIENT --TMP_DIR $tmp"
 [ "{config.filter_duplicates}" != "false" ] && args="$args REMOVE_DUPLICATES=true"
 # -Xmx28800M = upstream task.memory.mega * 0.8 (process_medium = 36GB)
 picard \\
@@ -1001,12 +1009,16 @@ output = [
 description = "Collect alignment metrics with Picard (upstream PICARD_COLLECTMULTIPLEMETRICS)"
 when = "!config.skip_variants && config.platform != 'nanopore' && !config.skip_picard_metrics && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
 shell = """
-mkdir -p variants/bowtie2/picard_metrics
+mkdir -p variants/bowtie2/picard_metrics .tmp
+# per-sample TMP_DIR: a shared fixed 'tmp' directory lets concurrent cohort
+# instances contend on Picard's spill files
+tmp=$(mktemp -d .tmp/picard_metrics_{sample}.XXXXXX)
+trap 'rm -rf "$tmp"' EXIT
 # -Xmx4800M = upstream task.memory.mega * 0.8 (process_single = 6GB)
 picard \\
     -Xmx4800M \\
     CollectMultipleMetrics \\
-    --VALIDATION_STRINGENCY LENIENT --TMP_DIR tmp \\
+    --VALIDATION_STRINGENCY LENIENT --TMP_DIR "$tmp" \\
     --INPUT {input[0]} \\
     --OUTPUT variants/bowtie2/picard_metrics/{sample}.CollectMultipleMetrics \\
     --REFERENCE_SEQUENCE {input[1]}
@@ -1035,12 +1047,16 @@ description = "Collect alignment metrics with Picard on untrimmed reads (upstrea
 # same canonical picard_metrics outputs as picard_metrics (exclusive gates)
 when = "!config.skip_variants && !config.skip_picard_metrics && config.protocol == 'metagenomic' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
 shell = """
-mkdir -p variants/bowtie2/picard_metrics
+mkdir -p variants/bowtie2/picard_metrics .tmp
+# per-sample TMP_DIR: a shared fixed 'tmp' directory lets concurrent cohort
+# instances contend on Picard's spill files
+tmp=$(mktemp -d .tmp/picard_metrics_{sample}.XXXXXX)
+trap 'rm -rf "$tmp"' EXIT
 # -Xmx4800M = upstream task.memory.mega * 0.8 (process_single = 6GB)
 picard \\
     -Xmx4800M \\
     CollectMultipleMetrics \\
-    --VALIDATION_STRINGENCY LENIENT --TMP_DIR tmp \\
+    --VALIDATION_STRINGENCY LENIENT --TMP_DIR "$tmp" \\
     --INPUT {input[0]} \\
     --OUTPUT variants/bowtie2/picard_metrics/{sample}.CollectMultipleMetrics \\
     --REFERENCE_SEQUENCE {input[1]}
@@ -1564,7 +1580,7 @@ description = "Call intrahost variants with bcftools on primer-trimmed reads (up
 when = "!config.skip_variants && config.variant_caller == 'bcftools' && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
 shell = """
 mkdir -p variants/ivar
-echo "{sample}" > sample_name.list
+echo "{sample}" > {sample}.sample_name.list
 bcftools \\
     mpileup \\
     --fasta-ref {input[1]} \\
@@ -1572,7 +1588,7 @@ bcftools \\
     --annotate FORMAT/AD,FORMAT/ADF,FORMAT/ADR,FORMAT/DP,FORMAT/SP,INFO/AD,INFO/ADF,INFO/ADR \\
     {input[0]} \\
     | bcftools call --output-type v --ploidy 1 --keep-alts --keep-masked-ref --multiallelic-caller --variants-only \\
-    | bcftools reheader --samples sample_name.list \\
+    | bcftools reheader --samples {sample}.sample_name.list \\
     | bcftools view --output-file {output[0]} --output-type z --include 'INFO/DP>=10'
 """
 
@@ -1592,7 +1608,7 @@ description = "Call intrahost variants with bcftools on untrimmed reads (upstrea
 when = "!config.skip_variants && config.protocol == 'metagenomic' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
 shell = """
 mkdir -p variants/ivar
-echo "{sample}" > sample_name.list
+echo "{sample}" > {sample}.sample_name.list
 bcftools \\
     mpileup \\
     --fasta-ref {input[1]} \\
@@ -1600,7 +1616,7 @@ bcftools \\
     --annotate FORMAT/AD,FORMAT/ADF,FORMAT/ADR,FORMAT/DP,FORMAT/SP,INFO/AD,INFO/ADF,INFO/ADR \\
     {input[0]} \\
     | bcftools call --output-type v --ploidy 1 --keep-alts --keep-masked-ref --multiallelic-caller --variants-only \\
-    | bcftools reheader --samples sample_name.list \\
+    | bcftools reheader --samples {sample}.sample_name.list \\
     | bcftools view --output-file {output[0]} --output-type z --include 'INFO/DP>=10'
 """
 
@@ -1758,17 +1774,27 @@ description = "Annotate variants with snpEff, then bgzip/tabix/stats (upstream S
 when = "!config.skip_variants && !config.skip_snpeff && (config.platform == 'nanopore' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)"
 depends_on = ["build_snpeff_db"]
 shell = """
-mkdir -p variants/ivar/snpeff/bcftools_stats
+wd=$(pwd)
+mkdir -p variants/ivar/snpeff/bcftools_stats "$wd/.tmp"
+# snpEff writes fixed-name cwd scratch (snpEff_summary.html, ...); each
+# instance gets a private temp dir with the repo dirs symlinked so relative
+# paths and the recorded SnpEffCmd stay unchanged.
+tmp=$(mktemp -d "$wd/.tmp/snpeff_ann_{sample}.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+ln -s "$wd/variants" "$tmp/variants"
+ln -s "$wd/reference" "$tmp/reference"
+cd "$tmp"
 # heap = machine-effective memory (upstream hardcodes task.memory.giga 36G)
 snpEff \\
     -Xmx{effective_memory_mb}m \\
     genome \\
-    -config $PWD/reference/snpeff.config \\
-    -dataDir $PWD/reference/snpeff_db \\
+    -config "$wd/reference/snpeff.config" \\
+    -dataDir "$wd/reference/snpeff_db" \\
     {input[0]} \\
     -csvStats {output[2]} \\
     > variants/ivar/snpeff/{sample}.snpeff.vcf
-mv snpEff_summary.html {output[3]}
+mv snpEff_summary.html "$wd/{output[3]}"
+cd "$wd"
 bgzip -c -@ {threads} variants/ivar/snpeff/{sample}.snpeff.vcf > {output[0]}
 rm variants/ivar/snpeff/{sample}.snpeff.vcf
 tabix --threads {threads} -p vcf -f {output[0]}
@@ -1897,10 +1923,10 @@ samtools \\
     -a --ignore-overlaps --count-orphans --no-BAQ --max-depth 0 --min-BQ 0 \\
     --reference {input[2]} \\
     {input[0]} \\
-    | awk -v OFS='\\t' '{print $1, $2-1, $2, $4}' | awk '$4 < 10' > lowcov_positions.txt
+    | awk -v OFS='\\t' '{print $1, $2-1, $2, $4}' | awk '$4 < 10' > {sample}.lowcov_positions.txt
 python scripts/make_bed_mask.py \\
     {input[1]} \\
-    lowcov_positions.txt \\
+    {sample}.lowcov_positions.txt \\
     {sample}.coverage.masked.bed
 bedtools \\
     merge \\
@@ -1945,10 +1971,10 @@ samtools \\
     -a --ignore-overlaps --count-orphans --no-BAQ --max-depth 0 --min-BQ 0 \\
     --reference {input[2]} \\
     {input[0]} \\
-    | awk -v OFS='\\t' '{print $1, $2-1, $2, $4}' | awk '$4 < 10' > lowcov_positions.txt
+    | awk -v OFS='\\t' '{print $1, $2-1, $2, $4}' | awk '$4 < 10' > {sample}.lowcov_positions.txt
 python scripts/make_bed_mask.py \\
     {input[1]} \\
-    lowcov_positions.txt \\
+    {sample}.lowcov_positions.txt \\
     {sample}.coverage.masked.bed
 bedtools \\
     merge \\
@@ -2268,7 +2294,12 @@ output = ["variants/ivar/variants_long_table.csv"]
 description = "Create the combined variant long table (upstream BCFTOOLS_QUERY + MAKE_VARIANTS_LONG_TABLE; ivar REF_DP/ALT_DP query format on illumina, AD format with --variant_caller artic_minion on nanopore, per conf/modules_nanopore.config)"
 # upstream VARIANTS_LONG_TABLE runs for both protocols; the bcftools-caller
 # query format and long table live in variants_long_table_bcftools
-when = "!config.skip_variants && !config.skip_variants_long_table && !config.skip_snpeff && config.variant_caller == 'ivar' && config.protocol == 'amplicon' && (config.platform == 'nanopore' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)"
+# The long table aggregates all samples through glob inputs; a {sample}
+# token in `when` fans this rule out per sample, so concurrent instances
+# shared the fixed bcftools_query/snpsift/pangolin staging dirs and the
+# single declared output path. Keep it single-instance (the shell emits a
+# placeholder when the inputs are empty); do not reintroduce {sample} here.
+when = "!config.skip_variants && !config.skip_variants_long_table && !config.skip_snpeff && config.variant_caller == 'ivar' && config.protocol == 'amplicon'"
 depends_on = ["sort_vcf", "snpsift_extract", "pangolin"]
 shell = """
 mkdir -p bcftools_query snpsift pangolin
@@ -2301,9 +2332,8 @@ python scripts/make_variants_long_table.py \\
     --pangolin_dir ./pangolin \\
     --variant_caller "$caller"
 # zero-variant samples: the script silently skips the write when every
-# query table is empty (upstream drops such samples via the
-# zero-variant-sample filter, ported as the platform-conditional
-# regex_extract gate on this rule)
+# query table is empty; emit the empty placeholder so the declared-output
+# contract holds for the single aggregate instance
 [ -f variants_long_table.csv ] || printf "SAMPLE\\n" > variants_long_table.csv
 mv variants_long_table.csv {output[0]}
 """
@@ -2325,7 +2355,9 @@ input = [
 ]
 output = ["variants/ivar/variants_long_table.csv"]
 description = "Create the combined variant long table (upstream BCFTOOLS_QUERY + MAKE_VARIANTS_LONG_TABLE, bcftools-caller query format)"
-when = "!config.skip_variants && !config.skip_variants_long_table && !config.skip_snpeff && (config.variant_caller == 'bcftools' || config.protocol == 'metagenomic') && (config.platform == 'nanopore' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)"
+# single-instance aggregate rule: see variants_long_table (no {sample} in
+# `when`, or the engine fans out per sample onto one declared output path)
+when = "!config.skip_variants && !config.skip_variants_long_table && !config.skip_snpeff && (config.variant_caller == 'bcftools' || config.protocol == 'metagenomic')"
 depends_on = ["norm_vcf_bcftools", "snpsift_extract", "pangolin"]
 shell = """
 mkdir -p bcftools_query snpsift pangolin
@@ -2694,13 +2726,21 @@ output = [
 description = "Visualise the assembly graph with Bandage (upstream BANDAGE_IMAGE, with the upstream GUNZIP_GFA step merged in)"
 when = "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_bandage && (config.assemblers == 'spades' || config.assemblers == 'spades,unicycler' || config.assemblers == 'spades,minia' || config.assemblers == 'spades,unicycler,minia')"
 shell = """
-mkdir -p assembly/spades/rnaviral/bandage
+wd=$(pwd)
+mkdir -p assembly/spades/rnaviral/bandage "$wd/.tmp"
+# per-instance temp dir for the decompressed graph: the spades/unicycler
+# branches share the {sample}.assembly.gfa scratch name when both assemble
+tmp=$(mktemp -d "$wd/.tmp/bandage_{sample}.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+set -e
 # Bandage 0.9.0 reads graphs with plain QFile and detects GFA by first-line
 # content; a .gz input is binary and fails with 'Could not load graph'.
 # Upstream therefore runs GUNZIP_GFA before BANDAGE_IMAGE.
-gzip -cd {input[0]} > {sample}.assembly.gfa
-Bandage image {sample}.assembly.gfa {output[0]} --height 1000
-Bandage image {sample}.assembly.gfa {output[1]} --height 1000
+gzip -cd "$wd/{input[0]}" > "$tmp/{sample}.assembly.gfa"
+cd "$tmp"
+Bandage image {sample}.assembly.gfa "$wd/{output[0]}" --height 1000
+Bandage image {sample}.assembly.gfa "$wd/{output[1]}" --height 1000
+cd "$wd"
 """
 
 [rules.resources]
@@ -2728,20 +2768,26 @@ output = [
 description = "BLAST the assembly scaffolds and filter hits (upstream BLAST_BLASTN + FILTER_BLASTN)"
 when = "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_blast && (config.assemblers == 'spades' || config.assemblers == 'spades,unicycler' || config.assemblers == 'spades,minia' || config.assemblers == 'spades,unicycler,minia')"
 shell = """
-mkdir -p assembly/spades/rnaviral/blastn
-gzip -c -d {input[0]} > {sample}.scaffolds.fa
+wd=$(pwd)
+mkdir -p assembly/spades/rnaviral/blastn "$wd/.tmp"
+# per-instance scratch: fixed tmp.out and the per-sample scaffolds query
+# would otherwise collide with concurrent samples/rules (abacas wrote the
+# same {sample}.scaffolds.fa in the shared workflow cwd)
+tmp=$(mktemp -d "$wd/.tmp/blast_assembly_{sample}.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+gzip -c -d "$wd/{input[0]}" > "$tmp/{sample}.scaffolds.fa"
 DB=`find -L reference/blastdb -name "*.nin" | sed 's/\\.nin$//'`
 [ -z "$DB" ] && DB=`find -L reference/blastdb -name "*.nal" | sed 's/\\.nal$//'`
 echo Using $DB
 blastn \\
     -num_threads {threads} \\
     -db $DB \\
-    -query {sample}.scaffolds.fa \\
+    -query "$tmp/{sample}.scaffolds.fa" \\
     -outfmt '6 stitle staxids std slen qlen qcovs' \\
-    -out {sample}.blastn.txt
-cat {input[4]} {sample}.blastn.txt > {output[0]}
-awk 'BEGIN{OFS="\\t";FS="\\t"}{print $0,$6/$16,$6/$15}' {sample}.blastn.txt | awk 'BEGIN{OFS="\\t";FS="\\t"} $16 > {config.min_contig_length} && $18 > {config.min_perc_contig_aligned} && $1 !~ /phage/ {print $0}' > tmp.out
-cat {input[5]} tmp.out > {output[1]}
+    -out "$tmp/{sample}.blastn.txt"
+cat {input[4]} "$tmp/{sample}.blastn.txt" > {output[0]}
+awk 'BEGIN{OFS="\\t";FS="\\t"}{print $0,$6/$16,$6/$15}' "$tmp/{sample}.blastn.txt" | awk 'BEGIN{OFS="\\t";FS="\\t"} $16 > {config.min_contig_length} && $18 > {config.min_perc_contig_aligned} && $1 !~ /phage/ {print $0}' > "$tmp/filtered.tmp"
+cat {input[5]} "$tmp/filtered.tmp" > {output[1]}
 """
 
 [rules.resources]
@@ -2763,16 +2809,22 @@ description = "Assembly QC with QUAST (upstream QUAST, assembly branch)"
 when = "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_assembly_quast && (config.assemblers == 'spades' || config.assemblers == 'spades,unicycler' || config.assemblers == 'spades,minia' || config.assemblers == 'spades,unicycler,minia')"
 depends_on = ["assemble_spades"]
 shell = """
-mkdir -p quast_inputs
+wd=$(pwd)
+mkdir -p "$wd/.tmp"
+# private staging dir: the per-assembler QUAST rules share the input
+# basenames, so a fixed quast_inputs/ dir would race when several assemblers
+# are enabled
+tmp=$(mktemp -d "$wd/.tmp/quast_assembly.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
 for f in {input[0]}; do
-    gzip -cd "$f" > "quast_inputs/$(basename "$f" .fa.gz).fa"
+    gzip -cd "$f" > "$tmp/$(basename "$f" .fa.gz).fa"
 done
 quast.py \\
     --output-dir {output[0]} \\
     -r {input[1]} \\
     --features {input[2]} \\
     --threads {threads} \\
-    quast_inputs/*.fa
+    "$tmp"/*.fa
 # a real copy, not a symlink: the engine's output validation does not
 # accept symlinked outputs (live: the valid symlink still failed
 # validation), and -f guards the resumption residue
@@ -2801,19 +2853,31 @@ output = [
 description = "Contiguate the assembly against the reference with ABACAS (upstream ABACAS)"
 when = "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_abacas && (config.assemblers == 'spades' || config.assemblers == 'spades,unicycler' || config.assemblers == 'spades,minia' || config.assemblers == 'spades,unicycler,minia')"
 shell = """
+wd=$(pwd)
 mkdir -p assembly/spades/rnaviral/abacas
-gzip -cd {input[0]} > {sample}.scaffolds.fa
+# abacas.pl writes fixed-name scratch files (nucmer.delta,
+# nucmer.filtered.delta, nucmer.tiling, unused_contigs.out, nucmer.error,
+# S*.abacas.*, ...) in its cwd; cohort instances run concurrently on one
+# node, so each gets a private temp dir. The decompressed query keeps its
+# per-sample root path so the absolute paths recorded in nucmer.delta stay
+# identical to earlier runs (and blast_assembly no longer shares that name).
+gzip -cd "$wd/{input[0]}" > "$wd/{sample}.scaffolds.fa"
+tmp=$(mktemp -d "$wd/assembly/spades/rnaviral/abacas/.tmp.{sample}.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+set -e
+cd "$tmp"
 abacas.pl \\
-    -r {input[1]} \\
-    -q {sample}.scaffolds.fa \\
+    -r "$wd/{input[1]}" \\
+    -q "$wd/{sample}.scaffolds.fa" \\
     -m -p nucmer \\
     -o {sample}.abacas
 sort "{sample}.abacas.bin" > "{sample}.abacas.bin.tmp" && mv "{sample}.abacas.bin.tmp" "{sample}.abacas.bin"
-mv {sample}.abacas.bin {output[0]}
-mv nucmer.delta {output[1]}
-mv nucmer.filtered.delta {output[2]}
-mv nucmer.tiling {output[3]}
-mv unused_contigs.out {output[4]}
+mv {sample}.abacas.bin "$wd/{output[0]}"
+mv nucmer.delta "$wd/{output[1]}"
+mv nucmer.filtered.delta "$wd/{output[2]}"
+mv nucmer.tiling "$wd/{output[3]}"
+mv unused_contigs.out "$wd/{output[4]}"
+cd "$wd"
 """
 
 [rules.resources]
@@ -2878,10 +2942,17 @@ output = [
 description = "Visualise the assembly graph with Bandage (upstream BANDAGE_IMAGE, with the upstream GUNZIP_GFA step merged in, unicycler branch)"
 when = "!config.skip_assembly && !config.skip_bandage && (config.assemblers == 'unicycler' || config.assemblers == 'spades,unicycler' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')"
 shell = """
-mkdir -p assembly/unicycler/bandage
-gzip -cd {input[0]} > {sample}.assembly.gfa
-Bandage image {sample}.assembly.gfa {output[0]} --height 1000
-Bandage image {sample}.assembly.gfa {output[1]} --height 1000
+wd=$(pwd)
+mkdir -p assembly/unicycler/bandage "$wd/.tmp"
+# per-instance temp dir for the decompressed graph (see bandage)
+tmp=$(mktemp -d "$wd/.tmp/bandage_unicycler_{sample}.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+set -e
+gzip -cd "$wd/{input[0]}" > "$tmp/{sample}.assembly.gfa"
+cd "$tmp"
+Bandage image {sample}.assembly.gfa "$wd/{output[0]}" --height 1000
+Bandage image {sample}.assembly.gfa "$wd/{output[1]}" --height 1000
+cd "$wd"
 """
 
 [rules.resources]
@@ -2909,20 +2980,24 @@ output = [
 description = "BLAST the assembly scaffolds and filter hits (upstream BLAST_BLASTN + FILTER_BLASTN, unicycler branch)"
 when = "!config.skip_assembly && !config.skip_blast && (config.assemblers == 'unicycler' || config.assemblers == 'spades,unicycler' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')"
 shell = """
-mkdir -p assembly/unicycler/blastn
-gzip -c -d {input[0]} > {sample}.scaffolds.fa
+wd=$(pwd)
+mkdir -p assembly/unicycler/blastn "$wd/.tmp"
+# per-instance scratch (see blast_assembly): private query/tmp.out per run
+tmp=$(mktemp -d "$wd/.tmp/blast_assembly_unicycler_{sample}.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+gzip -c -d "$wd/{input[0]}" > "$tmp/{sample}.scaffolds.fa"
 DB=`find -L reference/blastdb -name "*.nin" | sed 's/\\.nin$//'`
 [ -z "$DB" ] && DB=`find -L reference/blastdb -name "*.nal" | sed 's/\\.nal$//'`
 echo Using $DB
 blastn \\
     -num_threads {threads} \\
     -db $DB \\
-    -query {sample}.scaffolds.fa \\
+    -query "$tmp/{sample}.scaffolds.fa" \\
     -outfmt '6 stitle staxids std slen qlen qcovs' \\
-    -out {sample}.blastn.txt
-cat {input[4]} {sample}.blastn.txt > {output[0]}
-awk 'BEGIN{OFS="\\t";FS="\\t"}{print $0,$6/$16,$6/$15}' {sample}.blastn.txt | awk 'BEGIN{OFS="\\t";FS="\\t"} $16 > {config.min_contig_length} && $18 > {config.min_perc_contig_aligned} && $1 !~ /phage/ {print $0}' > tmp.out
-cat {input[5]} tmp.out > {output[1]}
+    -out "$tmp/{sample}.blastn.txt"
+cat {input[4]} "$tmp/{sample}.blastn.txt" > {output[0]}
+awk 'BEGIN{OFS="\\t";FS="\\t"}{print $0,$6/$16,$6/$15}' "$tmp/{sample}.blastn.txt" | awk 'BEGIN{OFS="\\t";FS="\\t"} $16 > {config.min_contig_length} && $18 > {config.min_perc_contig_aligned} && $1 !~ /phage/ {print $0}' > "$tmp/filtered.tmp"
+cat {input[5]} "$tmp/filtered.tmp" > {output[1]}
 """
 
 [rules.resources]
@@ -2944,16 +3019,22 @@ description = "Assembly QC with QUAST (upstream QUAST, unicycler branch)"
 when = "!config.skip_assembly && !config.skip_assembly_quast && (config.assemblers == 'unicycler' || config.assemblers == 'spades,unicycler' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')"
 depends_on = ["assemble_unicycler"]
 shell = """
-mkdir -p quast_inputs
+wd=$(pwd)
+mkdir -p "$wd/.tmp"
+# private staging dir: the per-assembler QUAST rules share the input
+# basenames, so a fixed quast_inputs/ dir would race when several assemblers
+# are enabled
+tmp=$(mktemp -d "$wd/.tmp/quast_assembly.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
 for f in {input[0]}; do
-    gzip -cd "$f" > "quast_inputs/$(basename "$f" .fa.gz).fa"
+    gzip -cd "$f" > "$tmp/$(basename "$f" .fa.gz).fa"
 done
 quast.py \\
     --output-dir {output[0]} \\
     -r {input[1]} \\
     --features {input[2]} \\
     --threads {threads} \\
-    quast_inputs/*.fa
+    "$tmp"/*.fa
 # a real copy, not a symlink: the engine's output validation does not
 # accept symlinked outputs (live: the valid symlink still failed
 # validation), and -f guards the resumption residue
@@ -2982,19 +3063,27 @@ output = [
 description = "Contiguate the assembly against the reference with ABACAS (upstream ABACAS, unicycler branch)"
 when = "!config.skip_assembly && !config.skip_abacas && (config.assemblers == 'unicycler' || config.assemblers == 'spades,unicycler' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')"
 shell = """
+wd=$(pwd)
 mkdir -p assembly/unicycler/abacas
-gzip -cd {input[0]} > {sample}.scaffolds.fa
+# private temp dir for abacas.pl's fixed-name scratch files (see abacas);
+# branch-specific query name avoids colliding with the spades/minia branches
+gzip -cd "$wd/{input[0]}" > "$wd/{sample}.unicycler.scaffolds.fa"
+tmp=$(mktemp -d "$wd/assembly/unicycler/abacas/.tmp.{sample}.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+set -e
+cd "$tmp"
 abacas.pl \\
-    -r {input[1]} \\
-    -q {sample}.scaffolds.fa \\
+    -r "$wd/{input[1]}" \\
+    -q "$wd/{sample}.unicycler.scaffolds.fa" \\
     -m -p nucmer \\
     -o {sample}.abacas
 sort "{sample}.abacas.bin" > "{sample}.abacas.bin.tmp" && mv "{sample}.abacas.bin.tmp" "{sample}.abacas.bin"
-mv {sample}.abacas.bin {output[0]}
-mv nucmer.delta {output[1]}
-mv nucmer.filtered.delta {output[2]}
-mv nucmer.tiling {output[3]}
-mv unused_contigs.out {output[4]}
+mv {sample}.abacas.bin "$wd/{output[0]}"
+mv nucmer.delta "$wd/{output[1]}"
+mv nucmer.filtered.delta "$wd/{output[2]}"
+mv nucmer.tiling "$wd/{output[3]}"
+mv unused_contigs.out "$wd/{output[4]}"
+cd "$wd"
 """
 
 [rules.resources]
@@ -3018,12 +3107,12 @@ when = "!config.skip_assembly && (config.assemblers == 'minia' || config.assembl
 shell = """
 mkdir -p assembly/minia
 # minia reads a list of input files (upstream module: reads joined by ',')
-echo "{input[0]}" > input_files.txt
-echo "{input[1]}" >> input_files.txt
+echo "{input[0]}" > {sample}.input_files.txt
+echo "{input[1]}" >> {sample}.input_files.txt
 minia \\
     -kmer-size 31 -abundance-min 20 \\
     -nb-cores {threads} \\
-    -in input_files.txt \\
+    -in {sample}.input_files.txt \\
     -out {sample}
 [ $? -eq 0 ] || { echo "minia failed for {sample}" 1>&2; exit 1; }
 # upstream filters empty contig files out of the channels; the port emits
@@ -3060,7 +3149,11 @@ output = [
 description = "BLAST the assembly contigs and filter hits (upstream BLAST_BLASTN + FILTER_BLASTN, minia branch)"
 when = "!config.skip_assembly && !config.skip_blast && (config.assemblers == 'minia' || config.assemblers == 'spades,minia' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')"
 shell = """
-mkdir -p assembly/minia/blastn
+wd=$(pwd)
+mkdir -p assembly/minia/blastn "$wd/.tmp"
+# per-instance scratch (see blast_assembly): private output/tmp.out per run
+tmp=$(mktemp -d "$wd/.tmp/blast_assembly_minia_{sample}.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
 DB=`find -L reference/blastdb -name "*.nin" | sed 's/\\.nin$//'`
 [ -z "$DB" ] && DB=`find -L reference/blastdb -name "*.nal" | sed 's/\\.nal$//'`
 echo Using $DB
@@ -3069,10 +3162,10 @@ blastn \\
     -db $DB \\
     -query {input[0]} \\
     -outfmt '6 stitle staxids std slen qlen qcovs' \\
-    -out {sample}.blastn.txt
-cat {input[4]} {sample}.blastn.txt > {output[0]}
-awk 'BEGIN{OFS="\\t";FS="\\t"}{print $0,$6/$16,$6/$15}' {sample}.blastn.txt | awk 'BEGIN{OFS="\\t";FS="\\t"} $16 > {config.min_contig_length} && $18 > {config.min_perc_contig_aligned} && $1 !~ /phage/ {print $0}' > tmp.out
-cat {input[5]} tmp.out > {output[1]}
+    -out "$tmp/{sample}.blastn.txt"
+cat {input[4]} "$tmp/{sample}.blastn.txt" > {output[0]}
+awk 'BEGIN{OFS="\\t";FS="\\t"}{print $0,$6/$16,$6/$15}' "$tmp/{sample}.blastn.txt" | awk 'BEGIN{OFS="\\t";FS="\\t"} $16 > {config.min_contig_length} && $18 > {config.min_perc_contig_aligned} && $1 !~ /phage/ {print $0}' > "$tmp/filtered.tmp"
+cat {input[5]} "$tmp/filtered.tmp" > {output[1]}
 """
 
 [rules.resources]
@@ -3128,18 +3221,25 @@ output = [
 description = "Contiguate the assembly against the reference with ABACAS (upstream ABACAS, minia branch)"
 when = "!config.skip_assembly && !config.skip_abacas && (config.assemblers == 'minia' || config.assemblers == 'spades,minia' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')"
 shell = """
+wd=$(pwd)
 mkdir -p assembly/minia/abacas
+# private temp dir for abacas.pl's fixed-name scratch files (see abacas)
+tmp=$(mktemp -d "$wd/assembly/minia/abacas/.tmp.{sample}.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+set -e
+cd "$tmp"
 abacas.pl \\
-    -r {input[1]} \\
-    -q {input[0]} \\
+    -r "$wd/{input[1]}" \\
+    -q "$wd/{input[0]}" \\
     -m -p nucmer \\
     -o {sample}.abacas
 sort "{sample}.abacas.bin" > "{sample}.abacas.bin.tmp" && mv "{sample}.abacas.bin.tmp" "{sample}.abacas.bin"
-mv {sample}.abacas.bin {output[0]}
-mv nucmer.delta {output[1]}
-mv nucmer.filtered.delta {output[2]}
-mv nucmer.tiling {output[3]}
-mv unused_contigs.out {output[4]}
+mv {sample}.abacas.bin "$wd/{output[0]}"
+mv nucmer.delta "$wd/{output[1]}"
+mv nucmer.filtered.delta "$wd/{output[2]}"
+mv nucmer.tiling "$wd/{output[3]}"
+mv unused_contigs.out "$wd/{output[4]}"
+cd "$wd"
 """
 
 [rules.resources]
@@ -3161,16 +3261,20 @@ description = "Reconstruct plasmid sequences from the assembly (upstream PLASMID
 # — it only needs the reference fasta (-d) and the assembly scaffolds.
 when = "!config.skip_assembly && !config.skip_plasmidid && (config.assemblers == 'spades' || config.assemblers == 'spades,unicycler' || config.assemblers == 'spades,minia' || config.assemblers == 'spades,unicycler,minia')"
 shell = """
-mkdir -p assembly/spades/rnaviral/plasmidid
-gzip -cd {input[0]} > {sample}.scaffolds.fa
+wd=$(pwd)
+mkdir -p assembly/spades/rnaviral/plasmidid "$wd/.tmp"
+# plasmidID writes a fixed NO_GROUP group dir (plus scratch) in cwd; run each
+# instance in a private temp output dir so concurrent samples cannot collide
+tmp=$(mktemp -d "$wd/.tmp/plasmidid_{sample}.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+gzip -cd "$wd/{input[0]}" > "$tmp/{sample}.scaffolds.fa"
 plasmidID \\
-    -d {input[1]} \\
+    -d "$wd/{input[1]}" \\
     -s {sample} \\
-    -c {sample}.scaffolds.fa \\
+    -c "$tmp/{sample}.scaffolds.fa" \\
     --only-reconstruct -C 47 -S 47 -i 60 --no-trim -k 0.80 \\
-    -o .
-mv NO_GROUP/{sample} assembly/spades/rnaviral/plasmidid/{sample}
-rm -rf NO_GROUP
+    -o "$tmp"
+mv "$tmp/NO_GROUP/{sample}" "$wd/{output[0]}"
 """
 
 [rules.resources]
@@ -3192,16 +3296,19 @@ description = "Reconstruct plasmid sequences from the assembly (upstream PLASMID
 # assembly scaffolds (gunzipped here like upstream GUNZIP_SCAFFOLDS).
 when = "!config.skip_assembly && !config.skip_plasmidid && (config.assemblers == 'unicycler' || config.assemblers == 'spades,unicycler' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')"
 shell = """
-mkdir -p assembly/unicycler/plasmidid
-gzip -cd {input[0]} > {sample}.scaffolds.fa
+wd=$(pwd)
+mkdir -p assembly/unicycler/plasmidid "$wd/.tmp"
+# private temp output dir for plasmidID's fixed NO_GROUP scratch (see plasmidid)
+tmp=$(mktemp -d "$wd/.tmp/plasmidid_unicycler_{sample}.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+gzip -cd "$wd/{input[0]}" > "$tmp/{sample}.scaffolds.fa"
 plasmidID \\
-    -d {input[1]} \\
+    -d "$wd/{input[1]}" \\
     -s {sample} \\
-    -c {sample}.scaffolds.fa \\
+    -c "$tmp/{sample}.scaffolds.fa" \\
     --only-reconstruct -C 47 -S 47 -i 60 --no-trim -k 0.80 \\
-    -o .
-mv NO_GROUP/{sample} assembly/unicycler/plasmidid/{sample}
-rm -rf NO_GROUP
+    -o "$tmp"
+mv "$tmp/NO_GROUP/{sample}" "$wd/{output[0]}"
 """
 
 [rules.resources]
@@ -3223,15 +3330,18 @@ description = "Reconstruct plasmid sequences from the assembly (upstream PLASMID
 # assembly scaffolds (minia contigs are plain .fa, no gunzip needed).
 when = "!config.skip_assembly && !config.skip_plasmidid && (config.assemblers == 'minia' || config.assemblers == 'spades,minia' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')"
 shell = """
-mkdir -p assembly/minia/plasmidid
+wd=$(pwd)
+mkdir -p assembly/minia/plasmidid "$wd/.tmp"
+# private temp output dir for plasmidID's fixed NO_GROUP scratch (see plasmidid)
+tmp=$(mktemp -d "$wd/.tmp/plasmidid_minia_{sample}.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
 plasmidID \\
-    -d {input[1]} \\
+    -d "$wd/{input[1]}" \\
     -s {sample} \\
-    -c {input[0]} \\
+    -c "$wd/{input[0]}" \\
     --only-reconstruct -C 47 -S 47 -i 60 --no-trim -k 0.80 \\
-    -o .
-mv NO_GROUP/{sample} assembly/minia/plasmidid/{sample}
-rm -rf NO_GROUP
+    -o "$tmp"
+mv "$tmp/NO_GROUP/{sample}" "$wd/{output[0]}"
 """
 
 [rules.resources]
