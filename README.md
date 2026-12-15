@@ -22,8 +22,10 @@ ABACAS / plasmidID — any comma-separated combination), and a single
 MultiQC report tying everything together. The repository ships a tiny
 end-to-end fixture (2 samples, 1000 read pairs each, a 6 kb SARS-CoV-2-like
 reference, and stub Kraken2/Pangolin/Freyja databases) so the workflow can be
-exercised without downloading anything; point the `[config]` keys at your own
-data to use it for real.
+exercised without fetching reference data; the only network step on the
+default path is the Nextclade dataset download, which `config.nextclade_dataset`
+can point at a local copy (see Reference data). Point the `[config]` keys at
+your own data to use it for real.
 
 ## Installation
 
@@ -65,9 +67,13 @@ data before running:
   `reference/kraken2_db.tar.gz`)
 - Pangolin data directory (`config.pango_database`) and Freyja barcodes /
   lineages CSVs (`config.freyja_barcodes` / `config.freyja_lineages`)
-- Nextclade dataset: downloaded automatically (`--name sars-cov-2 --tag
-  2024-10-17--16-48-48Z`), or set `config.nextclade_dataset` to a local dataset
-  directory to skip the download
+- Nextclade dataset: downloaded automatically (`nextclade dataset get --name
+  sars-cov-2 --tag 2024-10-17--16-48-48Z`) when `config.nextclade_dataset` is
+  empty (the default). Set `config.nextclade_dataset` (or pass `--arg
+  nextclade_dataset=/path/to/dataset`) to a pre-staged local dataset directory
+  to copy it into `reference/nextclade_db` instead and skip the download; this
+  is required on offline/air-gapped hosts (the live-test bench profile stages
+  one under `refdata/`).
 - paired-end Illumina FASTQs at `<raw_dir>/<sample>_R1.fastq.gz` and
   `<raw_dir>/<sample>_R2.fastq.gz` (`config.raw_dir`), or — with
   `platform = "nanopore"` — ONT reads as `<fastq_dir>/<barcode>XX/reads.fastq.gz`
@@ -106,12 +112,19 @@ the filesystem instead. Place paired-end FASTQ files at
 `S2`). Samples are listed in `[[sample_groups]]`.
 
 Upstream can download its reference, primer scheme, Kraken2 database,
-Pangolin data and Freyja barcodes over the network (profiles/genomes.config
-URLs, `KRAKEN2_BUILD`, `PANGOLIN_UPDATEDATA`, `FREYJA_UPDATE`). The port has no
-network steps: all such inputs are files in the repository, with fixtures
-provided. Reference files must be uncompressed; set `fasta_ends_gz`,
-`gff_ends_gz` or `primer_bed_ends_gz` to `true` to run the equivalent of the
-upstream `GUNZIP_*` steps first.
+Pangolin data, Freyja barcodes and Nextclade dataset over the network
+(profiles/genomes.config URLs, `KRAKEN2_BUILD`, `PANGOLIN_UPDATEDATA`,
+`FREYJA_UPDATE`, `NEXTCLADE_DATASETGET`). The port mirrors every one of those
+network steps under the same defaults: `get_nextclade_dataset` runs `nextclade
+dataset get` on the default path (so a default full run needs network access),
+while the `kraken2_build`, `freyja_update` and `pangolin_updatedata` rules are
+opt-in by leaving `kraken2_db`, `freyja_barcodes`/`freyja_lineages` or
+`pango_database` empty. All other reference inputs are local files, with
+fixtures provided in the repository; on offline/air-gapped hosts point
+`config.nextclade_dataset` at a pre-staged local dataset directory (see
+Reference data) so no network access is needed. Reference files must be
+uncompressed; set `fasta_ends_gz`, `gff_ends_gz` or `primer_bed_ends_gz` to
+`true` to run the equivalent of the upstream `GUNZIP_*` steps first.
 
 ### Configuration
 
@@ -123,6 +136,7 @@ Upstream `params.*` are `[config]` keys with identical defaults:
 | `kraken2_db` | `reference/kraken2_db.tar.gz` | `--kraken2_db` |
 | `kraken2_variants_host_filter` | `false` | `--kraken2_variants_host_filter` |
 | `kraken2_assembly_host_filter` | `true` | `--kraken2_assembly_host_filter` |
+| `nextclade_dataset` | `""` (download the pinned dataset) | `--nextclade_dataset` (local dataset dir; empty downloads) |
 | `nextclade_dataset_name` / `_tag` | `sars-cov-2` / `2024-10-17--16-48-48Z` | `--nextclade_dataset_name/_tag` (MN908947.3 genome config) |
 | `pango_database` | `test/fixtures/refs/pangolin_db` | `--pango_database` |
 | `freyja_barcodes` / `freyja_lineages` | fixture CSV / JSON files | `--freyja_barcodes` / `--freyja_lineages` (freyja boot parses the lineages file as the curated_lineages JSON, so it must stay JSON — the fixture CSV sibling is barcodes-side only) |
@@ -247,7 +261,7 @@ to it in this port:
 | COLLAPSE_PRIMERS | `collapse_primers` | `--left_primer_suffix/--right_primer_suffix`; process_medium label (6c/36 GB/8 h) |
 | BEDTOOLS_GETFASTA | `get_primer_fasta` | `-s -nameOnly` |
 | BOWTIE2_BUILD | `build_bowtie2_index` | `--seed 1 --threads`; process_high label (12c/72 GB/16 h) |
-| NEXTCLADE_DATASETGET | `get_nextclade_dataset` | `--name sars-cov-2 --tag 2024-10-17--16-48-48Z` (v3pl tag of the MN908947.3 genome config); skips when a local `nextclade_dataset` path is set |
+| NEXTCLADE_DATASETGET | `get_nextclade_dataset` | default `nextclade dataset get --name sars-cov-2 --tag 2024-10-17--16-48-48Z --output-dir reference/nextclade_db` (v3pl tag of the MN908947.3 genome config); with `nextclade_dataset` set, copies that local dataset dir into `reference/nextclade_db` instead (offline/staged mode) |
 | BLAST_MAKEBLASTDB | `make_blast_db` | `-parse_seqids -dbtype nucl` |
 | SNPEFF_BUILD | `build_snpeff_db` | `-Xmx12g`, `-gff3`, genomes/genome symlinks, `snpeff.config` echo |
 | MULTIQC | `multiqc` | both passes kept (parse pass + `-e general_stats --ignore *nextclade_clade_mqc.tsv` final pass), `grep -q ">skip_assembly<"` / `>skip_variants<` / `platform=illumina` rm rules, `multiqc_config_illumina.yml`; inputs mirror upstream `ch_multiqc_files` — snpeff `-csvStats` per-sample csv added (SnpEff section), mosdepth fed as genome `global.dist.txt` (distribution plots) + amplicon `all_samples.mosdepth.coverage.tsv` (heatmap), with the genome `summary.txt` additionally kept for the General Stats table (the inert genome coverage.tsv and amplicon per-sample summary.txt are not fed); the runtime-filter reporting half is ported (fail_mapped_reads_mqc.tsv / fail_mapped_samples_mqc.tsv custom content, same headers/rows as upstream `multiqcTsvFromList`, written only when samples fail) |
@@ -310,9 +324,13 @@ nanopore rule set (TDD branch-flip).
 - PICARD_MARKDUPLICATES — `--arg skip_markduplicates=false`
 - PLASMIDID — `--arg skip_plasmidid=false` (no database download; verified
   upstream uses only the reference fasta)
-- network downloads — `kraken2_build` (leave `kraken2_db` empty),
-  `freyja_update` (leave `freyja_barcodes`/`freyja_lineages` empty),
-  `pangolin_updatedata` (leave `pango_database` empty)
+- network downloads — by default `get_nextclade_dataset` (leave
+  `nextclade_dataset` empty); set `nextclade_dataset` to a local dataset
+  directory (e.g. `--arg nextclade_dataset=/path/to/dataset`) to copy a
+  pre-staged dataset instead (offline/air-gapped hosts). Opt-in downloads:
+  `kraken2_build` (leave `kraken2_db` empty), `freyja_update` (leave
+  `freyja_barcodes`/`freyja_lineages` empty), `pangolin_updatedata` (leave
+  `pango_database` empty)
 - ADDITIONAL_ANNOTATION — `--arg additional_annotation=path/to.gff`
 
 Still excluded (see metadata.json): the guppy_basecaller/guppy_barcoder
@@ -436,7 +454,11 @@ bash test/run.sh
 Runs `oxo-flow validate` + `lint` + `dry-run` against the default
 configuration (the repo's fixture samples; nothing is downloaded or
 executed), then flips `platform = "nanopore"` and asserts the nanopore rule
-set appears in the plan (and the illumina-only chains do not).
+set appears in the plan (and the illumina-only chains do not). Cheap offline
+source assertions additionally check that the README's network/Nextclade
+documentation matches the workflow, assembly scratch is per-run
+(`mktemp -d` + `EXIT` trap), in-place `gzip`/`pigz` calls pass `-f`, and no
+changed rule shell masks failures with `|| true`.
 
 ## License
 
