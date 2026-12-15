@@ -5,6 +5,22 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 OXO=${OXO:-oxo-flow}
 
+fail() {
+    echo "FAIL: $*" >&2
+    exit 1
+}
+
+# Print the shell block of the named rule from main.oxoflow (empty if absent).
+rule_shell() {
+    awk -v rule="$1" '
+        $0 == "name = \"" rule "\"" { found = 1; next }
+        found && /^shell = """/ { in_shell = 1; next }
+        in_shell && /^"""$/ { exit }
+        in_shell { print }
+        found && /^\[\[rules\]\]/ { found = 0 }
+    ' main.oxoflow
+}
+
 # The suite asserts `[run` plan states, but oxo-flow's freshness gate skips a
 # rule when its complete output set exists on disk. results/ is gitignored,
 # so leftovers from a previous live run silently flip those assertions on
@@ -24,7 +40,13 @@ echo "==> dry-run with default config"
 grep -Eq "would execute|To execute:" /tmp/oxo-dryrun-$$.txt
 
 echo "==> debug: expanded commands contain no literal {wildcards}"
-"$OXO" debug main.oxoflow 2>&1 | grep -q '{sample}' && { echo "unexpanded wildcards in debug output"; exit 1; } || true
+debug_out=$("$OXO" debug main.oxoflow 2>&1) || {
+    printf '%s\n' "$debug_out"
+    fail "oxo-flow debug exited non-zero"
+}
+if grep -Fq '{sample}' <<< "$debug_out"; then
+    fail "unexpanded wildcards in debug output"
+fi
 
 echo "==> nanopore platform branch (TDD branch-flip)"
 # flip platform to nanopore in a copy INSIDE the repo dir (metadata_file and
@@ -48,6 +70,75 @@ for rule in fastqc_raw fastp align_bowtie2 ivar_trim assemble_spades markduplica
     if grep -E "^[[:space:]]*[0-9]+\. ${rule}" /tmp/oxo-np-$$.txt | grep -q "\[run:"; then
         echo "nanopore plan must not contain illumina rule: $rule"
         exit 1
+    fi
+done
+
+echo "==> README: network steps and Nextclade offline override documented"
+if grep -qi 'no network steps' README.md; then
+    fail "README claims the port has no network steps (Nextclade download exists)"
+fi
+grep -qi 'nextclade dataset: downloaded automatically' README.md \
+    || fail "README does not document the default Nextclade download"
+grep -q 'config.nextclade_dataset' README.md \
+    || fail "README does not document the nextclade_dataset override"
+grep -Eqi 'offline|air-gapped' README.md \
+    || fail "README does not document the offline Nextclade expectation"
+if grep -q 'skips when a local `nextclade_dataset` path is set' README.md; then
+    fail "README still claims get_nextclade_dataset skips when nextclade_dataset is set"
+fi
+net_bullet=$(awk '
+    /^- network downloads/ { inb = 1 }
+    inb && /^- / && !/^- network downloads/ { exit }
+    inb { print }
+' README.md)
+[ -n "$net_bullet" ] || fail "README has no network downloads bullet"
+grep -qi 'nextclade' <<< "$net_bullet" \
+    || fail "README network downloads bullet omits Nextclade"
+
+echo "==> assembly scratch is per-run (mktemp -d + EXIT trap)"
+trap_pat="trap 'rm -rf \"\$tmp\"' EXIT"
+for rule in assemble_spades assemble_unicycler assemble_minia; do
+    body=$(rule_shell "$rule")
+    [ -n "$body" ] || fail "rule $rule has no shell block"
+    grep -q 'mktemp -d' <<< "$body" \
+        || fail "$rule: scratch is not per-run (missing mktemp -d)"
+    grep -Fq "$trap_pat" <<< "$body" \
+        || fail "$rule: missing EXIT trap cleanup"
+    if grep -qE 'mkdir -p \.tmp/(spades|unicycler|minia)_\{sample\}' <<< "$body"; then
+        fail "$rule: fixed scratch dir is reused across runs"
+    fi
+    grep -q 'exit 1' <<< "$body" \
+        || fail "$rule: missing explicit tool-failure exit"
+done
+
+echo "==> compression: in-place gzip/pigz invocations are overwrite-safe"
+bad_gzip=$(awk '
+    /^[[:space:]]*gzip([[:space:]]|$)/ {
+        if ($0 ~ /(^|[[:space:]])-[[:alpha:]]*[cdt]/) next
+        if ($0 !~ /(^|[[:space:]])-[[:alpha:]]*f/) print FILENAME ":" FNR ": " $0
+    }
+' main.oxoflow)
+[ -z "$bad_gzip" ] || fail "in-place gzip without -f: $bad_gzip"
+bad_pigz=$(awk '
+    /^[[:space:]]*pigz([[:space:]]|$)/ && $0 !~ /(^|[[:space:]])-[[:alpha:]]*f/ {
+        print FILENAME ":" FNR ": " $0
+    }
+' main.oxoflow)
+[ -z "$bad_pigz" ] || fail "pigz without -f: $bad_pigz"
+for rule in kraken2 artic_guppyplex; do
+    body=$(rule_shell "$rule")
+    [ -n "$body" ] || fail "rule $rule has no shell block"
+    grep -q '^rm -f ' <<< "$body" \
+        || fail "$rule: does not clear stale scratch before writing"
+done
+
+echo "==> changed rule shells do not mask failures"
+for rule in assemble_spades assemble_unicycler assemble_minia kraken2 artic_guppyplex; do
+    body=$(rule_shell "$rule")
+    grep -q '^set -e$' <<< "$body" \
+        || fail "$rule: missing set -e"
+    if grep -Eq '\|\|[[:space:]]*true' <<< "$body"; then
+        fail "$rule: masks failures with || true"
     fi
 done
 
