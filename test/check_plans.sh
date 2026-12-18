@@ -137,6 +137,12 @@ p=$(plan addannot --arg additional_annotation=reference/genome.gff)
 assert_plan "$p" build_snpeff_db_additional run
 assert_plan "$p" additional_annotation run
 
+echo "==> plan: skip_pangolin=true keeps long tables reachable"
+p=$(plan skip_pangolin --arg skip_pangolin=true)
+assert_plan "$p" variants_long_table run
+assert_plan "$p" pangolin skip
+assert_plan "$p" pangolin_run_updated skip
+
 echo "==> plan: nanopore default"
 p=$(plan np --arg platform=nanopore)
 for rule in barcode_qc_manifest artic_guppyplex kraken2_nanopore nanopore_variants_reads_raw artic_minion vcfuniq_nanopore filter_bam_samtools_nanopore mosdepth_genome_nanopore mosdepth_amplicon_nanopore freyja_variants_nanopore nanoplot collapse_primers; do

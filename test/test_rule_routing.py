@@ -36,6 +36,9 @@ if args[0] == "quickcheck":
     if os.environ.get("STUB_QUICKCHECK_FAIL") == "1":
         ok = False
     sys.exit(0 if ok else 1)
+if args[0] == "view" and "-H" in args:
+    path = args[-1]
+    sys.exit(0 if os.path.exists(path) and os.path.getsize(path) > 0 else 1)
 if args[0] == "view" and "-c" in args:
     print(os.environ.get("STUB_MAPPED", "100"))
     sys.exit(0)
@@ -171,11 +174,17 @@ class AlignBowtie2Tests(RuleShellTestBase):
         self.assert_no_path(outputs[0])
         self.assert_no_path(outputs[1])
 
-    def test_zero_mapped_alignments_fails(self):
+    def test_zero_mapped_alignments_is_valid_not_tool_failure(self):
+        # Upstream keeps a valid header-only BAM and lets min_mapped_reads
+        # gates drop the sample; 0 mapped must not fail the align rule.
         env = self._setup("align_bowtie2")
         env["STUB_MAPPED"] = "0"
-        self.assert_run_fails("align_bowtie2", env_extra=env)
-        self.assert_no_path("variants/bowtie2/S1.bam")
+        env["STUB_BAM_CONTENT"] = "HEADER_ONLY"
+        proc, _, outputs = self.assert_run_ok("align_bowtie2", env_extra=env)
+        self.assertTrue(self.wd.exists(outputs[0]))
+        self.assertTrue(self.wd.exists(outputs[1]))
+        self.assertIn("mapped reads: 0", proc.stderr)
+        self.assertIn("reads; of these", self.wd.read(outputs[1]))
 
     def test_invalid_bam_quickcheck_fails(self):
         env = self._setup("align_bowtie2")

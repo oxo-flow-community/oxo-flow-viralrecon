@@ -82,9 +82,62 @@ class WorkflowStructureTests(unittest.TestCase):
         self.assertIn('--directory "{input[0]}"', RULES["artic_guppyplex"]["shell"])
         self.assertNotIn("dirname {input[0]}", RULES["artic_guppyplex"]["shell"])
         for rule in ("pangolin", "pangolin_run_updated", "nextclade", "plot_base_density"):
-            self.assertIn("mapped.sorted.bam.flagstat", RULES[rule]["when"], rule)
+            # upstream: these consume ARTIC_MINION fasta (filtered by guppyplex
+            # reads only) and are not gated by the mapped-read filter on nanopore
+            self.assertIn("reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads",
+                          RULES[rule]["when"], rule)
+            self.assertNotIn("mapped.sorted.bam.flagstat", RULES[rule]["when"], rule)
+            self.assertNotIn("filter_bam_samtools_nanopore", RULES[rule].get("depends_on", []), rule)
+            # but their illumina branch reads sorted flagstat from bam_sort_index
+            self.assertIn("bam_sort_index", RULES[rule]["depends_on"], rule)
         for rule in ("mosdepth_genome_nanopore", "mosdepth_amplicon_nanopore"):
             self.assertIn("!config.skip_mosdepth", RULES[rule]["when"], rule)
+
+    def test_review_fixes_dependencies_and_literal_globs(self):
+        min_g = "reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads"
+        for rule in ("artic_minion", "vcfuniq_nanopore",
+                     "filter_bam_samtools_nanopore", "bcftools_stats_nanopore"):
+            self.assertIn(min_g, RULES[rule]["when"], rule)
+        for rule in ("mosdepth_genome_nanopore", "mosdepth_amplicon_nanopore",
+                     "freyja_variants_nanopore"):
+            when = RULES[rule]["when"]
+            self.assertIn(min_g, when, rule)
+            self.assertIn("mapped.sorted.bam.flagstat", when, rule)
+            self.assertIn("filter_bam_samtools_nanopore", RULES[rule]["depends_on"], rule)
+        for rule in ("freyja_demix", "freyja_boot",
+                     "freyja_demix_updated", "freyja_boot_updated"):
+            when = RULES[rule]["when"]
+            self.assertIn(min_g, when, rule)
+            self.assertIn("mapped.sorted.bam.flagstat", when, rule)
+            self.assertIn("filter_bam_samtools_nanopore", RULES[rule]["depends_on"], rule)
+        for rule in ("norm_vcf_bcftools", "snpeff_ann", "snpsift_extract"):
+            when = RULES[rule]["when"]
+            self.assertIn("sorted.bam.flagstat", when, rule)
+            self.assertIn("min_mapped_reads", when, rule)
+            if rule in ("norm_vcf_bcftools", "snpeff_ann"):
+                self.assertIn("bam_sort_index", RULES[rule]["depends_on"], rule)
+        for rule in ("snpeff_ann", "snpsift_extract"):
+            when = RULES[rule]["when"]
+            self.assertIn(min_g, when, rule)
+            self.assertIn(r"SN\s*0\s*number\sof\srecords", when, rule)
+        for rule in ("variants_long_table", "variants_long_table_bcftools",
+                     "additional_annotation"):
+            self.assertEqual(RULES[rule].get("optional"), "any", rule)
+            shell = RULES[rule]["shell"]
+            self.assertIn("shopt -s nullglob", shell, rule)
+            self.assertIn("has_glob()", shell, rule)
+            self.assertIn("mkdir -p variants/ivar", shell, rule)
+            self.assertIn('rm -f "$q"', shell, rule)
+            self.assertIn("[ ! -f \"$vcf\" ]", shell, rule)
+            self.assertNotIn('[ -f "$vcf" ] || exit 1', shell, rule)
+        for rule in ("align_bowtie2", "align_bowtie2_hostfiltered"):
+            shell = RULES[rule]["shell"]
+            self.assertIn("samtools view -H", shell, rule)
+            self.assertIn('mapped=$(samtools view -c -F4 "$bam")', shell, rule)
+            self.assertIn("0 mapped alignments is a legitimate", shell, rule)
+            self.assertNotIn("mapped -le 0", shell, rule)
+            self.assertNotIn("mapped <= 0", shell, rule)
+            self.assertNotIn("$mapped\" -le 0", shell, rule)
 
     def test_platform_gates_on_illumina_only_branches(self):
         for name, rule in RULES.items():

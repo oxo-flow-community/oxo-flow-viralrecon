@@ -17,8 +17,9 @@ if args and args[0] == "query":
     vcf = args[-1]
     sample = os.path.basename(vcf).replace(".sorted.vcf.gz", "")
     mode = os.environ.get("STUB_QUERY_MODE", "nonzero")
+    zero_samples = set(filter(None, os.environ.get("STUB_ZERO_SAMPLES", "").split(",")))
     bcftools_mode = os.environ.get("STUB_BCFTOOLS_MODE") == "1"
-    if mode == "zero":
+    if mode == "zero" or sample in zero_samples:
         if bcftools_mode:
             print("#[1]CHROM\t[2]POS\t[3]REF\t[4]ALT\t[5]FILTER\t[6]DP\t[7]AD")
         else:
@@ -113,8 +114,9 @@ if args and args[0] == "query":
     vcf = args[-1]
     sample = os.path.basename(vcf).replace(".sorted.vcf.gz", "")
     mode = os.environ.get("STUB_QUERY_MODE", "nonzero")
+    zero_samples = set(filter(None, os.environ.get("STUB_ZERO_SAMPLES", "").split(",")))
     np_mode = os.environ.get("STUB_NANOPORE_MODE") == "1"
-    if mode == "zero":
+    if mode == "zero" or sample in zero_samples:
         if np_mode:
             print("#[1]CHROM\t[2]POS\t[3]REF\t[4]ALT\t[5]FILTER\t[6]DP\t[7]AD")
         else:
@@ -243,6 +245,66 @@ sys.exit(1)
         self.assert_run_fails("variants_long_table", env_extra=env)
         self.assert_no_path("variants/ivar/variants_long_table.csv")
 
+    def test_zero_variant_unmatched_literal_globs(self):
+        # Only the VCF glob matches; snpsift/pangolin patterns stay literal
+        # unmatched words exactly as the engine supplies them.
+        env = self._setup()
+        env["STUB_QUERY_MODE"] = "zero"
+        for rel in (
+            "variants/ivar/snpeff/S1.snpsift.txt",
+            "variants/ivar/snpeff/S2.snpsift.txt",
+            "variants/ivar/consensus/bcftools/pangolin/S1.pangolin.csv",
+            "variants/ivar/consensus/bcftools/pangolin/S2.pangolin.csv",
+        ):
+            (self.wd.root / rel).unlink()
+        self.wd.set_python(f"#!{PY}\nimport sys\nsys.exit(1)\n")
+        proc, _, outputs = self.assert_run_ok("variants_long_table", env_extra=env)
+        self.assertEqual(self.wd.read(outputs[0]), "SAMPLE\n")
+        self.assertEqual(list(self.tmpdir.iterdir()), [])
+
+    def test_mixed_cohort_zero_variant_sample_pruned(self):
+        env = self._setup()
+        env["STUB_ZERO_SAMPLES"] = "S2"
+        # producers for the zero-variant sample are skipped upstream
+        (self.wd.root / "variants/ivar/snpeff/S2.snpsift.txt").unlink()
+        (self.wd.root / "variants/ivar/consensus/bcftools/pangolin/S2.pangolin.csv").unlink()
+        proc, _, outputs = self.assert_run_ok("variants_long_table", env_extra=env)
+        rows = self._rows(self.wd.root / outputs[0])
+        self.assertEqual([r["SAMPLE"] for r in rows], ["S1"])
+        self.assertAlmostEqual(float(rows[0]["AF"]), 0.40)
+        self.assertEqual(list(self.tmpdir.iterdir()), [])
+
+    def test_skip_pangolin_unmatched_glob_keeps_rows(self):
+        env = self._setup()
+        self.wd.root.joinpath("variants/ivar/consensus/bcftools/pangolin").rename(
+            self.wd.root / "pangolin_off"
+        )
+        proc, _, outputs = self.assert_run_ok("variants_long_table", env_extra=env)
+        rows = self._rows(self.wd.root / outputs[0])
+        self.assertEqual([r["SAMPLE"] for r in rows], ["S1", "S2"])
+        self.assertNotIn("LINEAGE", rows[0])
+        self.assertEqual(list(self.tmpdir.iterdir()), [])
+
+    def test_zero_input_creates_output_dir(self):
+        env = self._setup()
+        import shutil
+        shutil.rmtree(self.wd.root / "variants/ivar")
+        proc, _, outputs = self.assert_run_ok(
+            "variants_long_table",
+            input_override={0: [], 1: [], 2: []},
+            env_extra=env,
+        )
+        self.assertEqual(self.wd.read(outputs[0]), "SAMPLE\n")
+        self.assertTrue((self.wd.root / "variants/ivar").is_dir())
+
+    def test_missing_explicit_input_still_fails(self):
+        env = self._setup()
+        self.assert_run_fails(
+            "variants_long_table",
+            input_override={0: ["variants/ivar/MISSING.sorted.vcf.gz"]},
+            env_extra=env,
+        )
+
 
 class AdditionalAnnotationTests(RuleShellTestBase):
     def _setup(self, platform="illumina"):
@@ -326,6 +388,10 @@ class AdditionalAnnotationTests(RuleShellTestBase):
     def test_zero_variant_placeholder_without_python(self):
         env = self._setup()
         env["STUB_QUERY_MODE"] = "zero"
+        # unmatched literal pangolin glob (zero-variant gate skips producer)
+        self.wd.root.joinpath("variants/ivar/consensus/bcftools/pangolin").rename(
+            self.wd.root / "pangolin_off"
+        )
         self.wd.set_python(f"#!{PY}\nimport sys\nsys.exit(1)\n")
         proc, _, outputs = self.assert_run_ok(
             "additional_annotation",
@@ -333,6 +399,48 @@ class AdditionalAnnotationTests(RuleShellTestBase):
             env_extra=env,
         )
         self.assertEqual(self.wd.read(outputs[0]), "SAMPLE\n")
+        self.assertEqual(list(self.tmpdir.iterdir()), [])
+
+    def test_mixed_cohort_zero_variant_sample_pruned(self):
+        env = self._setup()
+        env["STUB_ZERO_SAMPLES"] = "S2"
+        (self.wd.root / "variants/ivar/consensus/bcftools/pangolin/S2.pangolin.csv").unlink()
+        proc, _, outputs = self.assert_run_ok(
+            "additional_annotation",
+            config={"additional_annotation": "reference/genome.gff"},
+            env_extra=env,
+        )
+        rows = self._rows(self.wd.root / outputs[0])
+        self.assertEqual([r["SAMPLE"] for r in rows], ["S1"])
+        self.assertAlmostEqual(float(rows[0]["AF"]), 0.40)
+        self.assertEqual(list(self.tmpdir.iterdir()), [])
+
+    def test_skip_pangolin_unmatched_glob_keeps_rows(self):
+        env = self._setup()
+        self.wd.root.joinpath("variants/ivar/consensus/bcftools/pangolin").rename(
+            self.wd.root / "pangolin_off"
+        )
+        proc, _, outputs = self.assert_run_ok(
+            "additional_annotation",
+            config={"additional_annotation": "reference/genome.gff"},
+            env_extra=env,
+        )
+        rows = self._rows(self.wd.root / outputs[0])
+        self.assertEqual([r["SAMPLE"] for r in rows], ["S1", "S2"])
+        self.assertNotIn("LINEAGE", rows[0])
+
+    def test_zero_input_creates_output_dir(self):
+        env = self._setup()
+        import shutil
+        shutil.rmtree(self.wd.root / "variants/ivar")
+        proc, _, outputs = self.assert_run_ok(
+            "additional_annotation",
+            config={"additional_annotation": "reference/genome.gff"},
+            input_override={0: [], 4: []},
+            env_extra=env,
+        )
+        self.assertEqual(self.wd.read(outputs[0]), "SAMPLE\n")
+        self.assertTrue((self.wd.root / "variants/ivar").is_dir())
 
     def test_tool_and_python_failures_clear_output(self):
         env = self._setup()

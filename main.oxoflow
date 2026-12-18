@@ -67,9 +67,14 @@
 #   with skip_fastp=true, fastp_passthrough stages the raw reads at the
 #   canonical trimmed paths. The min_mapped_reads flagstat gate is ported
 #   with engine 0.17.2 `regex_extract` (strict `>` on the mapped count parsed
-#   out of `samtools flagstat`), reading the Illumina `sorted.bam.flagstat`
-#   or the nanopore `mapped.sorted.bam.flagstat` on shared downstream rules;
-#   the zero-variant-sample filters are ported as platform-conditional
+#   out of `samtools flagstat`). Upstream nanopore applies this filter only
+#   to consumers of the filtered primertrimmed BAM / consensus fasta
+#   (mosdepth, freyja -> mapped.sorted.bam.flagstat, with
+#   explicit filter_bam_samtools_nanopore dependencies); Pangolin/Nextclade/
+#   plot_base_density consume ARTIC_MINION fasta and are gated only by the
+#   min_guppyplex_reads input filter. Illumina consumers read
+#   `sorted.bam.flagstat` from bam_sort_index (explicit dependency or input
+#   edge). Zero-variant-sample filters are ported as platform-conditional
 #   `regex_extract` gates over the ivar bcftools-stats record count
 #   (nanopore has no upstream zero-variant filter, and the platform check
 #   short-circuits the file read). Residual ungated rules on the variant
@@ -885,11 +890,12 @@ fi
 [ -s "$log" ] || { echo "bowtie2 log is empty" >&2; exit 1; }
 [ -s "$bam" ] || { echo "bowtie2 produced no BAM output" >&2; exit 1; }
 samtools quickcheck "$bam"
+samtools view -H "$bam" > /dev/null
 mapped=$(samtools view -c -F4 "$bam")
-if [ "$mapped" -le 0 ]; then
-    echo "bowtie2 produced no mapped alignments in $bam" >&2
-    exit 1
-fi
+# A valid BAM with 0 mapped alignments is a legitimate per-sample outcome;
+# min_mapped_reads gates drop the sample downstream. Only tool or BAM
+# failures are fatal here.
+echo "bowtie2 mapped reads: $mapped" >&2
 cat "$log" >&2
 mv "$bam" "{output[0]}"
 mv "$log" "{output[1]}"
@@ -952,11 +958,12 @@ fi
 [ -s "$log" ] || { echo "bowtie2 log is empty" >&2; exit 1; }
 [ -s "$bam" ] || { echo "bowtie2 produced no BAM output" >&2; exit 1; }
 samtools quickcheck "$bam"
+samtools view -H "$bam" > /dev/null
 mapped=$(samtools view -c -F4 "$bam")
-if [ "$mapped" -le 0 ]; then
-    echo "bowtie2 produced no mapped alignments in $bam" >&2
-    exit 1
-fi
+# A valid BAM with 0 mapped alignments is a legitimate per-sample outcome;
+# min_mapped_reads gates drop the sample downstream. Only tool or BAM
+# failures are fatal here.
+echo "bowtie2 mapped reads: $mapped" >&2
 cat "$log" >&2
 mv "$bam" "{output[0]}"
 mv "$log" "{output[1]}"
@@ -1511,7 +1518,8 @@ output = ["variants/freyja/demix/{sample}.tsv"]
 description = "Deconvolute the sample lineage mixture with Freyja (upstream FREYJA_DEMIX)"
 # upstream runs FREYJA_DEMIX for both protocols; when either database path is
 # empty the freyja_demix_updated rule (fed by freyja_update) takes over
-when = "!config.skip_variants && !config.skip_freyja && config.freyja_barcodes != '' && config.freyja_lineages != ''"
+when = "!config.skip_variants && !config.skip_freyja && config.freyja_barcodes != '' && config.freyja_lineages != '' && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads))"
+depends_on = ["filter_bam_samtools_nanopore"]
 shell = """
 mkdir -p variants/freyja/demix
 # same zero-variant guard as freyja_boot: freyja demix degenerates on
@@ -1555,7 +1563,8 @@ output = [
     "variants/freyja/bootstrap/{sample}_summarized.csv",
 ]
 description = "Bootstrap the lineage assignment with Freyja (upstream FREYJA_BOOT)"
-when = "!config.skip_variants && !config.skip_freyja && !config.skip_freyja_boot && config.freyja_barcodes != '' && config.freyja_lineages != ''"
+when = "!config.skip_variants && !config.skip_freyja && !config.skip_freyja_boot && config.freyja_barcodes != '' && config.freyja_lineages != '' && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads))"
+depends_on = ["filter_bam_samtools_nanopore"]
 shell = """
 mkdir -p variants/freyja/bootstrap
 # zero-variant samples: freyja boot degenerates on an empty mutation
@@ -1632,8 +1641,8 @@ input = [
 ]
 output = ["variants/freyja/demix/{sample}.tsv"]
 description = "Deconvolute the sample lineage mixture with the downloaded Freyja DB (upstream FREYJA_DEMIX after FREYJA_UPDATE)"
-when = "!config.skip_variants && !config.skip_freyja && (config.freyja_barcodes == '' || config.freyja_lineages == '')"
-depends_on = ["freyja_update"]
+when = "!config.skip_variants && !config.skip_freyja && (config.freyja_barcodes == '' || config.freyja_lineages == '') && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads))"
+depends_on = ["freyja_update", "filter_bam_samtools_nanopore"]
 shell = """
 mkdir -p variants/freyja/demix
 # same zero-variant guard as freyja_demix (upstream drops such samples)
@@ -1676,8 +1685,8 @@ output = [
     "variants/freyja/bootstrap/{sample}_summarized.csv",
 ]
 description = "Bootstrap the lineage assignment with the downloaded Freyja DB (upstream FREYJA_BOOT after FREYJA_UPDATE)"
-when = "!config.skip_variants && !config.skip_freyja && !config.skip_freyja_boot && (config.freyja_barcodes == '' || config.freyja_lineages == '')"
-depends_on = ["freyja_update"]
+when = "!config.skip_variants && !config.skip_freyja && !config.skip_freyja_boot && (config.freyja_barcodes == '' || config.freyja_lineages == '') && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads))"
+depends_on = ["freyja_update", "filter_bam_samtools_nanopore"]
 shell = """
 mkdir -p variants/freyja/bootstrap
 # zero-variant guard: same rationale as freyja_boot (live: IndexError
@@ -1998,7 +2007,8 @@ description = "Split multi-allelic sites, sort, index and collect stats (upstrea
 # to the canonical variants/ivar/{sample}.sorted.vcf.gz so snpeff_ann,
 # consensus_filter_bcftools and variants_long_table_bcftools are shared with
 # the ivar-caller branch. Runs for both protocols (the orig vcf is canonical).
-when = "!config.skip_variants && (config.variant_caller == 'bcftools' || config.protocol == 'metagenomic') && config.platform != 'nanopore'"
+when = "!config.skip_variants && (config.variant_caller == 'bcftools' || config.protocol == 'metagenomic') && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
+depends_on = ["bam_sort_index"]
 shell = """
 set -euo pipefail
 mkdir -p variants/ivar
@@ -2040,8 +2050,8 @@ output = [
     "variants/ivar/snpeff/bcftools_stats/{sample}.snpeff.bcftools_stats.txt",
 ]
 description = "Annotate variants with snpEff, then bgzip/tabix/stats (upstream SNPEFF_ANN + VCF_BGZIP_TABIX_STATS)"
-when = "!config.skip_variants && !config.skip_snpeff && (config.platform == 'nanopore' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)"
-depends_on = ["build_snpeff_db"]
+when = "!config.skip_variants && !config.skip_snpeff && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0))"
+depends_on = ["build_snpeff_db", "bam_sort_index"]
 shell = """
 wd=$(pwd)
 mkdir -p variants/ivar/snpeff/bcftools_stats "$wd/.tmp"
@@ -2083,7 +2093,7 @@ name = "snpsift_extract"
 input = ["variants/ivar/snpeff/{sample}.snpeff.vcf.gz"]
 output = ["variants/ivar/snpeff/{sample}.snpsift.txt"]
 description = "Extract annotation fields with SnpSift (upstream SNPSIFT_EXTRACTFIELDS)"
-when = "!config.skip_variants && !config.skip_snpeff && (config.platform == 'nanopore' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)"
+when = "!config.skip_variants && !config.skip_snpeff && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0))"
 shell = """
 # heap = machine-effective memory (upstream hardcodes task.memory.giga 36G)
 SnpSift \\
@@ -2446,8 +2456,8 @@ description = "Assign lineages with Pangolin (upstream PANGOLIN_RUN)"
 # upstream PANGOLIN_RUN uses pango_database when set and PANGOLIN_UPDATEDATA
 # otherwise; when pango_database is empty the pangolin_run_updated rule
 # (fed by pangolin_updatedata) takes over
-when = "!config.skip_consensus && !config.skip_pangolin && config.pango_database != '' && ((config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads) || (config.platform == 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads)) && (config.platform == 'nanopore' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)"
-depends_on = ["artic_minion"]
+when = "!config.skip_consensus && !config.skip_pangolin && config.pango_database != '' && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0))"
+depends_on = ["artic_minion", "bam_sort_index"]
 shell = """
 mkdir -p variants/ivar/consensus/bcftools/pangolin
 export XDG_CACHE_HOME=/tmp/.cache
@@ -2497,8 +2507,8 @@ name = "pangolin_run_updated"
 input = ["variants/ivar/consensus/bcftools/{sample}.consensus.fa", "reference/pangolin_db"]
 output = ["variants/ivar/consensus/bcftools/pangolin/{sample}.pangolin.csv"]
 description = "Assign lineages with the downloaded Pangolin data dir (upstream PANGOLIN_RUN after PANGOLIN_UPDATEDATA)"
-when = "!config.skip_consensus && !config.skip_pangolin && config.pango_database == '' && ((config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads) || (config.platform == 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads)) && (config.platform == 'nanopore' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)"
-depends_on = ["pangolin_updatedata", "artic_minion"]
+when = "!config.skip_consensus && !config.skip_pangolin && config.pango_database == '' && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0))"
+depends_on = ["pangolin_updatedata", "artic_minion", "bam_sort_index"]
 shell = """
 mkdir -p variants/ivar/consensus/bcftools/pangolin
 export XDG_CACHE_HOME=/tmp/.cache
@@ -2522,8 +2532,8 @@ name = "nextclade"
 input = ["variants/ivar/consensus/bcftools/{sample}.consensus.fa", "reference/nextclade_db"]
 output = ["variants/ivar/consensus/bcftools/nextclade/{sample}.csv"]
 description = "Assign clades with Nextclade (upstream NEXTCLADE_RUN)"
-when = "!config.skip_consensus && !config.skip_nextclade && ((config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads) || (config.platform == 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads)) && (config.platform == 'nanopore' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)"
-depends_on = ["get_nextclade_dataset", "artic_minion"]
+when = "!config.skip_consensus && !config.skip_nextclade && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0))"
+depends_on = ["get_nextclade_dataset", "artic_minion", "bam_sort_index"]
 shell = """
 mkdir -p variants/ivar/consensus/bcftools/nextclade
 nextclade \\
@@ -2553,8 +2563,8 @@ output = [
     "variants/ivar/consensus/bcftools/base_qc/{sample}.consensus.ACTG_density.pdf",
 ]
 description = "Plot consensus base density (upstream PLOT_BASE_DENSITY)"
-when = "!config.skip_consensus && !config.skip_consensus_plots && ((config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads) || (config.platform == 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads)) && (config.platform == 'nanopore' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)"
-depends_on = ["artic_minion"]
+when = "!config.skip_consensus && !config.skip_consensus_plots && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0))"
+depends_on = ["artic_minion", "bam_sort_index"]
 shell = """
 mkdir -p variants/ivar/consensus/bcftools/base_qc
 Rscript scripts/plot_base_density.r \\
@@ -2628,9 +2638,11 @@ description = "Create the combined variant long table (upstream BCFTOOLS_QUERY +
 # emitted only after verifying that every current query table has zero rows.
 when = "!config.skip_variants && !config.skip_variants_long_table && !config.skip_snpeff && config.variant_caller == 'ivar' && config.protocol == 'amplicon'"
 depends_on = ["sort_vcf", "snpsift_extract", "pangolin"]
+optional = "any"
 shell = """
 set -euo pipefail
 root="$PWD"
+mkdir -p variants/ivar
 rm -f variants_long_table.csv "{output[0]}"
 # legacy fixed staging dirs from older runs: never read them again
 rm -rf bcftools_query snpsift pangolin
@@ -2643,6 +2655,12 @@ abspath() {
         *) printf '%s/%s\\n' "$root" "$1" ;;
     esac
 }
+has_glob() {
+    case "$1" in
+        *"*"*|*"?"*|*"["*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
 if [ "{config.platform}" = "nanopore" ]; then
     # nanopore: modules_nanopore.config swaps BCFTOOLS_QUERY to the AD
     # format and MAKE_VARIANTS_LONG_TABLE to --variant_caller artic_minion
@@ -2652,8 +2670,16 @@ else
     qfmt='%CHROM\\t%POS\\t%REF\\t%ALT\\t%FILTER\\t[%DP\\t]\\t[%REF_DP\\t]\\t[%ALT_DP\\t]\\n'
     caller=ivar
 fi
+# The engine substitutes pattern inputs as literal glob words (it does not
+# expand them); nullglob turns an unmatched pattern (e.g. zero variants or
+# skip_pangolin) into an empty array instead of a literal path.
+shopt -s nullglob
 for vcf in {input[0]}; do
-    [ -f "$vcf" ] || { echo "missing input VCF: $vcf" >&2; exit 1; }
+    [ -n "$vcf" ] || continue
+    if [ ! -f "$vcf" ]; then
+        if has_glob "$vcf"; then continue; fi
+        echo "missing input VCF: $vcf" >&2; exit 1
+    fi
     s=$(basename "$vcf" .sorted.vcf.gz)
     bcftools query \\
         -H -f "$qfmt" \\
@@ -2661,27 +2687,53 @@ for vcf in {input[0]}; do
         > "$tmp/bcftools_query/${s}.bcftools_query.txt"
 done
 for txt in {input[1]}; do
-    [ -f "$txt" ] || { echo "missing input SnpSift table: $txt" >&2; exit 1; }
+    [ -n "$txt" ] || continue
+    if [ ! -f "$txt" ]; then
+        if has_glob "$txt"; then continue; fi
+        echo "missing input SnpSift table: $txt" >&2; exit 1
+    fi
     s=$(basename "$txt" .snpsift.txt)
     ln -sf "$(abspath "$txt")" "$tmp/snpsift/${s}.snpsift.txt"
 done
 for csv in {input[2]}; do
-    [ -f "$csv" ] || { echo "missing input Pangolin table: $csv" >&2; exit 1; }
+    [ -n "$csv" ] || continue
+    if [ ! -f "$csv" ]; then
+        if has_glob "$csv"; then continue; fi
+        echo "missing input Pangolin table: $csv" >&2; exit 1
+    fi
     ln -sf "$(abspath "$csv")" "$tmp/pangolin/$(basename "$csv")"
 done
-# A zero-variant cohort is verified by counting data rows (lines not
-# starting with '#' from `bcftools query -H`) across the current query tables.
+# Zero-variant samples are dropped from the long-table channel upstream;
+# count data rows (lines not starting with '#' from `bcftools query -H`)
+# per sample and prune empty query + annotation entries so the sample sets
+# handed to make_variants_long_table.py stay consistent (mixed cohorts).
 data_rows=0
 for q in "$tmp"/bcftools_query/*.bcftools_query.txt; do
     [ -e "$q" ] || continue
     n=$(awk '!/^#/ {n++} END {print n+0}' "$q")
     data_rows=$((data_rows + n))
+    if [ "$n" -eq 0 ]; then
+        s=$(basename "$q" .bcftools_query.txt)
+        rm -f "$q" "$tmp/snpsift/${s}.snpsift.txt" "$tmp/pangolin/${s}.pangolin.csv"
+    fi
 done
 if [ "$data_rows" -eq 0 ]; then
     # verified zero-input/zero-variant condition: emit the legacy empty
     # placeholder so the declared-output contract holds
     printf 'SAMPLE\\n' > "$tmp/variants_long_table.csv"
 else
+    # prune annotation links that have no corresponding current query file
+    # (e.g. skipped producers in a mixed cohort or a stale glob expansion)
+    for f in "$tmp"/snpsift/*.snpsift.txt; do
+        [ -e "$f" ] || continue
+        s=$(basename "$f" .snpsift.txt)
+        [ -e "$tmp/bcftools_query/${s}.bcftools_query.txt" ] || rm -f "$f"
+    done
+    for f in "$tmp"/pangolin/*.pangolin.csv; do
+        [ -e "$f" ] || continue
+        s=$(basename "$f" .pangolin.csv)
+        [ -e "$tmp/bcftools_query/${s}.bcftools_query.txt" ] || rm -f "$f"
+    done
     (cd "$tmp" && python "$root/scripts/make_variants_long_table.py" \\
         --bcftools_query_dir "$tmp/bcftools_query" \\
         --snpsift_dir "$tmp/snpsift" \\
@@ -2720,9 +2772,11 @@ description = "Create the combined variant long table (upstream BCFTOOLS_QUERY +
 # `when`, or the engine fans out per sample onto one declared output path)
 when = "!config.skip_variants && !config.skip_variants_long_table && !config.skip_snpeff && config.platform != 'nanopore' && (config.variant_caller == 'bcftools' || config.protocol == 'metagenomic')"
 depends_on = ["norm_vcf_bcftools", "snpsift_extract", "pangolin"]
+optional = "any"
 shell = """
 set -euo pipefail
 root="$PWD"
+mkdir -p variants/ivar
 rm -f variants_long_table.csv "{output[0]}"
 # legacy fixed staging dirs from older runs: never read them again
 rm -rf bcftools_query snpsift pangolin
@@ -2735,9 +2789,22 @@ abspath() {
         *) printf '%s/%s\\n' "$root" "$1" ;;
     esac
 }
+has_glob() {
+    case "$1" in
+        *"*"*|*"?"*|*"["*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
 qfmt='%CHROM\\t%POS\\t%REF\\t%ALT\\t%FILTER\\t[%DP\\t]\\t[%AD\\t]\\n'
+# The engine passes pattern inputs as literal glob words; nullglob turns
+# unmatched patterns into empty arrays (zero variants / skip_pangolin).
+shopt -s nullglob
 for vcf in {input[0]}; do
-    [ -f "$vcf" ] || { echo "missing input VCF: $vcf" >&2; exit 1; }
+    [ -n "$vcf" ] || continue
+    if [ ! -f "$vcf" ]; then
+        if has_glob "$vcf"; then continue; fi
+        echo "missing input VCF: $vcf" >&2; exit 1
+    fi
     s=$(basename "$vcf" .sorted.vcf.gz)
     bcftools query \\
         -H -f "$qfmt" \\
@@ -2745,12 +2812,20 @@ for vcf in {input[0]}; do
         > "$tmp/bcftools_query/${s}.bcftools_query.txt"
 done
 for txt in {input[1]}; do
-    [ -f "$txt" ] || { echo "missing input SnpSift table: $txt" >&2; exit 1; }
+    [ -n "$txt" ] || continue
+    if [ ! -f "$txt" ]; then
+        if has_glob "$txt"; then continue; fi
+        echo "missing input SnpSift table: $txt" >&2; exit 1
+    fi
     s=$(basename "$txt" .snpsift.txt)
     ln -sf "$(abspath "$txt")" "$tmp/snpsift/${s}.snpsift.txt"
 done
 for csv in {input[2]}; do
-    [ -f "$csv" ] || { echo "missing input Pangolin table: $csv" >&2; exit 1; }
+    [ -n "$csv" ] || continue
+    if [ ! -f "$csv" ]; then
+        if has_glob "$csv"; then continue; fi
+        echo "missing input Pangolin table: $csv" >&2; exit 1
+    fi
     ln -sf "$(abspath "$csv")" "$tmp/pangolin/$(basename "$csv")"
 done
 data_rows=0
@@ -2758,10 +2833,24 @@ for q in "$tmp"/bcftools_query/*.bcftools_query.txt; do
     [ -e "$q" ] || continue
     n=$(awk '!/^#/ {n++} END {print n+0}' "$q")
     data_rows=$((data_rows + n))
+    if [ "$n" -eq 0 ]; then
+        s=$(basename "$q" .bcftools_query.txt)
+        rm -f "$q" "$tmp/snpsift/${s}.snpsift.txt" "$tmp/pangolin/${s}.pangolin.csv"
+    fi
 done
 if [ "$data_rows" -eq 0 ]; then
     printf 'SAMPLE\\n' > "$tmp/variants_long_table.csv"
 else
+    for f in "$tmp"/snpsift/*.snpsift.txt; do
+        [ -e "$f" ] || continue
+        s=$(basename "$f" .snpsift.txt)
+        [ -e "$tmp/bcftools_query/${s}.bcftools_query.txt" ] || rm -f "$f"
+    done
+    for f in "$tmp"/pangolin/*.pangolin.csv; do
+        [ -e "$f" ] || continue
+        s=$(basename "$f" .pangolin.csv)
+        [ -e "$tmp/bcftools_query/${s}.bcftools_query.txt" ] || rm -f "$f"
+    done
     (cd "$tmp" && python "$root/scripts/make_variants_long_table.py" \\
         --bcftools_query_dir "$tmp/bcftools_query" \\
         --snpsift_dir "$tmp/snpsift" \\
@@ -2868,9 +2957,11 @@ output = ["variants/ivar/additional_variants_long_table.csv"]
 description = "Annotate variants with the additional GFF and build its long table (upstream ADDITIONAL_ANNOTATION subworkflow: SNPEFF_ANN + VCF_BGZIP_TABIX_STATS + SNPSIFT_EXTRACTFIELDS + BCFTOOLS_QUERY + MAKE_VARIANTS_LONG_TABLE_ADDITIONAL)"
 when = "config.additional_annotation != ''"
 depends_on = ["build_snpeff_db_additional"]
+optional = "any"
 shell = """
 set -euo pipefail
 root="$PWD"
+mkdir -p variants/ivar
 rm -f additional_variants_long_table.csv "{output[0]}"
 # legacy fixed staging/output dirs from older runs: never read them again
 rm -rf bcftools_query_additional snpsift_additional pangolin_additional variants/ivar/additional_annotation
@@ -2881,6 +2972,12 @@ abspath() {
     case "$1" in
         /*) printf '%s\\n' "$1" ;;
         *) printf '%s/%s\\n' "$root" "$1" ;;
+    esac
+}
+has_glob() {
+    case "$1" in
+        *"*"*|*"?"*|*"["*) return 0 ;;
+        *) return 1 ;;
     esac
 }
 if [ "{config.platform}" = "nanopore" ]; then
@@ -2896,10 +2993,17 @@ else
 fi
 db_dir=$(abspath "{input[2]}")
 snp_eff_cfg=$(abspath "{input[3]}")
+# Pattern inputs arrive as literal glob words (the engine does not expand
+# them); nullglob handles zero-variant cohorts and skip_pangolin cleanly.
+shopt -s nullglob
 # snpEff on every sample's canonical sorted vcf (upstream SNPEFF_ANN +
 # VCF_BGZIP_TABIX_STATS merged; same commands as snpeff_ann)
 for vcf in {input[0]}; do
-    [ -f "$vcf" ] || { echo "missing input VCF: $vcf" >&2; exit 1; }
+    [ -n "$vcf" ] || continue
+    if [ ! -f "$vcf" ]; then
+        if has_glob "$vcf"; then continue; fi
+        echo "missing input VCF: $vcf" >&2; exit 1
+    fi
     vcf_abs=$(abspath "$vcf")
     s=$(basename "$vcf" .sorted.vcf.gz)
     (cd "$tmp/work" && snpEff \\
@@ -2939,19 +3043,40 @@ for vcf in {input[0]}; do
         > "$tmp/bcftools_query/${s}.bcftools_query.txt"
 done
 for csv in {input[4]}; do
-    [ -f "$csv" ] || { echo "missing input Pangolin table: $csv" >&2; exit 1; }
+    [ -n "$csv" ] || continue
+    if [ ! -f "$csv" ]; then
+        if has_glob "$csv"; then continue; fi
+        echo "missing input Pangolin table: $csv" >&2; exit 1
+    fi
     ln -sf "$(abspath "$csv")" "$tmp/pangolin/$(basename "$csv")"
 done
+# Drop zero-variant samples from the query/annotation sets consistently
+# (mixed cohorts): count data rows per query table, prune empty samples and
+# any annotation links without a surviving query file.
 data_rows=0
 for q in "$tmp"/bcftools_query/*.bcftools_query.txt; do
     [ -e "$q" ] || continue
     n=$(awk '!/^#/ {n++} END {print n+0}' "$q")
     data_rows=$((data_rows + n))
+    if [ "$n" -eq 0 ]; then
+        s=$(basename "$q" .bcftools_query.txt)
+        rm -f "$q" "$tmp/snpsift/${s}.snpsift.txt" "$tmp/pangolin/${s}.pangolin.csv"
+    fi
 done
 if [ "$data_rows" -eq 0 ]; then
     # verified zero-input/zero-variant condition: emit the placeholder only
     printf 'SAMPLE\\n' > "$tmp/additional_variants_long_table.csv"
 else
+    for f in "$tmp"/snpsift/*.snpsift.txt; do
+        [ -e "$f" ] || continue
+        s=$(basename "$f" .snpsift.txt)
+        [ -e "$tmp/bcftools_query/${s}.bcftools_query.txt" ] || rm -f "$f"
+    done
+    for f in "$tmp"/pangolin/*.pangolin.csv; do
+        [ -e "$f" ] || continue
+        s=$(basename "$f" .pangolin.csv)
+        [ -e "$tmp/bcftools_query/${s}.bcftools_query.txt" ] || rm -f "$f"
+    done
     (cd "$tmp" && python "$root/scripts/make_variants_long_table.py" \\
         --bcftools_query_dir "$tmp/bcftools_query" \\
         --snpsift_dir "$tmp/snpsift" \\
@@ -4269,7 +4394,7 @@ output = [
     "variants/ivar/{sample}.sorted.vcf.gz.tbi",
 ]
 description = "Uniq the ARTIC pass VCF (upstream VCFLIB_VCFUNIQ + merged TABIX_TABIX; envs/vcflib.yaml)"
-when = "config.platform == 'nanopore'"
+when = "config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads"
 shell = """
 set -euo pipefail
 mkdir -p variants/ivar
@@ -4299,7 +4424,7 @@ name = "bcftools_stats_nanopore"
 input = ["variants/ivar/{sample}.sorted.vcf.gz"]
 output = ["variants/bcftools_stats/{sample}.bcftools.stats.txt"]
 description = "bcftools stats on the nanopore VCF (upstream BCFTOOLS_STATS)"
-when = "config.platform == 'nanopore'"
+when = "config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads"
 shell = """
 mkdir -p variants/bcftools_stats
 bcftools stats {input[0]} > {output[0]}
@@ -4324,7 +4449,7 @@ output = [
     "variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.idxstats",
 ]
 description = "Filter mapped reads and collect stats (upstream FILTER_BAM_SAMTOOLS)"
-when = "config.platform == 'nanopore'"
+when = "config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads"
 shell = """
 set -euo pipefail
 mkdir -p variants/bowtie2/samtools_stats
@@ -4362,7 +4487,8 @@ output = [
     "variants/mosdepth/{sample}.reference.mosdepth.summary.txt",
 ]
 description = "Genome-wide coverage on the primertrimmed bam (upstream MOSDEPTH genome mode)"
-when = "!config.skip_mosdepth && config.platform == 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
+when = "!config.skip_mosdepth && config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
+depends_on = ["filter_bam_samtools_nanopore"]
 shell = """
 mkdir -p variants/mosdepth
 mosdepth --threads {threads} --by 500 --quantize 0:1:10:30:100 --flag 0 variants/mosdepth/{sample}.reference {input[0]}
@@ -4384,8 +4510,8 @@ output = [
     "variants/mosdepth/all_samples_amplicon_coverage_mqc.tsv",
 ]
 description = "Amplicon coverage on the primertrimmed bam (upstream MOSDEPTH amplicon mode)"
-when = "!config.skip_mosdepth && config.platform == 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
-depends_on = ["collapse_primers"]
+when = "!config.skip_mosdepth && config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
+depends_on = ["collapse_primers", "filter_bam_samtools_nanopore"]
 shell = """
 mkdir -p variants/mosdepth
 mosdepth --threads {threads} --by {input[2]} --flag 0 variants/mosdepth/{sample}.amplicon {input[0]}
@@ -4407,7 +4533,8 @@ output = [
     "variants/freyja/variants/{sample}.depth.tsv",
 ]
 description = "Freyja variant calling on the primertrimmed bam (upstream FREYJA VARIANTS)"
-when = "config.platform == 'nanopore' && !config.skip_variants && !config.skip_freyja && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
+when = "config.platform == 'nanopore' && !config.skip_variants && !config.skip_freyja && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
+depends_on = ["filter_bam_samtools_nanopore"]
 shell = """
 mkdir -p variants/freyja/variants
 freyja \\

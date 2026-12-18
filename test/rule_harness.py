@@ -85,14 +85,11 @@ class RuleWorkdir:
                 # the barcode directory / fastq_dir) to the shell
                 inputs.append([self._sub_basic(item.get("path", ""), cfg, subs)])
                 continue
+            # The real engine passes pattern inputs as literal glob words; it
+            # does not expand them. Keep them literal here so shell-level
+            # nullglob/unmatched handling is actually exercised.
             expanded = self._sub_basic(item, cfg, subs)
-            if any(ch in expanded for ch in "*?["):
-                matches = sorted(
-                    str(p.relative_to(self.root)) for p in self.root.glob(expanded)
-                )
-                inputs.append(matches)
-            else:
-                inputs.append([expanded])
+            inputs.append([expanded])
         outputs = []
         for idx, item in enumerate(rule.get("output", [])):
             if output_override and idx in output_override:

@@ -4,6 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 OXO=${OXO:-oxo-flow}
+PYTHON=${PYTHON:-python3}
 
 fail() {
     echo "FAIL: $*" >&2
@@ -147,7 +148,9 @@ for rule in assemble_spades assemble_unicycler assemble_minia kraken2 artic_gupp
 done
 
 echo "==> executed script and rule-shell tests (numeric, branch, failure-injection, rerun)"
-PYTHON=${PYTHON:-python3}
 "$PYTHON" -m unittest discover -s test -p 'test_*.py' -v
+
+echo "==> real-engine minimal execution tests (literal globs, gates, dependencies)"
+OXO="$OXO" "$PYTHON" test/check_engine_runs.py
 
 echo "PASS"

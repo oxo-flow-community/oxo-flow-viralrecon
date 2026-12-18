@@ -350,9 +350,9 @@ nanopore rule set (TDD branch-flip).
 
 Still excluded (see metadata.json): the guppy_basecaller/guppy_barcoder
 commercial ONT GPU tools (reads must be basecalled before the workflow;
-structural) and the remaining runtime-filter DROPS — the `min_mapped_reads`
-flagstat gate and the zero-variant-sample filters (their reporting half is
-ported inside the multiqc rule — see deviations).
+structural). The upstream runtime channel filters (fastp empty reads,
+`min_mapped_reads`, zero-variant samples) are ported as when gates with their
+reporting half inside the multiqc rule — see deviations.
 
 ### Documented deviations
 
@@ -372,28 +372,45 @@ approximation; none silently change results:
    operator. (Negative equality gates were rejected as incorrect:
    `!= 'spades'` would wrongly enable `minia` for
    `assemblers = 'spades,unicycler'`.)
-2. **Runtime-filter DROPS are partially ported (engine 0.17.0 `when`
-   runtime functions).** The upstream fastp filter (drop samples with 0
-   reads after trimming, wrapped in `if (!params.skip_fastp)`) IS ported:
-   the consumers of the selected reads (`kraken2`, `align_bowtie2`,
-   `align_bowtie2_hostfiltered`, `assembly_fastq`, `assembly_kraken2_reads`)
-   carry a `(config.skip_fastp || reads_count('fastp/{sample}_1.fastp.fastq.gz') > 0)`
+2. **Runtime-filter DROPS are ported per sample through engine `when`
+   runtime functions (engine 0.21.2+; `reads_count` and `regex_extract`).**
+   The upstream fastp filter (drop samples with 0 reads after trimming,
+   wrapped in `if (!params.skip_fastp)`) IS ported: the consumers of the
+   selected reads (`kraken2`, `align_bowtie2`, `align_bowtie2_hostfiltered`,
+   `assembly_fastq`, `assembly_kraken2_reads`) carry a
+   `(config.skip_fastp || reads_count('fastp/{sample}_1.fastp.fastq.gz') > 0)`
    gate, matching upstream's per-sample channel drop with the same
    short-circuit; when `skip_fastp=true`, `fastp_passthrough` stages the raw
    reads at the canonical path so this gate does not skip the downstream
-   chain. The `min_mapped_reads` flagstat gate (a strict `>` on the
-   mapped count parsed out of samtools flagstat text) and the
-   zero-variant-sample filters still run in Nextflow channel code with no
-   engine equivalent — a sample cannot be dropped mid-DAG from a flagstat
-   regex or a `bcftools stats` record count. The reporting half IS ported:
+   chain. The `min_mapped_reads` flagstat gate (strict `>` on the mapped count
+   parsed out of samtools flagstat text) is ported on the Illumina consumers
+   (`ivar_trim`, markduplicates, picard, mosdepth, Freyja, call/consensus,
+   `norm_vcf_bcftools`, `snpeff_ann`/`snpsift_extract`,
+   Pangolin/Nextclade/base-density), reading `sorted.bam.flagstat` from
+   `bam_sort_index` via an explicit dependency or input edge. On nanopore it
+   applies only to consumers of the filtered primertrimmed BAM
+   (`mosdepth_genome_nanopore`, `mosdepth_amplicon_nanopore`,
+   `freyja_variants_nanopore`, Freyja demix/boot) with explicit
+   `filter_bam_samtools_nanopore` dependencies; Pangolin/Nextclade/base-density
+   consume ARTIC_MINION fasta and are gated only by `min_guppyplex_reads`.
+   Zero-variant samples are gated by a `regex_extract` over
+   `variants/ivar/{sample}.bcftools_stats.txt` on `snpeff_ann`,
+   `snpsift_extract`, the consensus rules, Pangolin and Nextclade/base-density
+   (platform-conditional because nanopore has no upstream zero-variant
+   filter). Long-table rules prune zero-row per-sample queries at runtime and
+   emit the placeholder only when no data remain (`optional = "any"` keeps the
+   rules reachable when a producer is when-gated off). iVar still emits a
+   placeholder-header VCF for a zero-variant sample (`ivar_to_vcf`), and
+   bcftools `norm_vcf_bcftools` still consumes a header-only VCF rather than
+   being dropped before norm. Residual ungated aggregate rules:
+   `quast_consensus`, `nextclade_clade_mqc`. The reporting half IS ported:
    the multiqc rule regenerates upstream's custom-content TSVs
    (`fail_mapped_reads_mqc.tsv` from the fastp JSONs, `fail_mapped_samples_mqc.tsv`
    from the Bowtie2 flagstats, same headers/rows as `multiqcTsvFromList`),
    written only when samples fail. `min_mapped_reads` config feeds that
    flagstat comparison. Placeholder artifacts (`: > {sample}.scaffolds.fa`
    etc.) stand in where upstream would drop an empty assembly from the
-   channel; zero-variant samples keep flowing downstream with a
-   placeholder-header VCF (see `ivar_to_vcf`).
+   channel.
 3. **MarkDuplicates does not replace `ch_bam`.** Upstream
    `BAM_MARKDUPLICATES_PICARD` swaps `ch_bam` so mosdepth, picard metrics and
    variant calling all consume the marked BAM. The port publishes the marked
@@ -447,8 +464,8 @@ approximation; none silently change results:
     passes `--un-gz`/`--un-conc-gz` to Bowtie2 when
     `params.save_unaligned=true` (publishing unmapped FASTQs under
     `variants/bowtie2/unmapped/`); the port keeps the key for config parity
-    but emits no optional unmapped FASTQ (documented no-op; see
-    `test/run.sh` key-lint allowlist). `save_reference` is likewise a
+    but emits no optional unmapped FASTQ (documented no-op; see the
+    config-key lint in `test/test_static_workflow.py`). `save_reference` is likewise a
     publish-only upstream flag; reference files feed every rule and always
     publish. This is unrelated to Kraken2 unclassified reads (controlled by
     the `kraken2_*_host_filter` flags). (`save_ivar_trimmed_bam` does not
@@ -493,11 +510,26 @@ approximation; none silently change results:
     4-line FASTQ + gzip integrity, and no longer uses `|| true`.
     `vcfuniq_nanopore` runs `vcfuniq | bgzip | tabix` as upstream (the port's
     undocumented `bcftools norm/view` steps needed bcftools, which
-    `envs/vcflib.yaml` does not pin). The shared Pangolin/Nextclade/base-density
-    rules read the nanopore `{sample}.mapped.sorted.bam.flagstat` gate on
-    nanopore (upstream `ch_filtered_bam_nanopore` is gated on the mapped
-    flagstat, not the Illumina `sorted.bam.flagstat`), and the nanopore
-    mosdepth rules honour `skip_mosdepth`. Assembly rules (`assemble_unicycler`,
+    `envs/vcflib.yaml` does not pin). Upstream's nanopore `min_mapped_reads`
+    filter applies only to consumers of the filtered primertrimmed BAM (and
+    QUAST fasta): the port gates `mosdepth_genome_nanopore`,
+    `mosdepth_amplicon_nanopore`, `freyja_variants_nanopore` and the four
+    Freyja demix/boot rules on the `mapped.sorted.bam.flagstat` and gives
+    them explicit `filter_bam_samtools_nanopore` dependencies (also gated on
+    `min_guppyplex_reads`). The shared Pangolin/Nextclade/base-density rules
+    consume `ARTIC_MINION` fasta and are gated only by `min_guppyplex_reads`
+    (with `bam_sort_index` dependencies for their Illumina flagstat branch);
+    `quast_consensus` remains a non-per-sample aggregate without the nanopore
+    mapped gate (residual documented). The `min_guppyplex_reads` input filter
+    is propagated to every nanopore consumer (`artic_minion`,
+    `vcfuniq_nanopore`, `filter_bam_samtools_nanopore`,
+    `bcftools_stats_nanopore`, `snpeff_ann`/`snpsift_extract`, Pangolin,
+    Nextclade, base density, mosdepth and Freyja), so skipped low-read samples
+    are dropped consistently upstream. Illumina consumers reading
+    `sorted.bam.flagstat` carry explicit `bam_sort_index` dependencies where
+    they lack an input edge (`norm_vcf_bcftools`, `snpeff_ann`,
+    Pangolin/Nextclade/base density). The nanopore mosdepth rules honour
+    `skip_mosdepth`. Assembly rules (`assemble_unicycler`,
     `assemble_minia`, their QC chains and plasmidid) now carry the same
     `platform != 'nanopore'` gate as the spades family;
     `call_variants_bcftools*` and `variants_long_table_bcftools` are likewise
@@ -513,7 +545,20 @@ approximation; none silently change results:
     declared outputs before `mv` into place. Long-table placeholders are
     written only after verifying zero data rows across every current
     `bcftools query -H` table; Python/tool failures propagate as rule failures.
-    `build_snpeff_db_additional` resolves absolute `-config`/`-dataDir` paths
+    Pattern inputs arrive as literal glob words (the engine does not expand
+    them): the three long-table shells enable `nullglob`, create
+    `variants/ivar`, fail explicit non-glob missing paths, derive per-sample
+    query rows, and prune zero-variant samples plus their SnpSift/Pangolin
+    annotation files so zero-variant, mixed-cohort and `skip_pangolin=true`
+    runs all succeed without stale cross-sample entries. The engine's
+    plan-time when-aware pruning drops a consumer whose hard input producer is
+    when-gated off; all three rules therefore declare `optional = "any"` (run
+    when at least one declared input exists, skip only when none do), keeping
+    them reachable under `skip_pangolin=true` and per-sample zero-variant
+    gates. `align_bowtie2*`
+    accepts a valid BAM with zero mapped reads as a legitimate per-sample
+    result (tool/BAM failures still fail); downstream `min_mapped_reads` gates
+    drop the sample. `build_snpeff_db_additional` resolves absolute `-config`/`-dataDir` paths
     from the repo root (fixing the old `$PWD/../reference` path bug after
     `cd .tmp/snpeff_additional`), dispatches `-gtf22` for GTF and `-gff3` for
     GFF/GFF3, rejects other extensions, and stages/publishes the DB
@@ -545,9 +590,10 @@ bash test/run.sh
 
 Requires Python 3.11+ with `pandas`, `numpy`, `scipy` and `biopython` for the
 executed script/rule tests (CI installs them into a venv; set `PYTHON=...` to
-select an interpreter, e.g. the pinned `ivar_vcf` env on the bench host).
+select an interpreter, e.g. the pinned `ivar_vcf` env on the bench host). The
+engine tests use `oxo-flow` on `PATH` or the binary named by `OXO`.
 
-The suite has four layers, all run by `test/run.sh`:
+The suite has five layers, all run by `test/run.sh`:
 
 1. **Engine-level (oxo-flow validate/lint/dry-run/debug)** — default plan and
    a branch matrix (`skip_fastp=true`, `kraken2_variants_host_filter=true`,
@@ -557,14 +603,17 @@ The suite has four layers, all run by `test/run.sh`:
    nanopore + `assemblers=unicycler|minia`) asserting the expected `[run:]`
    rules and `debug`-expanded inputs/paths. These execute the real engine and
    plan logic; they do not run the tools.
-2. **Executed shell tests** (`test/test_rule_shells.py`) — extract the real
-   rule shells from `main.oxoflow`, substitute engine placeholders in an
-   isolated temp workdir, stub only the external binaries that the test is not
-   exercising, and execute the shells under bash. Covers real outputs/exit
-   codes, rerun/stale-output cleanup, failure injection (tool exits non-zero,
-   partial Python output, missing/empty outputs, malformed VCF/FASTQ),
-   numeric long-table AF assertions, `save_mpileup` tee, `threeprime_adapters`
-   flag selection, `skip_noninternal_primers` passthrough, GFF3/GTF dispatch,
+2. **Executed shell tests** (`test/test_rule_*.py`: annotation, consensus,
+   nanopore, routing, snpeff, variants) — extract the real rule shells from
+   `main.oxoflow`, substitute engine placeholders in an isolated temp workdir
+   (including literal unexpanded glob inputs, matching the engine), stub only
+   the external binaries that the test is not exercising, and execute the
+   shells under bash. Covers real outputs/exit codes, rerun/stale-output
+   cleanup, failure injection (tool exits non-zero, partial Python output,
+   missing/empty outputs, malformed VCF/FASTQ), numeric long-table AF
+   assertions, zero-variant/mixed-cohort/`skip_pangolin=true` input handling,
+   `save_mpileup` tee, `threeprime_adapters` flag selection,
+   `skip_noninternal_primers` passthrough, GFF3/GTF dispatch,
    reference-derived empty-VCF contigs, nanopore kraken2 gzip output, and
    nanopore route/minion shells. These are executed for the logic branches
    (including default-off branches) with boundary stubs.
@@ -572,9 +621,21 @@ The suite has four layers, all run by `test/run.sh`:
    `ivar_variants_to_vcf.py` (PASS-only mask, ALT_QUAL `bq` threshold and
    non-numeric handling, merge-AF interval/distance cases) and
    `make_variants_long_table.py` (AF rounding and AD/ivar query parsing).
-4. **Static checks** — README/doc assertions, per-run scratch pattern, gzip
-   `-f`, strict shells, no masked placeholders/`|| true`, and a config-key
-   lint allowlisting only the documented `save_unaligned` no-op.
+4. **Real-engine minimal execution tests** (`test/check_engine_runs.py`,
+   helpers in `test/engine_minimal.py`) — extract selected production rule
+   blocks from `main.oxoflow` into minimal env-less workflows and run them
+   through the real oxo-flow scheduler with boundary stubs on `PATH`. Exercises
+   literal-glob input substitution and runtime `when` gates for zero-variant,
+   mixed-cohort and `skip_pangolin=true` long-table/additional-annotation
+   runs, a parallel `-j 4` flagstat dependency race with a deliberately slow
+   producer, `min_guppyplex_reads` propagation across all six downstream
+   nanopore rules (plus a `reads_count` strict-`>` control), and
+   `align_bowtie2` accepting valid zero-mapped BAMs while a real tool failure
+   still fails and downstream gates skip.
+5. **Static checks** (`test/test_static_workflow.py`) — README/doc assertions,
+   per-run scratch pattern, gzip `-f`, strict shells, no masked
+   placeholders/`|| true`, new-rule gates and explicit dependency edges, and
+   a config-key lint allowlisting only the documented `save_unaligned` no-op.
 
 ## License
 
