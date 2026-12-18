@@ -235,6 +235,27 @@ open(prefix + ".bam", "w").write("BAM\n")
 open(prefix + ".ivar.log", "w").write("log\n")
 """
 
+FREYJA_STUB = r"""
+import os, sys
+args = sys.argv[1:]
+marker = os.environ.get("STUB_MARKER_DIR")
+if marker:
+    open(os.path.join(marker, "freyja"), "a").write(" ".join(args) + "\n")
+def opt(name):
+    return args[args.index(name) + 1] if name in args else None
+if args and args[0] == "demix":
+    out = opt("--output")
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    open(out, "w").write("lineage\tabundance\nB.1\t1.0\n")
+elif args and args[0] == "boot":
+    base = opt("--output_base")
+    os.makedirs(os.path.dirname(base), exist_ok=True)
+    open(base + ".lineages.csv", "w").write("lineage,abundance\nB.1,1.0\n")
+    open(base + "_summarized.csv", "w").write("lineage,abundance\nB.1,1.0\n")
+else:
+    sys.exit(2)
+"""
+
 PANGOLIN_STUB_RULE = r'''
 [[rules]]
 name = "pangolin_stub"
@@ -632,13 +653,81 @@ def scenario_align_zero_mapped(tmp):
     print("PASS engine align_bowtie2 real tool failure still fails")
 
 
+def setup_freyja_case(run, platform, mapped=100, reads=20):
+    run.write_stub("freyja", FREYJA_STUB, python=True)
+    header = "\t".join(f"c{i}" for i in range(1, 14))
+    passing = "\t".join(["x"] * 12 + ["TRUE"])
+    run.write("variants/freyja/variants/S1.variants.tsv", header + "\n" + passing + "\n")
+    run.write("variants/freyja/variants/S1.depth.tsv", "depth\n1\n")
+    run.write("reference/freyja_barcodes.csv", "lineage\nB.0\n")
+    run.write("reference/freyja_lineages.json", "{}\n")
+    run.write("reference/freyja_db/usher_barcodes.feather", "x")
+    run.write("reference/freyja_db/curated_lineages.json", "{}\n")
+    if platform == "nanopore":
+        fastq_gz(run.path("fastq/S1.fastq.gz"), reads)
+        flagstat = "variants/bowtie2/samtools_stats/S1.mapped.sorted.bam.flagstat"
+    else:
+        flagstat = "variants/bowtie2/samtools_stats/S1.sorted.bam.flagstat"
+    run.write(flagstat, f"{mapped} + 0 mapped (0.00% : N/A)\n")
+    markers = run.root / "markers"
+    markers.mkdir()
+    run.env["STUB_MARKER_DIR"] = str(markers)
+    return markers
+
+
+def scenario_freyja_gates(tmp):
+    tmp = Path(tmp) / "freyja"
+    cases = [
+        ("illumina_run", "illumina", False, 100, 20, [], "both"),
+        ("illumina_low_mapped", "illumina", False, 0, 20, [], "none"),
+        ("nanopore_run", "nanopore", False, 100, 20, [], "both"),
+        ("nanopore_low_reads", "nanopore", False, 100, 1, [], "none"),
+        ("illumina_updated_run", "illumina", True, 100, 20, [], "both"),
+        ("illumina_updated_low_mapped", "illumina", True, 0, 20, [], "none"),
+        ("nanopore_updated_run", "nanopore", True, 100, 20, [], "both"),
+        ("illumina_skip_freyja", "illumina", False, 100, 20,
+         ["--arg", "skip_freyja=true"], "none"),
+        ("illumina_skip_boot", "illumina", False, 100, 20,
+         ["--arg", "skip_freyja_boot=true"], "demix_only"),
+    ]
+    for name, platform, updated, mapped, reads, extra, expected in cases:
+        run = MinimalRun(tmp / name)
+        markers = setup_freyja_case(run, platform, mapped=mapped, reads=reads)
+        names = (["freyja_demix_updated", "freyja_boot_updated"] if updated
+                 else ["freyja_demix", "freyja_boot"])
+        wf = run.workflow(names, strip_depends=True)
+        args = ["--arg", "min_mapped_reads=1"]
+        if platform == "nanopore":
+            args += ["--arg", "platform=nanopore", "--arg", "min_guppyplex_reads=5"]
+        if updated:
+            args += ["--arg", "freyja_barcodes=", "--arg", "freyja_lineages=",
+                     "--arg", "freyja_db_name=reference/freyja_db"]
+        else:
+            args += ["--arg", "freyja_barcodes=reference/freyja_barcodes.csv",
+                     "--arg", "freyja_lineages=reference/freyja_lineages.json"]
+        run_ok(run, wf, *args, *extra, samples="first:1")
+        demix = run.exists("variants/freyja/demix/S1.tsv")
+        boot = (run.exists("variants/freyja/bootstrap/S1.lineages.csv") and
+                run.exists("variants/freyja/bootstrap/S1_summarized.csv"))
+        marker = run.exists("markers/freyja")
+        if expected == "both":
+            assert demix and boot and marker, (name, demix, boot, marker)
+        elif expected == "demix_only":
+            assert demix and not boot and marker, (name, demix, boot, marker)
+        else:
+            assert not demix and not boot and not marker, (name, demix, boot, marker)
+        print(f"PASS engine Freyja {name}: {expected}")
+    print("PASS engine Freyja when gates (both platforms, updated and skip flags)")
+
+
 def main():
     scenarios = [scenario_long_table_zero_mixed_skip,
                  scenario_additional_annotation,
                  scenario_parallel_flagstat_dependency,
                  scenario_min_guppyplex_propagation,
                  scenario_reads_count_control,
-                 scenario_align_zero_mapped]
+                 scenario_align_zero_mapped,
+                 scenario_freyja_gates]
     with tempfile.TemporaryDirectory(prefix="vr-engine-tests-") as tmp:
         for fn in scenarios:
             fn(tmp)

@@ -393,6 +393,11 @@ approximation; none silently change results:
    `freyja_variants_nanopore`, Freyja demix/boot) with explicit
    `filter_bam_samtools_nanopore` dependencies; Pangolin/Nextclade/base-density
    consume ARTIC_MINION fasta and are gated only by `min_guppyplex_reads`.
+   Flagstat regexes encode the literal `(` as `\x28`: engine 0.36.1's
+   balanced-paren scanning of grouped platform-conditional `when` expressions
+   is quote-unaware, and an escaped literal paren in the regex made the Freyja
+   demix/boot `((nanopore ...) || (illumina ...))` gates evaluate false;
+   `\x28` matches the same character with balanced parentheses.
    Zero-variant samples are gated by a `regex_extract` over
    `variants/ivar/{sample}.bcftools_stats.txt` on `snpeff_ann`,
    `snpsift_extract`, the consensus rules, Pangolin and Nextclade/base-density
@@ -606,10 +611,12 @@ The suite has five layers, all run by `test/run.sh`:
    a branch matrix (`skip_fastp=true`, `kraken2_variants_host_filter=true`,
    both `kraken2_assembly_host_filter` values, `skip_kraken2=true`,
    `threeprime_adapters=true`, `skip_noninternal_primers=true`,
-   `additional_annotation`, nanopore default/host-filter/skip-kraken2 and
-   nanopore + `assemblers=unicycler|minia`) asserting the expected `[run:]`
-   rules and `debug`-expanded inputs/paths. These execute the real engine and
-   plan logic; they do not run the tools.
+   `additional_annotation`, `skip_pangolin=true`, Freyja default/updated/
+   `skip_freyja`/`skip_freyja_boot` (Illumina and nanopore), nanopore
+   default/host-filter/skip-kraken2 and nanopore +
+   `assemblers=unicycler|minia`) asserting the expected `[run:]` rules and
+   `debug`-expanded inputs/paths. These execute the real engine and plan
+   logic; they do not run the tools.
 2. **Executed shell tests** (`test/test_rule_*.py`: annotation, consensus,
    nanopore, routing, snpeff, variants; plus `test/test_harness.py`) — extract
    the real rule shells from `main.oxoflow`, substitute engine placeholders in
@@ -639,7 +646,9 @@ The suite has five layers, all run by `test/run.sh`:
    literal-glob input substitution and runtime `when` gates for zero-variant,
    mixed-cohort, `skip_pangolin=true` and sample-subset long-table/
    additional-annotation runs for all three rules, seeding stale per-sample
-   files in the actual variant/Pangolin directories; a parallel `-j 4`
+   files in the actual variant/Pangolin directories; real Freyja
+   demix/boot (both platforms, updated branch, low-mapped/low-read and
+   skip-flag false gates) with a boundary `freyja` stub; a parallel `-j 4`
    flagstat dependency race with a deliberately slow producer;
    `min_guppyplex_reads` propagation across all six downstream nanopore rules
    (plus a `reads_count` strict-`>` control); and `align_bowtie2` accepting

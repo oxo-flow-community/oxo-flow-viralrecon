@@ -250,8 +250,29 @@ class WorkflowStructureTests(unittest.TestCase):
             "0.4 < af < 0.6", "gtf22", "pigz", "save_unaligned",
             "not ported as gates", "carries local fixes for inherited",
             "config.samples_list", "stale per-sample files",
+            r"\x28", "Freyja demix/boot",
         ):
             self.assertIn(needle, README, needle)
+
+    def test_when_regex_parens_balanced_for_engine_parser(self):
+        # The engine's grouped-when balanced_parens scan is quote-unaware:
+        # escaped literal parentheses inside regex strings corrupt grouping
+        # (Freyja demix/boot silently evaluated false). Keep regex parens
+        # balanced and avoid `\(` in when expressions.
+        for name, rule in RULES.items():
+            when = rule.get("when", "")
+            self.assertNotIn("\\(", when, name)
+            for match in re.finditer(r"regex_extract\('[^']*',\s*'([^']*)'", when):
+                pat = match.group(1)
+                depth = 0
+                for i, ch in enumerate(pat):
+                    escaped = i > 0 and pat[i - 1] == "\\"
+                    if ch == "(" and not escaped:
+                        depth += 1
+                    elif ch == ")" and not escaped:
+                        depth -= 1
+                    self.assertGreaterEqual(depth, 0, (name, pat))
+                self.assertEqual(depth, 0, (name, pat))
 
 
 if __name__ == "__main__":

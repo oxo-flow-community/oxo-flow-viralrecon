@@ -65,6 +65,12 @@ assert_plan "$p" fastqc_trim run
 assert_plan "$p" kraken2 run
 assert_plan "$p" align_bowtie2 run
 assert_plan "$p" assembly_kraken2_reads run
+assert_plan "$p" freyja_variants run
+assert_plan "$p" freyja_demix run
+assert_plan "$p" freyja_boot run
+assert_plan "$p" freyja_demix_updated skip
+assert_plan "$p" freyja_boot_updated skip
+assert_plan "$p" freyja_update skip
 assert_plan "$p" prepare_primer_fasta run
 assert_plan "$p" cutadapt run
 assert_plan "$p" variants_long_table run
@@ -143,11 +149,34 @@ assert_plan "$p" variants_long_table run
 assert_plan "$p" pangolin skip
 assert_plan "$p" pangolin_run_updated skip
 
+echo "==> plan: Freyja updated branch and skip flags"
+p=$(plan freyja_updated --arg freyja_barcodes= --arg freyja_lineages=)
+assert_plan "$p" freyja_update run
+assert_plan "$p" freyja_demix_updated run
+assert_plan "$p" freyja_boot_updated run
+assert_plan "$p" freyja_demix skip
+assert_plan "$p" freyja_boot skip
+p=$(plan skip_freyja --arg skip_freyja=true)
+for rule in freyja_variants freyja_variants_wgs freyja_variants_nanopore freyja_demix freyja_boot freyja_demix_updated freyja_boot_updated freyja_update; do
+    assert_plan "$p" "$rule" skip
+done
+p=$(plan skip_freyja_boot --arg skip_freyja_boot=true)
+assert_plan "$p" freyja_demix run
+assert_plan "$p" freyja_boot skip
+p=$(plan np_freyja_updated --arg platform=nanopore --arg freyja_barcodes= --arg freyja_lineages=)
+assert_plan "$p" freyja_variants_nanopore run
+assert_plan "$p" freyja_demix_updated run
+assert_plan "$p" freyja_boot_updated run
+assert_plan "$p" freyja_demix skip
+assert_plan "$p" freyja_boot skip
+
 echo "==> plan: nanopore default"
 p=$(plan np --arg platform=nanopore)
-for rule in barcode_qc_manifest artic_guppyplex kraken2_nanopore nanopore_variants_reads_raw artic_minion vcfuniq_nanopore filter_bam_samtools_nanopore mosdepth_genome_nanopore mosdepth_amplicon_nanopore freyja_variants_nanopore nanoplot collapse_primers; do
+for rule in barcode_qc_manifest artic_guppyplex kraken2_nanopore nanopore_variants_reads_raw artic_minion vcfuniq_nanopore filter_bam_samtools_nanopore mosdepth_genome_nanopore mosdepth_amplicon_nanopore freyja_variants_nanopore freyja_demix freyja_boot nanoplot collapse_primers; do
     assert_plan "$p" "$rule" run
 done
+assert_plan "$p" freyja_demix_updated skip
+assert_plan "$p" freyja_boot_updated skip
 assert_plan "$p" nanopore_variants_reads_kraken2 skip
 for rule in fastp fastp_passthrough align_bowtie2 align_bowtie2_hostfiltered assembly_fastq assembly_kraken2_reads prepare_primer_fasta cutadapt assemble_spades assemble_unicycler assemble_minia plasmidid bandage_unicycler call_variants_bcftools call_variants_bcftools_wgs variants_long_table_bcftools; do
     assert_plan "$p" "$rule" skip

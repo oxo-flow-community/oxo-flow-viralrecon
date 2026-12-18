@@ -67,7 +67,10 @@
 #   with skip_fastp=true, fastp_passthrough stages the raw reads at the
 #   canonical trimmed paths. The min_mapped_reads flagstat gate is ported
 #   with engine 0.17.2 `regex_extract` (strict `>` on the mapped count parsed
-#   out of `samtools flagstat`). Upstream nanopore applies this filter only
+#   out of `samtools flagstat`). Flagstat regexes spell the literal "(" as
+#   \x28: engine 0.36.1's balanced-paren splitting of grouped when conditions
+#   is quote-unaware, so an escaped literal paren miscounts nesting in
+#   `((nanopore ...) || (illumina ...))` gates (Freyja). Upstream nanopore applies this filter only
 #   to consumers of the filtered primertrimmed BAM / consensus fasta
 #   (mosdepth, freyja -> mapped.sorted.bam.flagstat, with
 #   explicit filter_bam_samtools_nanopore dependencies); Pangolin/Nextclade/
@@ -1022,7 +1025,7 @@ output = [
     "variants/bowtie2/log/{sample}.ivar_trim.ivar.log",
 ]
 description = "Trim primer sequences from the aligned BAM with iVar (upstream IVAR_TRIM)"
-when = "!config.skip_variants && config.platform != 'nanopore' && !config.skip_ivar_trim && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
+when = "!config.skip_variants && config.platform != 'nanopore' && !config.skip_ivar_trim && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
 shell = """
 set -euo pipefail
 mkdir -p variants/bowtie2/log
@@ -1068,7 +1071,7 @@ output = [
     "variants/bowtie2/samtools_stats/{sample}.ivar_trim.sorted.bam.idxstats",
 ]
 description = "Sort, index and collect stats for the primer-trimmed BAM (upstream BAM_SORT_STATS_SAMTOOLS)"
-when = "!config.skip_variants && config.platform != 'nanopore' && !config.skip_ivar_trim && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
+when = "!config.skip_variants && config.platform != 'nanopore' && !config.skip_ivar_trim && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
 shell = """
 mkdir -p variants/bowtie2/samtools_stats
 samtools sort \\
@@ -1107,7 +1110,7 @@ description = "Mark (and optionally filter) duplicates with Picard, then index a
 # keeps the pre-dedup BAM in the main pipeline and publishes the marked
 # BAM alongside (a deliberate simplification — variant calling stays on the
 # pre-dedup BAM)
-when = "!config.skip_variants && !config.skip_markduplicates && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
+when = "!config.skip_variants && !config.skip_markduplicates && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
 shell = """
 mkdir -p variants/bowtie2/samtools_stats variants/bowtie2/picard_metrics .tmp
 # per-sample TMP_DIR: a shared fixed 'tmp' directory lets concurrent cohort
@@ -1153,7 +1156,7 @@ output = [
     "variants/bowtie2/picard_metrics/{sample}.markduplicates.sorted.MarkDuplicates.metrics.txt",
 ]
 description = "Mark (and optionally filter) duplicates with Picard on untrimmed reads (upstream BAM_MARKDUPLICATES_PICARD, metagenomic branch)"
-when = "!config.skip_variants && !config.skip_markduplicates && config.protocol == 'metagenomic' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
+when = "!config.skip_variants && !config.skip_markduplicates && config.protocol == 'metagenomic' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
 shell = """
 mkdir -p variants/bowtie2/samtools_stats variants/bowtie2/picard_metrics .tmp
 # per-sample TMP_DIR: a shared fixed 'tmp' directory lets concurrent cohort
@@ -1205,7 +1208,7 @@ output = [
     # but CollectMultipleMetrics.pdf did not)
 ]
 description = "Collect alignment metrics with Picard (upstream PICARD_COLLECTMULTIPLEMETRICS)"
-when = "!config.skip_variants && config.platform != 'nanopore' && !config.skip_picard_metrics && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
+when = "!config.skip_variants && config.platform != 'nanopore' && !config.skip_picard_metrics && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
 shell = """
 mkdir -p variants/bowtie2/picard_metrics .tmp
 # per-sample TMP_DIR: a shared fixed 'tmp' directory lets concurrent cohort
@@ -1243,7 +1246,7 @@ output = [
 description = "Collect alignment metrics with Picard on untrimmed reads (upstream PICARD_COLLECTMULTIPLEMETRICS, metagenomic branch)"
 # upstream runs PICARD_COLLECTMULTIPLEMETRICS for both protocols on ch_bam;
 # same canonical picard_metrics outputs as picard_metrics (exclusive gates)
-when = "!config.skip_variants && !config.skip_picard_metrics && config.protocol == 'metagenomic' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
+when = "!config.skip_variants && !config.skip_picard_metrics && config.protocol == 'metagenomic' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
 shell = """
 mkdir -p variants/bowtie2/picard_metrics .tmp
 # per-sample TMP_DIR: a shared fixed 'tmp' directory lets concurrent cohort
@@ -1281,7 +1284,7 @@ output = [
     "variants/bowtie2/mosdepth/genome/{sample}.mosdepth.regions.bed.gz",
 ]
 description = "Genome-wide coverage with mosdepth (upstream MOSDEPTH_GENOME)"
-when = "!config.skip_variants && config.platform != 'nanopore' && !config.skip_mosdepth && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
+when = "!config.skip_variants && config.platform != 'nanopore' && !config.skip_mosdepth && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
 shell = """
 mkdir -p variants/bowtie2/mosdepth/genome
 mosdepth \\
@@ -1312,7 +1315,7 @@ description = "Genome-wide coverage with mosdepth on untrimmed reads (upstream M
 # upstream MOSDEPTH_GENOME runs for both protocols on ch_bam; the wgs
 # branch consumes the untrimmed sorted bam and writes the same canonical
 # mosdepth/genome outputs as mosdepth_genome (mutually-exclusive gates)
-when = "!config.skip_variants && !config.skip_mosdepth && config.protocol == 'metagenomic' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
+when = "!config.skip_variants && !config.skip_mosdepth && config.protocol == 'metagenomic' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
 shell = """
 mkdir -p variants/bowtie2/mosdepth/genome
 mosdepth \\
@@ -1384,7 +1387,7 @@ output = [
     "variants/bowtie2/mosdepth/amplicon/{sample}.mosdepth.regions.bed.gz",
 ]
 description = "Amplicon coverage with mosdepth (upstream MOSDEPTH_AMPLICON)"
-when = "!config.skip_variants && config.platform != 'nanopore' && !config.skip_mosdepth && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
+when = "!config.skip_variants && config.platform != 'nanopore' && !config.skip_mosdepth && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
 shell = """
 mkdir -p variants/bowtie2/mosdepth/amplicon
 mosdepth \\
@@ -1458,7 +1461,7 @@ output = [
     "variants/freyja/variants/{sample}.depth.tsv",
 ]
 description = "Call variants and depths for Freyja (upstream FREYJA_VARIANTS)"
-when = "!config.skip_variants && !config.skip_freyja && config.protocol == 'amplicon' && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
+when = "!config.skip_variants && !config.skip_freyja && config.protocol == 'amplicon' && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
 shell = """
 mkdir -p variants/freyja/variants
 freyja \\
@@ -1487,7 +1490,7 @@ output = [
 description = "Call variants and depths for Freyja on untrimmed reads (upstream FREYJA_VARIANTS, metagenomic branch)"
 # upstream BAM_VARIANT_DEMIX_BOOT_FREYJA runs for both protocols on ch_bam;
 # same canonical variants outputs as freyja_variants (exclusive gates)
-when = "!config.skip_variants && !config.skip_freyja && config.protocol == 'metagenomic' && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
+when = "!config.skip_variants && !config.skip_freyja && config.protocol == 'metagenomic' && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
 shell = """
 mkdir -p variants/freyja/variants
 freyja \\
@@ -1518,7 +1521,7 @@ output = ["variants/freyja/demix/{sample}.tsv"]
 description = "Deconvolute the sample lineage mixture with Freyja (upstream FREYJA_DEMIX)"
 # upstream runs FREYJA_DEMIX for both protocols; when either database path is
 # empty the freyja_demix_updated rule (fed by freyja_update) takes over
-when = "!config.skip_variants && !config.skip_freyja && config.freyja_barcodes != '' && config.freyja_lineages != '' && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads))"
+when = "!config.skip_variants && !config.skip_freyja && config.freyja_barcodes != '' && config.freyja_lineages != '' && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads))"
 depends_on = ["filter_bam_samtools_nanopore"]
 shell = """
 mkdir -p variants/freyja/demix
@@ -1563,7 +1566,7 @@ output = [
     "variants/freyja/bootstrap/{sample}_summarized.csv",
 ]
 description = "Bootstrap the lineage assignment with Freyja (upstream FREYJA_BOOT)"
-when = "!config.skip_variants && !config.skip_freyja && !config.skip_freyja_boot && config.freyja_barcodes != '' && config.freyja_lineages != '' && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads))"
+when = "!config.skip_variants && !config.skip_freyja && !config.skip_freyja_boot && config.freyja_barcodes != '' && config.freyja_lineages != '' && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads))"
 depends_on = ["filter_bam_samtools_nanopore"]
 shell = """
 mkdir -p variants/freyja/bootstrap
@@ -1641,7 +1644,7 @@ input = [
 ]
 output = ["variants/freyja/demix/{sample}.tsv"]
 description = "Deconvolute the sample lineage mixture with the downloaded Freyja DB (upstream FREYJA_DEMIX after FREYJA_UPDATE)"
-when = "!config.skip_variants && !config.skip_freyja && (config.freyja_barcodes == '' || config.freyja_lineages == '') && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads))"
+when = "!config.skip_variants && !config.skip_freyja && (config.freyja_barcodes == '' || config.freyja_lineages == '') && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads))"
 depends_on = ["freyja_update", "filter_bam_samtools_nanopore"]
 shell = """
 mkdir -p variants/freyja/demix
@@ -1685,7 +1688,7 @@ output = [
     "variants/freyja/bootstrap/{sample}_summarized.csv",
 ]
 description = "Bootstrap the lineage assignment with the downloaded Freyja DB (upstream FREYJA_BOOT after FREYJA_UPDATE)"
-when = "!config.skip_variants && !config.skip_freyja && !config.skip_freyja_boot && (config.freyja_barcodes == '' || config.freyja_lineages == '') && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads))"
+when = "!config.skip_variants && !config.skip_freyja && !config.skip_freyja_boot && (config.freyja_barcodes == '' || config.freyja_lineages == '') && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads))"
 depends_on = ["freyja_update", "filter_bam_samtools_nanopore"]
 shell = """
 mkdir -p variants/freyja/bootstrap
@@ -1731,7 +1734,7 @@ name = "call_variants_ivar"
 input = ["variants/bowtie2/{sample}.ivar_trim.sorted.bam", "reference/genome.fa", "reference/genome.gff"]
 output = ["variants/ivar/{sample}.tsv", "variants/ivar/{sample}.mpileup"]
 description = "Call intrahost variants with iVar (upstream IVAR_VARIANTS)"
-when = "!config.skip_variants && config.platform != 'nanopore' && config.variant_caller == 'ivar' && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
+when = "!config.skip_variants && config.platform != 'nanopore' && config.variant_caller == 'ivar' && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
 shell = """
 set -euo pipefail
 mkdir -p variants/ivar
@@ -1786,7 +1789,7 @@ description = "Call intrahost variants with bcftools on primer-trimmed reads (up
 # run in norm_vcf_bcftools, which writes the canonical sorted.vcf.gz that
 # snpeff_ann / consensus_filter_bcftools / variants_long_table_bcftools
 # consume — identical downstream handling to the ivar branch.
-when = "!config.skip_variants && config.platform != 'nanopore' && config.variant_caller == 'bcftools' && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
+when = "!config.skip_variants && config.platform != 'nanopore' && config.variant_caller == 'bcftools' && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
 shell = """
 set -euo pipefail
 mkdir -p variants/ivar
@@ -1821,7 +1824,7 @@ name = "call_variants_bcftools_wgs"
 input = ["variants/bowtie2/{sample}.sorted.bam", "reference/genome.fa"]
 output = ["variants/ivar/{sample}.orig.vcf.gz"]
 description = "Call intrahost variants with bcftools on untrimmed reads (upstream BCFTOOLS_MPILEUP, metagenomic branch)"
-when = "!config.skip_variants && config.platform != 'nanopore' && config.protocol == 'metagenomic' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
+when = "!config.skip_variants && config.platform != 'nanopore' && config.protocol == 'metagenomic' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
 shell = """
 set -euo pipefail
 mkdir -p variants/ivar
@@ -1860,7 +1863,7 @@ output = [
     "variants/ivar/{sample}.variant_counts_mqc.tsv",
 ]
 description = "Convert the iVar TSV to VCF (upstream IVAR_VARIANTS_TO_VCF)"
-when = "!config.skip_variants && config.platform != 'nanopore' && config.variant_caller == 'ivar' && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
+when = "!config.skip_variants && config.platform != 'nanopore' && config.variant_caller == 'ivar' && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
 shell = """
 set -euo pipefail
 mkdir -p variants/ivar
@@ -1957,7 +1960,7 @@ output = [
     "variants/ivar/{sample}.bcftools_stats.txt",
 ]
 description = "Sort, index and collect stats for the called VCF (upstream BCFTOOLS_SORT + VCF_TABIX_STATS, process_medium label)"
-when = "!config.skip_variants && config.platform != 'nanopore' && config.variant_caller == 'ivar' && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
+when = "!config.skip_variants && config.platform != 'nanopore' && config.variant_caller == 'ivar' && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
 shell = """
 set -euo pipefail
 mkdir -p variants/ivar
@@ -2007,7 +2010,7 @@ description = "Split multi-allelic sites, sort, index and collect stats (upstrea
 # to the canonical variants/ivar/{sample}.sorted.vcf.gz so snpeff_ann,
 # consensus_filter_bcftools and variants_long_table_bcftools are shared with
 # the ivar-caller branch. Runs for both protocols (the orig vcf is canonical).
-when = "!config.skip_variants && (config.variant_caller == 'bcftools' || config.protocol == 'metagenomic') && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
+when = "!config.skip_variants && (config.variant_caller == 'bcftools' || config.protocol == 'metagenomic') && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
 depends_on = ["bam_sort_index"]
 shell = """
 set -euo pipefail
@@ -2050,7 +2053,7 @@ output = [
     "variants/ivar/snpeff/bcftools_stats/{sample}.snpeff.bcftools_stats.txt",
 ]
 description = "Annotate variants with snpEff, then bgzip/tabix/stats (upstream SNPEFF_ANN + VCF_BGZIP_TABIX_STATS)"
-when = "!config.skip_variants && !config.skip_snpeff && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0))"
+when = "!config.skip_variants && !config.skip_snpeff && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0))"
 depends_on = ["build_snpeff_db", "bam_sort_index"]
 shell = """
 wd=$(pwd)
@@ -2093,7 +2096,7 @@ name = "snpsift_extract"
 input = ["variants/ivar/snpeff/{sample}.snpeff.vcf.gz"]
 output = ["variants/ivar/snpeff/{sample}.snpsift.txt"]
 description = "Extract annotation fields with SnpSift (upstream SNPSIFT_EXTRACTFIELDS)"
-when = "!config.skip_variants && !config.skip_snpeff && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0))"
+when = "!config.skip_variants && !config.skip_snpeff && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0))"
 shell = """
 # heap = machine-effective memory (upstream hardcodes task.memory.giga 36G)
 SnpSift \\
@@ -2134,7 +2137,7 @@ output = [
     "variants/ivar/consensus/bcftools/{sample}.filtered.vcf.gz.tbi",
 ]
 description = "Filter variants by allele frequency (upstream BCFTOOLS_FILTER + TABIX_TABIX, iVar-caller include)"
-when = "!config.skip_consensus && config.consensus_caller == 'bcftools' && config.variant_caller == 'ivar' && config.protocol == 'amplicon' && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads && (config.platform == 'nanopore' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)"
+when = "!config.skip_consensus && config.consensus_caller == 'bcftools' && config.variant_caller == 'ivar' && config.protocol == 'amplicon' && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && (config.platform == 'nanopore' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)"
 shell = """
 set -euo pipefail
 mkdir -p variants/ivar/consensus/bcftools
@@ -2174,7 +2177,7 @@ description = "Filter variants by allele depth (upstream BCFTOOLS_FILTER + TABIX
 # write the same canonical filtered.vcf.gz consumed by consensus_call /
 # consensus_call_wgs (mutually-exclusive gates). No protocol gate: the
 # canonical sorted.vcf.gz exists for amplicon and metagenomic alike.
-when = "!config.skip_consensus && config.consensus_caller == 'bcftools' && (config.variant_caller == 'bcftools' || config.protocol == 'metagenomic') && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads && (config.platform == 'nanopore' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)"
+when = "!config.skip_consensus && config.consensus_caller == 'bcftools' && (config.variant_caller == 'bcftools' || config.protocol == 'metagenomic') && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && (config.platform == 'nanopore' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)"
 shell = """
 set -euo pipefail
 mkdir -p variants/ivar/consensus/bcftools
@@ -2211,7 +2214,7 @@ input = [
 ]
 output = ["variants/ivar/consensus/bcftools/{sample}.consensus.fa"]
 description = "Mask low-coverage positions and call the consensus sequence (upstream MAKE_BED_MASK + BEDTOOLS_MERGE + BEDTOOLS_MASKFASTA + BCFTOOLS_CONSENSUS + RENAME_FASTA_HEADER)"
-when = "!config.skip_consensus && config.consensus_caller == 'bcftools' && config.protocol == 'amplicon' && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads && (config.platform == 'nanopore' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)"
+when = "!config.skip_consensus && config.consensus_caller == 'bcftools' && config.protocol == 'amplicon' && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && (config.platform == 'nanopore' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)"
 shell = """
 set -euo pipefail
 mkdir -p variants/ivar/consensus/bcftools
@@ -2270,7 +2273,7 @@ output = ["variants/ivar/consensus/bcftools/{sample}.consensus.fa"]
 description = "Mask low-coverage positions and call the consensus sequence on untrimmed reads (upstream MAKE_BED_MASK + BEDTOOLS_MERGE + BEDTOOLS_MASKFASTA + BCFTOOLS_CONSENSUS + RENAME_FASTA_HEADER, metagenomic branch)"
 # upstream CONSENSUS_BCFTOOLS runs for both protocols; same canonical
 # consensus output as consensus_call (mutually-exclusive gates)
-when = "!config.skip_consensus && config.consensus_caller == 'bcftools' && config.protocol == 'metagenomic' && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads && (config.platform == 'nanopore' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)"
+when = "!config.skip_consensus && config.consensus_caller == 'bcftools' && config.protocol == 'metagenomic' && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && (config.platform == 'nanopore' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)"
 shell = """
 set -euo pipefail
 mkdir -p variants/ivar/consensus/bcftools
@@ -2328,7 +2331,7 @@ description = "Call the consensus sequence with iVar (upstream IVAR_CONSENSUS, a
 # so the shared CONSENSUS_QC rules (quast_consensus, pangolin, nextclade,
 # plot_base_density, nextclade_clade_mqc) work unchanged for either
 # consensus caller — internal path canonicalization, see README fidelity table
-when = "!config.skip_consensus && config.consensus_caller == 'ivar' && config.protocol == 'amplicon' && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
+when = "!config.skip_consensus && config.consensus_caller == 'ivar' && config.protocol == 'amplicon' && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
 shell = """
 set -euo pipefail
 mkdir -p variants/ivar/consensus/bcftools
@@ -2365,7 +2368,7 @@ name = "consensus_ivar_wgs"
 input = ["variants/bowtie2/{sample}.sorted.bam", "reference/genome.fa"]
 output = ["variants/ivar/consensus/bcftools/{sample}.consensus.fa"]
 description = "Call the consensus sequence with iVar on untrimmed reads (upstream IVAR_CONSENSUS, metagenomic branch)"
-when = "!config.skip_consensus && config.consensus_caller == 'ivar' && config.protocol == 'metagenomic' && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
+when = "!config.skip_consensus && config.consensus_caller == 'ivar' && config.protocol == 'metagenomic' && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
 shell = """
 set -euo pipefail
 mkdir -p variants/ivar/consensus/bcftools
@@ -2456,7 +2459,7 @@ description = "Assign lineages with Pangolin (upstream PANGOLIN_RUN)"
 # upstream PANGOLIN_RUN uses pango_database when set and PANGOLIN_UPDATEDATA
 # otherwise; when pango_database is empty the pangolin_run_updated rule
 # (fed by pangolin_updatedata) takes over
-when = "!config.skip_consensus && !config.skip_pangolin && config.pango_database != '' && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0))"
+when = "!config.skip_consensus && !config.skip_pangolin && config.pango_database != '' && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0))"
 depends_on = ["artic_minion", "bam_sort_index"]
 shell = """
 mkdir -p variants/ivar/consensus/bcftools/pangolin
@@ -2507,7 +2510,7 @@ name = "pangolin_run_updated"
 input = ["variants/ivar/consensus/bcftools/{sample}.consensus.fa", "reference/pangolin_db"]
 output = ["variants/ivar/consensus/bcftools/pangolin/{sample}.pangolin.csv"]
 description = "Assign lineages with the downloaded Pangolin data dir (upstream PANGOLIN_RUN after PANGOLIN_UPDATEDATA)"
-when = "!config.skip_consensus && !config.skip_pangolin && config.pango_database == '' && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0))"
+when = "!config.skip_consensus && !config.skip_pangolin && config.pango_database == '' && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0))"
 depends_on = ["pangolin_updatedata", "artic_minion", "bam_sort_index"]
 shell = """
 mkdir -p variants/ivar/consensus/bcftools/pangolin
@@ -2532,7 +2535,7 @@ name = "nextclade"
 input = ["variants/ivar/consensus/bcftools/{sample}.consensus.fa", "reference/nextclade_db"]
 output = ["variants/ivar/consensus/bcftools/nextclade/{sample}.csv"]
 description = "Assign clades with Nextclade (upstream NEXTCLADE_RUN)"
-when = "!config.skip_consensus && !config.skip_nextclade && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0))"
+when = "!config.skip_consensus && !config.skip_nextclade && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0))"
 depends_on = ["get_nextclade_dataset", "artic_minion", "bam_sort_index"]
 shell = """
 mkdir -p variants/ivar/consensus/bcftools/nextclade
@@ -2563,7 +2566,7 @@ output = [
     "variants/ivar/consensus/bcftools/base_qc/{sample}.consensus.ACTG_density.pdf",
 ]
 description = "Plot consensus base density (upstream PLOT_BASE_DENSITY)"
-when = "!config.skip_consensus && !config.skip_consensus_plots && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0))"
+when = "!config.skip_consensus && !config.skip_consensus_plots && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0))"
 depends_on = ["artic_minion", "bam_sort_index"]
 shell = """
 mkdir -p variants/ivar/consensus/bcftools/base_qc
@@ -4690,7 +4693,7 @@ output = [
     "variants/mosdepth/{sample}.reference.mosdepth.summary.txt",
 ]
 description = "Genome-wide coverage on the primertrimmed bam (upstream MOSDEPTH genome mode)"
-when = "!config.skip_mosdepth && config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
+when = "!config.skip_mosdepth && config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
 depends_on = ["filter_bam_samtools_nanopore"]
 shell = """
 mkdir -p variants/mosdepth
@@ -4713,7 +4716,7 @@ output = [
     "variants/mosdepth/all_samples_amplicon_coverage_mqc.tsv",
 ]
 description = "Amplicon coverage on the primertrimmed bam (upstream MOSDEPTH amplicon mode)"
-when = "!config.skip_mosdepth && config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
+when = "!config.skip_mosdepth && config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
 depends_on = ["collapse_primers", "filter_bam_samtools_nanopore"]
 shell = """
 mkdir -p variants/mosdepth
@@ -4736,7 +4739,7 @@ output = [
     "variants/freyja/variants/{sample}.depth.tsv",
 ]
 description = "Freyja variant calling on the primertrimmed bam (upstream FREYJA VARIANTS)"
-when = "config.platform == 'nanopore' && !config.skip_variants && !config.skip_freyja && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
+when = "config.platform == 'nanopore' && !config.skip_variants && !config.skip_freyja && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
 depends_on = ["filter_bam_samtools_nanopore"]
 shell = """
 mkdir -p variants/freyja/variants
@@ -4871,7 +4874,7 @@ for flagstat in multiqc_work/*.sorted.bam.flagstat; do
         # ivar_trim / markduplicates variants
         *.ivar_trim.sorted.bam.flagstat|*.markduplicates.sorted.bam.flagstat) continue ;;
     esac
-    n=$(awk '/ mapped \\(/ {print $1; exit}' "$flagstat")
+    n=$(awk '/ mapped \\x28/ {print $1; exit}' "$flagstat")
     if [ -n "$n" ] && [ "$n" -le "{config.min_mapped_reads}" ]; then
         line=$(printf '%s\t%s' "$(basename "$flagstat" .sorted.bam.flagstat)" "$n")
         mapped_samples="$mapped_samples$line\n"
