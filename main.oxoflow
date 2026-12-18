@@ -4842,13 +4842,22 @@ output = [
 description = "Collate all reports with MultiQC (upstream MULTIQC + multiqc_to_custom_csv.py)"
 shell = """
 set -euo pipefail
-mkdir -p multiqc_work {config.out_dir}/multiqc
+root="$PWD"
+# multiqc scratch is per-run: stale multiqc_work symlinks/TSVs and root
+# multiqc staging from an earlier run must never be consumed. The legacy
+# fixed multiqc_work dir is removed; current inputs live in a mktemp dir.
+rm -rf multiqc_work multiqc_data
+rm -f multiqc_report.html summary_variants_metrics_mqc.csv summary_assembly_metrics_mqc.csv
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/multiqc.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+mc_work="$tmp/multiqc_work"
+mkdir -p "$mc_work" {config.out_dir}/multiqc
 for f in {input}; do
     # expand_inputs patterns for the other platform never materialise (the
     # producing rules are platform-gated) and the engine stages missing
     # non-optional inputs as-is — skip them here
     [ -e "$f" ] || continue
-    ln -sf "$PWD/$f" multiqc_work/
+    ln -sf "$root/$f" "$mc_work/"
 done
 # The per-sample channel DROPS are ported as when-gates on the consuming
 # rules (reads_count, and engine 0.17.2 regex_extract for the flagstat
@@ -4859,21 +4868,23 @@ done
 # only when samples fail, with the same headers/rows as upstream
 # (multiqcTsvFromList, lib/WorkflowCommons.groovy:51-61).
 reads_before=""
-for json in multiqc_work/*.fastp.json; do
+for json in "$mc_work"/*.fastp.json; do
     [ -f "$json" ] || continue
     after=$(python -c "import json,sys;print(json.load(open(sys.argv[1]))['summary']['after_filtering']['total_reads'])" "$json")
     if [ "$after" = "0" ]; then
         before=$(python -c "import json,sys;print(json.load(open(sys.argv[1]))['summary']['before_filtering']['total_reads'])" "$json")
-        line=$(printf '%s\t%s' "$(basename "$json" .fastp.json)" "$before")
-        reads_before="$reads_before$line\n"
+        line=$(printf '%s	%s' "$(basename "$json" .fastp.json)" "$before")
+        reads_before="$reads_before$line
+"
     fi
 done
 if [ -n "$reads_before" ]; then
-    printf 'Sample\tReads before trimming\n' > multiqc_work/fail_mapped_reads_mqc.tsv
-    printf '%b' "$reads_before" >> multiqc_work/fail_mapped_reads_mqc.tsv
+    printf 'Sample	Reads before trimming
+' > "$mc_work/fail_mapped_reads_mqc.tsv"
+    printf '%b' "$reads_before" >> "$mc_work/fail_mapped_reads_mqc.tsv"
 fi
 mapped_samples=""
-for flagstat in multiqc_work/*.sorted.bam.flagstat; do
+for flagstat in "$mc_work"/*.sorted.bam.flagstat; do
     [ -f "$flagstat" ] || continue
     case "$flagstat" in
         # upstream gates on FASTQ_ALIGN_BOWTIE2.out.flagstat only, not the
@@ -4882,13 +4893,15 @@ for flagstat in multiqc_work/*.sorted.bam.flagstat; do
     esac
     n=$(awk '/ mapped [(]/ {print $1; exit}' "$flagstat")
     if [ -n "$n" ] && [ "$n" -le "{config.min_mapped_reads}" ]; then
-        line=$(printf '%s\t%s' "$(basename "$flagstat" .sorted.bam.flagstat)" "$n")
-        mapped_samples="$mapped_samples$line\n"
+        line=$(printf '%s	%s' "$(basename "$flagstat" .sorted.bam.flagstat)" "$n")
+        mapped_samples="$mapped_samples$line
+"
     fi
 done
 if [ -n "$mapped_samples" ]; then
-    printf 'Sample\tMapped reads\n' > multiqc_work/fail_mapped_samples_mqc.tsv
-    printf '%b' "$mapped_samples" >> multiqc_work/fail_mapped_samples_mqc.tsv
+    printf 'Sample	Mapped reads
+' > "$mc_work/fail_mapped_samples_mqc.tsv"
+    printf '%b' "$mapped_samples" >> "$mc_work/fail_mapped_samples_mqc.tsv"
 fi
 args=""
 if [ -n "{config.multiqc_title}" ]; then
@@ -4899,7 +4912,7 @@ multiqc \\
     --force \\
     $args \\
     --config scripts/multiqc_config_{config.platform}.yml \\
-    multiqc_work/
+    "$mc_work/"
 # Parse YAML files dumped by MultiQC to obtain metrics
 python scripts/multiqc_to_custom_csv.py --platform {config.platform}
 # Manually remove files that we don't want in the report
@@ -4924,7 +4937,7 @@ multiqc \\
     --ignore *nextclade_clade_mqc.tsv \\
     $args \\
     --config scripts/multiqc_config_{config.platform}.yml \\
-    multiqc_work/
+    "$mc_work/"
 mv multiqc_report.html {output[0]}
 rm -rf {output[1]}
 mv multiqc_data {output[1]}

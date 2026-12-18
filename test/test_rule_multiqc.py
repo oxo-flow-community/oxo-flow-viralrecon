@@ -1,10 +1,12 @@
-"""Executed production-shell tests for the multiqc fail-mapped extraction.
+"""Executed production-shell tests for the multiqc rule.
 
-Runs the actual multiqc rule shell from main.oxoflow under bash with boundary
-stubs for the multiqc binary and scripts/multiqc_to_custom_csv.py. This checks
-the production strict-mode and optional-input behavior (not a wrapper).
+Runs the actual multiqc shell from main.oxoflow under bash with boundary stubs
+for the multiqc binary and scripts/multiqc_to_custom_csv.py. Verifies strict
+optional-input handling, awk failures, custom TSVs, and per-run scratch
+isolation (stale symlinks/TSVs cannot leak across reruns or sample subsets).
 """
 
+import json
 import os
 import shutil
 import subprocess
@@ -16,7 +18,22 @@ from pathlib import Path
 from rule_harness import RULES, WORKFLOW, RuleWorkdir, render
 
 MULTIQC_STUB = r'''
-import os, sys
+import json, os, sys
+workdirs = [a for a in sys.argv[1:] if os.path.isdir(a)
+            and os.path.basename(a.rstrip("/")) == "multiqc_work"]
+capture = os.environ.get("STUB_MULTIQC_CAPTURE")
+if capture and workdirs:
+    wd = workdirs[-1]
+    names = sorted(os.listdir(wd))
+    data = {
+        "files": names,
+        "tsvs": {
+            n: open(os.path.join(wd, n)).read()
+            for n in names
+            if n.startswith("fail_mapped_") and n.endswith(".tsv")
+        },
+    }
+    open(capture, "w").write(json.dumps(data))
 os.makedirs("multiqc_data", exist_ok=True)
 open("multiqc_report.html", "w").write("<html>report</html>\n")
 open("multiqc_data/multiqc_data.json", "w").write("{}\n")
@@ -37,7 +54,9 @@ class MultiqcProductionShellTests(unittest.TestCase):
         wd = RuleWorkdir(tmp)
         wd.write_stub("multiqc", MULTIQC_STUB, interpreter=sys.executable)
         wd.set_python(f"#!{sys.executable}\n" + PYTHON_WRAPPER)
-        return wd
+        scratch_tmp = Path(tmp) / "tmpdir"
+        scratch_tmp.mkdir()
+        return wd, scratch_tmp
 
     def _render(self, inputs, overrides=None):
         rule = RULES["multiqc"]
@@ -67,54 +86,68 @@ class MultiqcProductionShellTests(unittest.TestCase):
         self.assertNotIn("{output", shell)
         return shell, outputs
 
-    def _run(self, wd, inputs, overrides=None, env_extra=None):
+    def _run(self, wd, scratch_tmp, inputs, overrides=None, env_extra=None,
+             capture=None):
         shell, outputs = self._render(inputs, overrides)
         script = wd.root / "run_multiqc_production.sh"
         script.write_text(shell)
         env = wd.env.copy()
+        env["TMPDIR"] = str(scratch_tmp)
+        if capture is not None:
+            env["STUB_MULTIQC_CAPTURE"] = str(capture)
         if env_extra:
             env.update(env_extra)
         proc = subprocess.run(
             ["bash", str(script)], cwd=wd.root, env=env,
             capture_output=True, text=True, timeout=120,
         )
-        return proc, outputs
+        snap = None
+        if capture is not None and capture.exists():
+            snap = json.loads(capture.read_text())
+        return proc, outputs, snap
 
     def test_missing_optional_flagstat_skips_explicitly(self):
         with tempfile.TemporaryDirectory() as tmp:
-            wd = self._setup(tmp)
+            wd, scratch_tmp = self._setup(tmp)
+            capture = Path(tmp) / "capture.json"
             # input is listed but absent: the explicit [ -e ] guard must skip
             # it; the empty flagstat loop must skip via [ -f ] without awk noise
             missing = "variants/bowtie2/samtools_stats/S1.sorted.bam.flagstat"
-            proc, outputs = self._run(wd, [missing])
+            proc, outputs, snap = self._run(
+                wd, scratch_tmp, [missing], capture=capture
+            )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(proc.stderr.strip(), "")
             self.assertIn("set -euo pipefail", RULES["multiqc"]["shell"])
             self.assertTrue((wd.root / outputs[0]).exists())
-            self.assertFalse(
-                (wd.root / "multiqc_work/fail_mapped_samples_mqc.tsv").exists()
-            )
+            self.assertEqual(snap, {"files": [], "tsvs": {}})
+            self.assertFalse(wd.exists("multiqc_work"))
+            self.assertEqual(list(scratch_tmp.iterdir()), [])
 
     def test_awk_failure_fails_in_production_shell(self):
         with tempfile.TemporaryDirectory() as tmp:
-            wd = self._setup(tmp)
+            wd, scratch_tmp = self._setup(tmp)
+            capture = Path(tmp) / "capture.json"
             wd.write_stub(
                 "awk",
                 "#!/bin/sh\necho 'simulated awk failure' >&2\nexit 2\n",
             )
             flagstat = "variants/bowtie2/samtools_stats/S1.sorted.bam.flagstat"
             wd.write(flagstat, "0 + 0 mapped (0.00% : N/A)\n")
-            proc, outputs = self._run(wd, [flagstat])
+            proc, outputs, snap = self._run(
+                wd, scratch_tmp, [flagstat], capture=capture
+            )
             self.assertNotEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("simulated awk failure", proc.stderr)
-            self.assertFalse(
-                (wd.root / "multiqc_work/fail_mapped_samples_mqc.tsv").exists()
-            )
+            self.assertIsNone(snap)
+            self.assertFalse(wd.exists("multiqc_work"))
+            self.assertEqual(list(scratch_tmp.iterdir()), [])
             self.assertFalse((wd.root / outputs[0]).exists())
 
     def test_low_mapped_and_zero_fastp_write_custom_tsv(self):
         with tempfile.TemporaryDirectory() as tmp:
-            wd = self._setup(tmp)
+            wd, scratch_tmp = self._setup(tmp)
+            capture = Path(tmp) / "capture.json"
             flagstat = "variants/bowtie2/samtools_stats/S1.sorted.bam.flagstat"
             wd.write(flagstat, "0 + 0 mapped (0.00% : N/A)\n")
             ignored = "variants/bowtie2/samtools_stats/S1.ivar_trim.sorted.bam.flagstat"
@@ -125,32 +158,104 @@ class MultiqcProductionShellTests(unittest.TestCase):
                 '{"summary":{"before_filtering":{"total_reads":100},'
                 '"after_filtering":{"total_reads":0}}}\n',
             )
-            proc, outputs = self._run(wd, [flagstat, ignored, fastp])
+            proc, outputs, snap = self._run(
+                wd, scratch_tmp, [flagstat, ignored, fastp], capture=capture
+            )
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            mapped_tsv = (wd.root / "multiqc_work/fail_mapped_samples_mqc.tsv").read_text()
-            self.assertEqual(mapped_tsv, "Sample\tMapped reads\nS1\t0\n")
-            reads_tsv = (wd.root / "multiqc_work/fail_mapped_reads_mqc.tsv").read_text()
-            self.assertEqual(reads_tsv, "Sample\tReads before trimming\nS1\t100\n")
+            self.assertEqual(
+                snap["tsvs"]["fail_mapped_samples_mqc.tsv"],
+                "Sample\tMapped reads\nS1\t0\n",
+            )
+            self.assertEqual(
+                snap["tsvs"]["fail_mapped_reads_mqc.tsv"],
+                "Sample\tReads before trimming\nS1\t100\n",
+            )
             for out in outputs:
                 self.assertTrue((wd.root / out).exists(), out)
+            self.assertEqual(list(scratch_tmp.iterdir()), [])
+
+    def test_rerun_sample_subset_and_removed_inputs_clear_stale_scratch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wd, scratch_tmp = self._setup(tmp)
+            capture = Path(tmp) / "capture.json"
+            s1 = "variants/bowtie2/samtools_stats/S1.sorted.bam.flagstat"
+            s2 = "variants/bowtie2/samtools_stats/S2.sorted.bam.flagstat"
+            wd.write(s1, "0 + 0 mapped (0.00% : N/A)\n")
+            wd.write(s2, "0 + 0 mapped (0.00% : N/A)\n")
+            # stale legacy scratch from an older fixed-workdir run
+            wd.write("multiqc_work/fail_mapped_samples_mqc.tsv",
+                     "Sample\tMapped reads\nS2\t0\n")
+            os.symlink(wd.root / s2, wd.root / "multiqc_work/S2.sorted.bam.flagstat")
+            wd.write("multiqc_data/stale.txt", "stale")
+            wd.write("multiqc_report.html", "stale")
+            wd.write("summary_variants_metrics_mqc.csv", "stale")
+
+            # run 1: both samples, stale legacy scratch removed and current
+            # scratch populated for both
+            proc, outputs, snap = self._run(
+                wd, scratch_tmp, [s1, s2], capture=capture
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("S1.sorted.bam.flagstat", snap["files"])
+            self.assertIn("S2.sorted.bam.flagstat", snap["files"])
+            self.assertEqual(
+                snap["tsvs"]["fail_mapped_samples_mqc.tsv"],
+                "Sample\tMapped reads\nS1\t0\nS2\t0\n",
+            )
+            self.assertFalse(wd.exists("multiqc_work"))
+            self.assertFalse(wd.exists("multiqc_data"))
+            self.assertFalse(wd.exists("multiqc_report.html"))
+            self.assertEqual(list(scratch_tmp.iterdir()), [])
+
+            # run 2: sample subset S1 only; S2 file remains on disk but must
+            # not appear in the per-run multiqc_work or custom TSV
+            proc, outputs, snap = self._run(
+                wd, scratch_tmp, [s1], capture=capture
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(
+                snap["files"],
+                ["S1.sorted.bam.flagstat", "fail_mapped_samples_mqc.tsv"],
+            )
+            self.assertNotIn("S2.sorted.bam.flagstat", snap["files"])
+            self.assertEqual(
+                snap["tsvs"]["fail_mapped_samples_mqc.tsv"],
+                "Sample\tMapped reads\nS1\t0\n",
+            )
+            self.assertEqual(list(scratch_tmp.iterdir()), [])
+
+            # run 3: no inputs; no stale symlinks or TSVs may remain
+            proc, outputs, snap = self._run(
+                wd, scratch_tmp, [], capture=capture
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(snap, {"files": [], "tsvs": {}})
+            self.assertFalse(wd.exists("multiqc_work"))
+            self.assertTrue((wd.root / outputs[0]).exists())
+            self.assertEqual(list(scratch_tmp.iterdir()), [])
 
     def test_production_shell_with_gawk_when_available(self):
         gawk = shutil.which("gawk")
         if not gawk:
             self.skipTest("gawk not installed")
         with tempfile.TemporaryDirectory() as tmp:
-            wd = self._setup(tmp)
+            wd, scratch_tmp = self._setup(tmp)
+            capture = Path(tmp) / "capture.json"
             bindir = Path(tmp) / "gawk_bin"
             bindir.mkdir()
             (bindir / "awk").symlink_to(gawk)
             flagstat = "variants/bowtie2/samtools_stats/S1.sorted.bam.flagstat"
             wd.write(flagstat, "0 + 0 mapped (0.00% : N/A)\n")
-            proc, _ = self._run(
-                wd, [flagstat], env_extra={"PATH": f"{bindir}:{wd.env['PATH']}"}
+            proc, _, snap = self._run(
+                wd, scratch_tmp, [flagstat], capture=capture,
+                env_extra={"PATH": f"{bindir}:{wd.env['PATH']}"},
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            mapped_tsv = (wd.root / "multiqc_work/fail_mapped_samples_mqc.tsv").read_text()
-            self.assertEqual(mapped_tsv, "Sample\tMapped reads\nS1\t0\n")
+            self.assertEqual(
+                snap["tsvs"]["fail_mapped_samples_mqc.tsv"],
+                "Sample\tMapped reads\nS1\t0\n",
+            )
+            self.assertEqual(list(scratch_tmp.iterdir()), [])
 
 
 if __name__ == "__main__":

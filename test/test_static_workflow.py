@@ -327,6 +327,19 @@ class WorkflowStructureTests(unittest.TestCase):
         self.assertIn('[ -f "$flagstat" ] || continue', mq)
         self.assertNotIn('[ -n "{config.multiqc_title}" ] &&', mq)
 
+    def test_multiqc_per_run_scratch_cleanup(self):
+        mq = RULES["multiqc"]["shell"]
+        self.assertIn('mktemp -d "${TMPDIR:-/tmp}/multiqc.XXXXXX"', mq)
+        self.assertIn("trap 'rm -rf \"$tmp\"' EXIT", mq)
+        self.assertIn('mc_work="$tmp/multiqc_work"', mq)
+        self.assertIn("rm -rf multiqc_work multiqc_data", mq)
+        self.assertIn('for json in "$mc_work"/*.fastp.json', mq)
+        self.assertIn('for flagstat in "$mc_work"/*.sorted.bam.flagstat', mq)
+        self.assertIn('"$mc_work/fail_mapped_samples_mqc.tsv"', mq)
+        self.assertNotIn("mkdir -p multiqc_work", mq)
+        self.assertNotIn("multiqc_work/*.fastp.json", mq)
+        self.assertNotIn("multiqc_work/*.sorted.bam.flagstat", mq)
+
 
 if __name__ == "__main__":
     unittest.main()

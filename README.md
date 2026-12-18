@@ -144,7 +144,7 @@ Upstream `params.*` are `[config]` keys with identical defaults:
 | `raw_dir` / `out_dir` | `test/fixtures/raw` / `results` | samplesheet / `--outdir` |
 | `platform` / `protocol` | `illumina` / `amplicon` | `--platform` / `--protocol` |
 | `variant_caller` / `consensus_caller` | `ivar` / `bcftools` | `--variant_caller` / `--consensus_caller` |
-| `min_mapped_reads` | `1000` | `--min_mapped_reads` (drop side is a deviation; the reporting half is ported — see deviations) |
+| `min_mapped_reads` | `1000` | `--min_mapped_reads` (per-sample drop ported as strict `>` when gates; reporting half in multiqc — see deviations) |
 | `skip_fastp` | `false` | `--skip_fastp` (when `true`, fastp/fastqc_trim are skipped and `fastp_passthrough` stages the raw reads at the canonical trimmed paths so kraken2/align_bowtie2/assembly still run) |
 | `min_contig_length` / `min_perc_contig_aligned` | `200` / `0.7` | `--min_contig_length` / `--min_perc_contig_aligned` |
 | `assemblers` / `spades_mode` | `spades` / `rnaviral` | `--assemblers` / `--spades_mode` |
@@ -206,7 +206,7 @@ to it in this port:
 | FASTQC_TRIM | `fastqc_trim` | same args; upstream input-rename step kept (trimmed reads symlinked to `{sample}_{1,2}.fastq.gz` before FastQC), then renamed into `results/fastqc/trim/` |
 | KRAKEN2_KRAKEN2 | `kraken2` | `--db` (local), `--report-zero-counts`, pigz of classified/unclassified pairs; gated on `skip_kraken2` + the fastp empty-reads drop (`config.skip_fastp || reads_count(...) > 0` when-gate) |
 | (channel wiring) | `assembly_fastq` / `assembly_kraken2_reads` | route the selected assembly reads (fastp/raw trimmed path or Kraken2 unclassified pairs) into canonical `assembly/reads/{sample}_{1,2}.fastq.gz` — replaces upstream `ch_assembly_fastq = ch_variants_fastq`; the routing no longer overwrites `kraken2/` outputs (see deviations) |
-| BOWTIE2_ALIGN | `align_bowtie2` / `align_bowtie2_hostfiltered` | index found by `find -L` on `*.rev.1.bt2[l]`, `--local --very-sensitive-local --seed 1`, unmapped-filtered `samtools view -F4`; `set -euo pipefail`, per-run BAM/log scratch, `samtools quickcheck` + mapped-read check; the `_hostfiltered` branch consumes `kraken2/{sample}.unclassified_{1,2}.fastq.gz` when `kraken2_variants_host_filter=true` (upstream channel routing) |
+| BOWTIE2_ALIGN | `align_bowtie2` / `align_bowtie2_hostfiltered` | index found by `find -L` on `*.rev.1.bt2[l]`, `--local --very-sensitive-local --seed 1`, unmapped-filtered `samtools view -F4`; `set -euo pipefail`, per-run BAM/log scratch, `samtools quickcheck` + BAM header check + mapped-read reporting (zero mapped is a valid per-sample result; downstream `min_mapped_reads` gates drop it, while tool/BAM errors fail); the `_hostfiltered` branch consumes `kraken2/{sample}.unclassified_{1,2}.fastq.gz` when `kraken2_variants_host_filter=true` (upstream channel routing) |
 | IVAR_TRIM | `ivar_trim` | `-m 30 -q 20 -e` (noprimer-gated), optional `-x offset`, log captured; gated amplicon; strict pipefail shell with per-run scratch and output validation |
 | BAM_SORT_STATS_SAMTOOLS | `bam_sort_index_trimmed` | merged: `samtools cat` (single input, dropped) → sort → index → stats/flagstat/idxstats |
 | (align branch) | `bam_sort_index` | same merged trio for the untrimmed BAM |
@@ -480,7 +480,7 @@ approximation; none silently change results:
     exist at 3.0.0 — only `save_reference`, `save_trimmed_fail`,
     `save_unaligned` and `save_mpileup` do; `save_trimmed_fail` and
     `save_mpileup` are ported as in-rule switches.)
-12. **Nanopore barcode discovery is filesystem-based.** Upstream reads the
+11. **Nanopore barcode discovery is filesystem-based.** Upstream reads the
     `barcode` column of its CSV samplesheet and globs
     `{fastq_dir}/{barcode}*_R1_*.fastq.gz` (+ optional `sequencing_summary`).
     The port discovers `barcode*/` directories from the filesystem like the
@@ -489,7 +489,7 @@ approximation; none silently change results:
     ported as `barcode_qc_manifest`. The ARTIC_MINION optional artic JSON
     report emit is not declared in the multiqc expand_inputs (inert to
     MultiQC — documented deviation).
-13. **`scripts/ivar_variants_to_vcf.py` carries local fixes for inherited
+12. **`scripts/ivar_variants_to_vcf.py` carries local fixes for inherited
     upstream 3.0.0 bugs** (the upstream `dev` branch still has them):
     `PASS` filtering now uses a normalized boolean mask (upstream
     `ivar_df[ivar_df["PASS"] is True]` was always false and crashed with
@@ -500,7 +500,7 @@ approximation; none silently change results:
     `af > 0.4 or af < 0.6` was true for every numeric AF and bypassed the
     distance/consensus logic). Numeric fixtures in `test/test_scripts.py`
     cover both PASS/ALT_QUAL filtering and the merge shortcut.
-14. **Nanopore branch correctness fixes beyond upstream 3.0.0 / older port.**
+13. **Nanopore branch correctness fixes beyond upstream 3.0.0 / older port.**
     `artic_guppyplex` passes the pattern input directory directly to
     `--directory` (the engine exposes the barcode directory as `{input[0]}`;
     the old `$(dirname {input[0]})` scanned its parent and silently produced
@@ -542,7 +542,7 @@ approximation; none silently change results:
     `platform != 'nanopore'` gate as the spades family;
     `call_variants_bcftools*` and `variants_long_table_bcftools` are likewise
     illumina-only.
-15. **Fail-closed shells and per-run scratch.** `align_bowtie2*`, `ivar_trim`,
+14. **Fail-closed shells and per-run scratch.** `align_bowtie2*`, `ivar_trim`,
     `call_variants_ivar`, `call_variants_bcftools*`, `ivar_to_vcf`, `sort_vcf`,
     `norm_vcf_bcftools`, `consensus_filter*`, `consensus_call*`,
     `consensus_ivar*`, `variants_long_table*`, `additional_annotation`,
@@ -554,7 +554,12 @@ approximation; none silently change results:
     absent optional inputs are skipped explicitly (`[ -e "$f" ] || continue`
     for staged inputs, `[ -f "$flagstat" ] || continue` for the flagstat loop),
     while an `awk`/tool failure fails the rule instead of silently omitting
-    `fail_mapped_samples_mqc.tsv`; its awk probe uses portable `[(]`. Long-table placeholders are
+    `fail_mapped_samples_mqc.tsv`; its awk probe uses portable `[(]`. MultiQC
+    staging is per-run: legacy `multiqc_work`/`multiqc_data` and root
+    report/summary scratch are cleared at start, current `multiqc_work` and
+    custom TSVs live under `mktemp -d` (EXIT-trapped), and MultiQC consumes
+    only that run's directory, so stale symlinks/rows cannot leak on rerun or
+    sample-subset runs. Long-table placeholders are
     written only after verifying zero data rows across every current
     `bcftools query -H` table; Python/tool failures propagate as rule failures.
     Pattern inputs may arrive as literal glob words (the engine does not
@@ -586,7 +591,7 @@ approximation; none silently change results:
     `from matplotlib import table` import was dropped from
     `make_variants_long_table.py` (pandas-only table script; pinned env still
     carries matplotlib for upstream parity).
-11. **The upstream `multiqc_data/versions.yml` and `*_plots` outputs are not
+15. **The upstream `multiqc_data/versions.yml` and `*_plots` outputs are not
     emitted — at parity, not a deviation.** Verified at the pinned 3.0.0 tag:
     the MULTIQC call receives no versions channel and the config has no
     software_versions dict; MultiQC 1.31's search pattern for the software
@@ -641,9 +646,9 @@ The suite has five layers, all run by `test/run.sh`:
    passthrough, GFF3/GTF dispatch, reference-derived empty-VCF contigs,
    nanopore kraken2 gzip output, the production multiqc shell (missing
    optional flagstat skip, real awk failure, low-mapped/zero-fastp custom
-   TSVs, and gawk when available), and nanopore route/minion shells. These are
-   executed for the logic branches (including default-off branches) with
-   boundary stubs.
+   TSVs, rerun/sample-subset stale-scratch isolation, and gawk when available),
+   and nanopore route/minion shells. These are executed for the logic branches
+   (including default-off branches) with boundary stubs.
 3. **Executed script tests** (`test/test_scripts.py`) — numeric fixtures for
    `ivar_variants_to_vcf.py` (PASS-only mask, ALT_QUAL `bq` threshold and
    non-numeric handling, merge-AF interval/distance cases) and
