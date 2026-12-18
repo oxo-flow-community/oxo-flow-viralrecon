@@ -1,4 +1,13 @@
 #!/usr/bin/env python
+#
+# Local fixes vs nf-core/viralrecon 3.0.0 (inherited upstream bugs; see README
+# "Documented deviations" and test/test_scripts.py for numeric coverage):
+# - PASS filtering uses a real boolean mask (`is True` never matched a
+#   pandas/numpy bool series and raised KeyError on --pass_only).
+# - A non-numeric ALT_QUAL now yields the bq filter instead of being
+#   overwritten by an unconditional comparison (which raised TypeError).
+# - merge_rule_check's 0.4-0.6 haplotype shortcut used `af > 0.4 or af < 0.6`
+#   (always true for any number); corrected to `0.4 < af < 0.6`.
 
 import os
 import sys
@@ -137,8 +146,24 @@ class IvarVariants:
         if self.raw_ivar_df.empty:
             exit("Input tsv was empty")
 
+        # Normalize PASS to a real boolean series: pandas yields numpy.bool_
+        # values, so identity checks (`is True`) never match.
+        if "PASS" in self.raw_ivar_df.columns:
+            self.raw_ivar_df["PASS"] = [
+                self._is_pass_true(v) for v in self.raw_ivar_df["PASS"]
+            ]
+
         # Initialize variant counts dictionary
         self.var_count_dict = {"SNP": 0, "INS": 0, "DEL": 0}
+
+    @staticmethod
+    def _is_pass_true(value):
+        """Normalize an iVar PASS cell (TRUE/FALSE strings or bools) to bool."""
+        if pd.isna(value):
+            return False
+        if isinstance(value, str):
+            return value.strip().lower() in ("true", "1", "yes", "t")
+        return bool(value)
 
     def strand_bias_filter(self, row):
         """Calculate strand-bias fisher test.
@@ -169,12 +194,15 @@ class IvarVariants:
         Returns:
             vcf_filter (str): Results from each filter joined by ';'
         """
-        ivar_filter = "" if row["PASS"] == True else "ft"
+        ivar_filter = "" if self._is_pass_true(row["PASS"]) else "ft"
+        bad_quality_filter = ""
         try:
-            float(row["ALT_QUAL"])
-        except ValueError:
+            alt_qual = float(row["ALT_QUAL"])
+        except (TypeError, ValueError):
             bad_quality_filter = "bq"
-        bad_quality_filter = "" if row["ALT_QUAL"] >= self.bad_qual_threshold else "bq"
+        else:
+            if pd.isna(alt_qual) or alt_qual < self.bad_qual_threshold:
+                bad_quality_filter = "bq"
         if not self.ignore_stbias:
             stb_filter = self.strand_bias_filter(row)
         else:
@@ -195,7 +223,7 @@ class IvarVariants:
         ivar_df = self.raw_ivar_df.copy()
         ivar_df = ivar_df.dropna(thresh=2)
         if self.pass_only:
-            ivar_df = ivar_df[ivar_df["PASS"] is True]
+            ivar_df = ivar_df[ivar_df["PASS"].map(self._is_pass_true).astype(bool)]
         ivar_df = ivar_df[ivar_df["ALT_FREQ"] >= self.freq_threshold]
         vcf_dict = {}
         vcf_dict["REGION"] = ivar_df["REGION"]
@@ -234,7 +262,12 @@ class IvarVariants:
         # simple workaround by setting the genotype to a constant 1
         ivar_df["DP"] = ivar_df["TOTAL_DP"]
         ivar_df["GT"] = 1
-        vcf_dict["FILENAME"] = ivar_df[format_cols].astype(str).apply(":".join, axis=1)
+        # Render missing/NaN cells as "nan" before joining (pandas 3 keeps
+        # float NaN through astype(str), which breaks str.join); this keeps
+        # the upstream "nan" representation for non-numeric ALT_QUAL.
+        format_df = ivar_df[format_cols].astype(object)
+        format_df = format_df.where(format_df.notna(), "nan")
+        vcf_dict["FILENAME"] = format_df.astype(str).apply(":".join, axis=1)
         if not self.ignore_merge:
             # These columns are needed to merge codons. They will be deleted later
             vcf_dict["REF_CODON"] = ivar_df["REF_CODON"]
@@ -481,10 +514,12 @@ class IvarVariants:
                 consec_series = [altdict]
                 return consec_series
 
-            # If all af between 04 and 0.6 keep just this combination and return.
+            # If all af between 0.4 and 0.6 keep just this combination and return.
             # Note: All other combinations are going to be valid considering distance
             # but we've empirically checked that only ALT combination is found in real bams.
-            if all(af > 0.4 or af < 0.6 for af in af_list):
+            # Upstream 3.0.0 wrote `af > 0.4 or af < 0.6`, which is always
+            # true for every numeric AF; corrected to the intended interval.
+            if all(0.4 < af < 0.6 for af in af_list):
                 consec_series = [altdict]
                 return consec_series
 

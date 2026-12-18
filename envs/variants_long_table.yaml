@@ -1,6 +1,7 @@
-# Environment for BCFTOOLS_QUERY + MAKE_VARIANTS_LONG_TABLE — pinned exactly to
-# the upstream local/make_variants_long_table module plus the bcftools modules
-# used for the query stage.
+# Environment for BCFTOOLS_QUERY + MAKE_VARIANTS_LONG_TABLE and the merged
+# ADDITIONAL_ANNOTATION rule — pinned to the upstream
+# local/make_variants_long_table module plus the bcftools query stage and the
+# snpEff/SnpSift modules the additional_annotation rule also invokes.
 name: variants_long_table
 channels:
   - conda-forge
@@ -14,3 +15,7 @@ dependencies:
   - conda-forge::scipy=1.15.2
   - bioconda::bcftools=1.22
   - bioconda::htslib=1.22.1
+  # additional_annotation invokes snpEff + SnpSift in the same merged rule
+  # (upstream runs them in the local/snpeff env); exact upstream pins
+  - bioconda::snpeff=5.0
+  - bioconda::snpsift=4.3.1t

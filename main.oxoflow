@@ -13,7 +13,11 @@
 # Fidelity notes:
 # - Commands mirror the upstream nf-core module scripts byte-for-byte under
 #   default params (upstream `params.*` are reproduced as [config] keys with
-#   identical defaults; process `ext.args` are baked into the shell).
+#   identical defaults; process `ext.args` are baked into the shell). Local
+#   correctness fixes over upstream 3.0.0 (strict fail-closed shells, per-run
+#   scratch, read routing, ivar conversion fixes, additional-annotation
+#   paths/formats, nanopore branch fixes) are listed in README "Documented
+#   deviations".
 # - Upstream `withLabel` resource profiles (cpus/memory/time) are baked into
 #   [rules.resources]; envs/*.yaml carry the exact conda pins from the
 #   upstream module environment.yml files.
@@ -56,16 +60,20 @@
 #   calling is a commercial ONT GPU tool — guppyplex itself is ported and
 #   consumes pre-basecalled fastq directories.
 # - Runtime channel filters, adopted (engine `when` runtime functions):
-#   the fastp empty-after-filtering drop is ported as `reads_count(...) > 0`
-#   gates on the consumers of the trimmed reads (kraken2, align_bowtie2,
-#   assembly_fastq); the min_mapped_reads flagstat gate is ported with
-#   engine 0.17.2 `regex_extract` (strict `>` on the mapped count parsed out
-#   of `samtools flagstat`); the zero-variant-sample filters are ported as
-#   platform-conditional `regex_extract` gates over the ivar bcftools-stats
-#   record count (nanopore has no upstream zero-variant filter, and the
-#   platform check short-circuits the file read). Residual ungated rules on
-#   the variant chain: consensus_ivar, quast_consensus, pangolin, nextclade,
-#   plot_base_density, nextclade_clade_mqc (documented below). The
+#   the fastp empty-after-filtering drop is ported as
+#   `(config.skip_fastp || reads_count('fastp/{sample}_1.fastp.fastq.gz') > 0)`
+#   gates on the selected-read consumers (kraken2, align_bowtie2,
+#   align_bowtie2_hostfiltered, assembly_fastq, assembly_kraken2_reads);
+#   with skip_fastp=true, fastp_passthrough stages the raw reads at the
+#   canonical trimmed paths. The min_mapped_reads flagstat gate is ported
+#   with engine 0.17.2 `regex_extract` (strict `>` on the mapped count parsed
+#   out of `samtools flagstat`), reading the Illumina `sorted.bam.flagstat`
+#   or the nanopore `mapped.sorted.bam.flagstat` on shared downstream rules;
+#   the zero-variant-sample filters are ported as platform-conditional
+#   `regex_extract` gates over the ivar bcftools-stats record count
+#   (nanopore has no upstream zero-variant filter, and the platform check
+#   short-circuits the file read). Residual ungated rules on the variant
+#   chain: quast_consensus, nextclade_clade_mqc (documented below). The
 #   reporting half (fail_mapped_reads_mqc.tsv / fail_mapped_samples_mqc.tsv)
 #   is ported inside the multiqc rule.
 
@@ -95,7 +103,14 @@ kraken2_db = "reference/kraken2_db.tar.gz"
 # upstream params.kraken2_db_name — the library KRAKEN2_BUILD downloads when
 # kraken2_db is left empty (gated rule kraken2_build)
 kraken2_db_name = "human"
+# upstream --kraken2_variants_host_filter: when true, the variant/alignment
+# branch consumes Kraken2's unclassified reads (align_bowtie2_hostfiltered on
+# illumina; nanopore_variants_reads_kraken2 -> artic_minion on nanopore).
+# Default false matches upstream (alignment consumes trimmed/guppyplex reads).
 kraken2_variants_host_filter = false
+# upstream --kraken2_assembly_host_filter: when true (default), the assembly
+# branch consumes Kraken2's unclassified reads via assembly_kraken2_reads;
+# when false, or when skip_kraken2=true, assembly_fastq supplies trimmed reads.
 kraken2_assembly_host_filter = true
 # --- Nextclade dataset (upstream genome config for MN908947.3) ---
 # When left empty, get_nextclade_dataset downloads the dataset pinned by
@@ -161,10 +176,12 @@ ivar_trim_offset = ""
 # default, exactly like upstream; the port emits an empty placeholder when
 # false so the declared output stays present)
 save_mpileup = false
-# upstream params.save_unaligned — NOT ported as a gate: the Kraken2
-# unclassified reads feed the assembly branch (upstream channel wiring),
-# so they always land in results/kraken2/ — the flag is effectively always
-# on in the port (benign over-emission vs upstream's default publish)
+# upstream params.save_unaligned — documented deviation (NOT gated): upstream
+# passes --un-gz/--un-conc-gz to bowtie2 to publish unmapped FASTQs under
+# variants/bowtie2/unmapped/ when true; the port does not emit that optional
+# output (kept as a config-parity no-op; see README deviation 10). This is
+# unrelated to Kraken2's unclassified reads, which are controlled by the
+# kraken2_*_host_filter flags above and always emitted by the kraken2 rules.
 save_unaligned = false
 # upstream params.save_trimmed_fail — when true, fastp keeps the
 # reads that failed filtering (--failed_out + --unpaired1/2); off by
@@ -183,9 +200,16 @@ spades_mode = "rnaviral"
 # --- Primer trimming for assembly ---
 primer_left_suffix = "_LEFT"
 primer_right_suffix = "_RIGHT"
+# upstream --threeprime_adapters: true selects 3' adapter flags (-a/-A) for
+# cutadapt; false (default) selects 5' primer flags (-g/-G). Paired-end only
+# in this port (illumina amplicon cutadapt branch).
 threeprime_adapters = false
 # --- Skip flags (identical defaults to upstream params) ---
 skip_fastqc = false
+# upstream --skip_fastp: when true, fastp and fastqc_trim are skipped and
+# fastp_passthrough stages the raw cat_fastq reads at the canonical trimmed
+# paths, so kraken2/align_bowtie2/assembly_fastq still run on raw reads
+# (upstream: trim_reads = reads) instead of silently skipping the whole chain.
 skip_fastp = false
 skip_kraken2 = false
 skip_variants = false
@@ -208,6 +232,10 @@ skip_abacas = false
 skip_bandage = false
 skip_blast = false
 skip_cutadapt = false
+# upstream --skip_noninternal_primers: when true, prepare_primer_fasta skips
+# the sed prefix and passes reference/primers.fa through unchanged (upstream
+# ch_primers = PREPARE_GENOME.out.primer_fasta); cutadapt consumes the same
+# canonical assembly/cutadapt/adapters.sub.fa either way.
 skip_noninternal_primers = false
 skip_plasmidid = true
 # upstream params.filter_duplicates (default false) — passed to
@@ -216,7 +244,9 @@ filter_duplicates = false
 # --- Additional annotation (upstream params.additional_annotation; empty =
 #     off. A GFF/GTF to annotate the variants with in addition to the main
 #     reference annotation, run through snpEff + SnpSift + the variants long
-#     table. .gz files are gunzipped by build_snpeff_db_additional.) ---
+#     table. .gz files are gunzipped by build_snpeff_db_additional; the build
+#     picks -gff3 for .gff/.gff3 and -gtf22 for .gtf (upstream SNPEFF_BUILD
+#     extension dispatch) and fails early on any other extension.) ---
 additional_annotation = ""
 # --- MultiQC ---
 multiqc_title = ""
@@ -230,6 +260,10 @@ fastq_dir = "test/fixtures/raw_nanopore"
 # pycoQC; empty = no pycoQC (mirrors upstream's null default)
 sequencing_summary = ""
 min_barcode_reads = 100
+# upstream --min_guppyplex_reads: artic_minion is gated on the guppyplex
+# reads_count > min_guppyplex_reads (upstream channel filter); the
+# fail_guppyplex_count TSV in barcode_qc_manifest remains placeholder-header
+# because guppyplex yields are not pre-known before guppyplex runs.
 min_guppyplex_reads = 10
 # upstream params.artic_minion_model / artic_minion_model_dir — when model
 # is empty, artic minion falls back to --model-dir $(which artic)/models
@@ -391,13 +425,22 @@ name = "collapse_primers"
 input = ["reference/primers.bed"]
 output = ["reference/primers.collapsed.bed"]
 description = "Collapse primer pairs into amplicon intervals (upstream COLLAPSE_PRIMERS, process_medium label)"
-when = "config.protocol == 'amplicon' && !config.skip_variants && !config.skip_mosdepth"
+# illumina: upstream prepare_genome_illumina runs COLLAPSE_PRIMERS when
+# !skip_variants && !skip_mosdepth; nanopore: prepare_genome_nanopore gates on
+# !skip_mosdepth only (the nanopore mosdepth amplicon rule consumes it)
+when = "(config.platform == 'nanopore' && !config.skip_mosdepth) || (config.protocol == 'amplicon' && !config.skip_variants && !config.skip_mosdepth)"
 shell = """
+set -euo pipefail
+rm -f "{output[0]}"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/collapse_primers.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
 python scripts/collapse_primer_bed.py \\
-    --left_primer_suffix {config.primer_left_suffix} \\
-    --right_primer_suffix {config.primer_right_suffix} \\
-    {input[0]} \\
-    {output[0]}
+    --left_primer_suffix "{config.primer_left_suffix}" \\
+    --right_primer_suffix "{config.primer_right_suffix}" \\
+    "{input[0]}" \\
+    "$tmp/primers.collapsed.bed"
+[ -s "$tmp/primers.collapsed.bed" ] || { echo "collapse_primer_bed.py produced no output" >&2; exit 1; }
+mv "$tmp/primers.collapsed.bed" "{output[0]}"
 """
 
 [rules.resources]
@@ -662,6 +705,43 @@ time_limit = "8h"
 conda = "envs/fastp.yaml"
 
 [[rules]]
+name = "fastp_passthrough"
+input = ["fastp/{sample}_1.fastq.gz", "fastp/{sample}_2.fastq.gz"]
+output = [
+    "fastp/{sample}_1.fastp.fastq.gz",
+    "fastp/{sample}_2.fastp.fastq.gz",
+]
+description = "Stage raw reads at the canonical trimmed paths when skip_fastp=true (upstream trim_reads = reads)"
+# Upstream skips FASTP/FASTQC_TRIM when params.skip_fastp is set, but
+# FASTQ_TRIM_FASTP_FASTQC emits trim_reads = reads (the CAT_FASTQ output), so
+# kraken2/align_bowtie2/assembly_fastq still run on the raw reads. This rule
+# makes that branch explicit while keeping one canonical input path for the
+# trimmed-read consumers (the two rules' gates are mutually exclusive).
+when = "config.skip_fastp && config.platform != 'nanopore'"
+shell = """
+set -euo pipefail
+mkdir -p fastp
+rm -f "{output[0]}" "{output[1]}"
+staging=$(mktemp -d "$PWD/fastp/.fastp_passthrough.XXXXXX")
+trap 'rm -rf "$staging"' EXIT
+# hardlink (no extra data copy); fall back to cp across filesystems
+ln "{input[0]}" "$staging/1.fastq.gz" 2>/dev/null || cp "{input[0]}" "$staging/1.fastq.gz"
+ln "{input[1]}" "$staging/2.fastq.gz" 2>/dev/null || cp "{input[1]}" "$staging/2.fastq.gz"
+gzip -t "$staging/1.fastq.gz"
+gzip -t "$staging/2.fastq.gz"
+mv "$staging/1.fastq.gz" "{output[0]}"
+mv "$staging/2.fastq.gz" "{output[1]}"
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/coreutils.yaml"
+
+[[rules]]
 name = "fastqc_trim"
 input = ["fastp/{sample}_1.fastp.fastq.gz", "fastp/{sample}_2.fastp.fastq.gz"]
 output = [
@@ -715,10 +795,10 @@ output = [
 ]
 description = "Classify and filter host reads with Kraken2 (upstream KRAKEN2_KRAKEN2)"
 # upstream drops samples whose fastp output is empty after filtering
-# (wrapped in `if (!params.skip_fastp)`), so the gate carries the same
-# short-circuit prefix — with skip_fastp=true the fastp outputs do not
-# exist and upstream applies no drop
-when = "!config.skip_kraken2 && config.platform != 'nanopore' && (!config.skip_fastp && reads_count('fastp/{sample}_1.fastp.fastq.gz') > 0)"
+# (wrapped in `if (!params.skip_fastp)`), so the gate short-circuits on
+# skip_fastp — with skip_fastp=true fastp_passthrough stages the raw reads at
+# the canonical paths and upstream applies no reads_count drop
+when = "!config.skip_kraken2 && config.platform != 'nanopore' && (config.skip_fastp || reads_count('fastp/{sample}_1.fastp.fastq.gz') > 0)"
 depends_on = ["untar_kraken2_db"]
 shell = """
 set -e
@@ -772,22 +852,114 @@ output = [
     "variants/bowtie2/{sample}.bam",
     "variants/bowtie2/log/{sample}.bowtie2.log",
 ]
-description = "Map reads to the reference with Bowtie2 and filter unmapped reads (upstream BOWTIE2_ALIGN)"
+description = "Map reads to the reference with Bowtie2 and filter unmapped reads (upstream BOWTIE2_ALIGN; trimmed reads)"
 # same fastp empty-after-filtering drop as kraken2 (upstream feeds both
-# consumers from the filtered ch_variants_fastq channel)
-when = "!config.skip_variants && config.platform != 'nanopore' && (!config.skip_fastp && reads_count('fastp/{sample}_1.fastp.fastq.gz') > 0)"
+# consumers from the filtered ch_variants_fastq channel); when
+# kraken2_variants_host_filter is active (and kraken2 runs), the
+# host-filtered copy of the rule handles alignment instead
+when = "!config.skip_variants && config.platform != 'nanopore' && (config.skip_kraken2 || !config.kraken2_variants_host_filter) && (config.skip_fastp || reads_count('fastp/{sample}_1.fastp.fastq.gz') > 0)"
 shell = """
+set -euo pipefail
 mkdir -p variants/bowtie2 variants/bowtie2/log
-INDEX=`find -L reference/bowtie2 -name "*.rev.1.bt2" | sed "s/\\.rev.1.bt2$//"`
-[ -z "$INDEX" ] && INDEX=`find -L reference/bowtie2 -name "*.rev.1.bt2l" | sed "s/\\.rev.1.bt2l$//"`
-[ -z "$INDEX" ] && echo "Bowtie2 index files not found" 1>&2 && exit 1
-bowtie2 \\
-    -x $INDEX \\
-    -1 {input[0]} -2 {input[1]} \\
+rm -f {output[0]} {output[1]}
+INDEX=$(find -L reference/bowtie2 -name "*.rev.1.bt2" | sed 's/\\.rev.1.bt2$//')
+[ -n "$INDEX" ] || INDEX=$(find -L reference/bowtie2 -name "*.rev.1.bt2l" | sed 's/\\.rev.1.bt2l$//')
+if [ -z "$INDEX" ]; then
+    echo "Bowtie2 index files not found" >&2
+    exit 1
+fi
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/align_bowtie2_{sample}.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+log="$tmp/{sample}.bowtie2.log"
+bam="$tmp/{sample}.bam"
+if ! bowtie2 \\
+    -x "$INDEX" \\
+    -1 "{input[0]}" -2 "{input[1]}" \\
     --threads {threads} \\
     --local --very-sensitive-local --seed 1 \\
-    2>| >(tee {output[1]} >&2) \\
-    | samtools view -F4 -bh --threads {threads} -o {output[0]} -
+    2> "$log" \\
+    | samtools view -F4 -bh --threads {threads} -o "$bam" -; then
+    cat "$log" >&2
+    exit 1
+fi
+[ -s "$log" ] || { echo "bowtie2 log is empty" >&2; exit 1; }
+[ -s "$bam" ] || { echo "bowtie2 produced no BAM output" >&2; exit 1; }
+samtools quickcheck "$bam"
+mapped=$(samtools view -c -F4 "$bam")
+if [ "$mapped" -le 0 ]; then
+    echo "bowtie2 produced no mapped alignments in $bam" >&2
+    exit 1
+fi
+cat "$log" >&2
+mv "$bam" "{output[0]}"
+mv "$log" "{output[1]}"
+"""
+
+[rules.resources]
+threads = 12
+memory = "72G"
+time_limit = "16h"
+
+[rules.environment]
+conda = "envs/bowtie2.yaml"
+
+[[rules]]
+name = "align_bowtie2_hostfiltered"
+input = [
+    "kraken2/{sample}.unclassified_1.fastq.gz",
+    "kraken2/{sample}.unclassified_2.fastq.gz",
+    "reference/bowtie2/genome.fa.1.bt2",
+    "reference/bowtie2/genome.fa.2.bt2",
+    "reference/bowtie2/genome.fa.3.bt2",
+    "reference/bowtie2/genome.fa.4.bt2",
+    "reference/bowtie2/genome.fa.rev.1.bt2",
+    "reference/bowtie2/genome.fa.rev.2.bt2",
+]
+output = [
+    "variants/bowtie2/{sample}.bam",
+    "variants/bowtie2/log/{sample}.bowtie2.log",
+]
+description = "Map Kraken2-unclassified reads to the reference with Bowtie2 (upstream BOWTIE2_ALIGN, kraken2_variants_host_filter=true branch)"
+# upstream routes ch_variants_fastq to KRAKEN2_KRAKEN2.out.unclassified_reads_fastq
+# when params.kraken2_variants_host_filter is set (illumina branch); this rule
+# writes the same canonical BAM/log paths under a mutually exclusive gate.
+when = "!config.skip_variants && config.platform != 'nanopore' && !config.skip_kraken2 && config.kraken2_variants_host_filter && (config.skip_fastp || reads_count('fastp/{sample}_1.fastp.fastq.gz') > 0)"
+depends_on = ["kraken2"]
+shell = """
+set -euo pipefail
+mkdir -p variants/bowtie2 variants/bowtie2/log
+rm -f {output[0]} {output[1]}
+INDEX=$(find -L reference/bowtie2 -name "*.rev.1.bt2" | sed 's/\\.rev.1.bt2$//')
+[ -n "$INDEX" ] || INDEX=$(find -L reference/bowtie2 -name "*.rev.1.bt2l" | sed 's/\\.rev.1.bt2l$//')
+if [ -z "$INDEX" ]; then
+    echo "Bowtie2 index files not found" >&2
+    exit 1
+fi
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/align_bowtie2_hostfiltered_{sample}.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+log="$tmp/{sample}.bowtie2.log"
+bam="$tmp/{sample}.bam"
+if ! bowtie2 \\
+    -x "$INDEX" \\
+    -1 "{input[0]}" -2 "{input[1]}" \\
+    --threads {threads} \\
+    --local --very-sensitive-local --seed 1 \\
+    2> "$log" \\
+    | samtools view -F4 -bh --threads {threads} -o "$bam" -; then
+    cat "$log" >&2
+    exit 1
+fi
+[ -s "$log" ] || { echo "bowtie2 log is empty" >&2; exit 1; }
+[ -s "$bam" ] || { echo "bowtie2 produced no BAM output" >&2; exit 1; }
+samtools quickcheck "$bam"
+mapped=$(samtools view -c -F4 "$bam")
+if [ "$mapped" -le 0 ]; then
+    echo "bowtie2 produced no mapped alignments in $bam" >&2
+    exit 1
+fi
+cat "$log" >&2
+mv "$bam" "{output[0]}"
+mv "$log" "{output[1]}"
 """
 
 [rules.resources]
@@ -845,18 +1017,29 @@ output = [
 description = "Trim primer sequences from the aligned BAM with iVar (upstream IVAR_TRIM)"
 when = "!config.skip_variants && config.platform != 'nanopore' && !config.skip_ivar_trim && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
 shell = """
+set -euo pipefail
 mkdir -p variants/bowtie2/log
+rm -f {output[0]} {output[1]}
 # Upstream ext.args: -m 30 -q 20 [-e] [-x offset]
-ivar_args="-m 30 -q 20"
-[ "{config.ivar_trim_noprimer}" = "false" ] && ivar_args="$ivar_args -e"
-[ -n "{config.ivar_trim_offset}" ] && ivar_args="$ivar_args -x {config.ivar_trim_offset}"
+ivar_args=(-m 30 -q 20)
+if [ "{config.ivar_trim_noprimer}" = "false" ]; then
+    ivar_args+=(-e)
+fi
+if [ -n "{config.ivar_trim_offset}" ]; then
+    ivar_args+=(-x "{config.ivar_trim_offset}")
+fi
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/ivar_trim_{sample}.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
 ivar trim \\
-    $ivar_args \\
-    -i {input[0]} \\
-    -b {input[1]} \\
-    -p {sample}.ivar_trim \\
-    > {output[1]}
-mv {sample}.ivar_trim.bam {output[0]}
+    "${ivar_args[@]}" \\
+    -i "{input[0]}" \\
+    -b "{input[1]}" \\
+    -p "$tmp/{sample}.ivar_trim" \\
+    > "$tmp/{sample}.ivar_trim.ivar.log"
+[ -s "$tmp/{sample}.ivar_trim.bam" ] || { echo "ivar trim produced no BAM" >&2; exit 1; }
+[ -f "$tmp/{sample}.ivar_trim.ivar.log" ] || { echo "ivar trim produced no log" >&2; exit 1; }
+mv "$tmp/{sample}.ivar_trim.bam" "{output[0]}"
+mv "$tmp/{sample}.ivar_trim.ivar.log" "{output[1]}"
 """
 
 [rules.resources]
@@ -1541,28 +1724,37 @@ output = ["variants/ivar/{sample}.tsv", "variants/ivar/{sample}.mpileup"]
 description = "Call intrahost variants with iVar (upstream IVAR_VARIANTS)"
 when = "!config.skip_variants && config.platform != 'nanopore' && config.variant_caller == 'ivar' && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
 shell = """
+set -euo pipefail
 mkdir -p variants/ivar
+rm -f "{output[0]}" "{output[1]}"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/call_variants_ivar_{sample}.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+mpileup_out="$tmp/{sample}.mpileup"
+mpileup_cmd=(samtools mpileup --ignore-overlaps --count-orphans --no-BAQ --max-depth 0 --min-BQ 0 --reference "{input[1]}" "{input[0]}")
 # upstream params.save_mpileup: tee the mpileup stream to a file; off by
-# default (empty placeholder keeps the declared output present)
+# default (empty placeholder keeps the declared output present). A literal
+# pipe cannot be stored in a shell variable (it is not re-parsed as an
+# operator), so branch explicitly.
 if [ "{config.save_mpileup}" = "true" ]; then
-    mpileup_tee="| tee {output[1]}"
-else
-    : > {output[1]}
-    mpileup_tee=""
-fi
-samtools \\
-    mpileup \\
-    --ignore-overlaps --count-orphans --no-BAQ --max-depth 0 --min-BQ 0 \\
-    --reference {input[1]} \\
-    {input[0]} \\
-    $mpileup_tee \\
-    | ivar \\
+    "${mpileup_cmd[@]}" | tee "$mpileup_out" | ivar \\
         variants \\
         -t 0.25 -q 20 -m 10 \\
-        -g {input[2]} \\
-        -r {input[1]} \\
-        -p {sample}
-mv {sample}.tsv {output[0]}
+        -g "{input[2]}" \\
+        -r "{input[1]}" \\
+        -p "$tmp/{sample}"
+else
+    : > "$mpileup_out"
+    "${mpileup_cmd[@]}" | ivar \\
+        variants \\
+        -t 0.25 -q 20 -m 10 \\
+        -g "{input[2]}" \\
+        -r "{input[1]}" \\
+        -p "$tmp/{sample}"
+fi
+[ -s "$tmp/{sample}.tsv" ] || { echo "ivar variants produced no TSV" >&2; exit 1; }
+head -n 1 "$tmp/{sample}.tsv" | grep -q '^REGION' || { echo "ivar variants TSV missing header" >&2; exit 1; }
+mv "$tmp/{sample}.tsv" "{output[0]}"
+mv "$mpileup_out" "{output[1]}"
 """
 
 [rules.resources]
@@ -1585,19 +1777,26 @@ description = "Call intrahost variants with bcftools on primer-trimmed reads (up
 # run in norm_vcf_bcftools, which writes the canonical sorted.vcf.gz that
 # snpeff_ann / consensus_filter_bcftools / variants_long_table_bcftools
 # consume — identical downstream handling to the ivar branch.
-when = "!config.skip_variants && config.variant_caller == 'bcftools' && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
+when = "!config.skip_variants && config.platform != 'nanopore' && config.variant_caller == 'bcftools' && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
 shell = """
+set -euo pipefail
 mkdir -p variants/ivar
-echo "{sample}" > {sample}.sample_name.list
+rm -f "{output[0]}"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/call_variants_bcftools_{sample}.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+printf '%s\\n' "{sample}" > "$tmp/{sample}.sample_name.list"
 bcftools \\
     mpileup \\
-    --fasta-ref {input[1]} \\
+    --fasta-ref "{input[1]}" \\
     --ignore-overlaps --count-orphans --no-BAQ --max-depth 0 --min-BQ 20 \\
     --annotate FORMAT/AD,FORMAT/ADF,FORMAT/ADR,FORMAT/DP,FORMAT/SP,INFO/AD,INFO/ADF,INFO/ADR \\
-    {input[0]} \\
+    "{input[0]}" \\
     | bcftools call --output-type v --ploidy 1 --keep-alts --keep-masked-ref --multiallelic-caller --variants-only \\
-    | bcftools reheader --samples {sample}.sample_name.list \\
-    | bcftools view --output-file {output[0]} --output-type z --include 'INFO/DP>=10'
+    | bcftools reheader --samples "$tmp/{sample}.sample_name.list" \\
+    | bcftools view --output-file "$tmp/{sample}.orig.vcf.gz" --output-type z --include 'INFO/DP>=10'
+[ -s "$tmp/{sample}.orig.vcf.gz" ] || { echo "bcftools produced no VCF" >&2; exit 1; }
+bcftools view -h "$tmp/{sample}.orig.vcf.gz" > /dev/null
+mv "$tmp/{sample}.orig.vcf.gz" "{output[0]}"
 """
 
 [rules.resources]
@@ -1613,19 +1812,26 @@ name = "call_variants_bcftools_wgs"
 input = ["variants/bowtie2/{sample}.sorted.bam", "reference/genome.fa"]
 output = ["variants/ivar/{sample}.orig.vcf.gz"]
 description = "Call intrahost variants with bcftools on untrimmed reads (upstream BCFTOOLS_MPILEUP, metagenomic branch)"
-when = "!config.skip_variants && config.protocol == 'metagenomic' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
+when = "!config.skip_variants && config.platform != 'nanopore' && config.protocol == 'metagenomic' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
 shell = """
+set -euo pipefail
 mkdir -p variants/ivar
-echo "{sample}" > {sample}.sample_name.list
+rm -f "{output[0]}"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/call_variants_bcftools_{sample}.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+printf '%s\\n' "{sample}" > "$tmp/{sample}.sample_name.list"
 bcftools \\
     mpileup \\
-    --fasta-ref {input[1]} \\
+    --fasta-ref "{input[1]}" \\
     --ignore-overlaps --count-orphans --no-BAQ --max-depth 0 --min-BQ 20 \\
     --annotate FORMAT/AD,FORMAT/ADF,FORMAT/ADR,FORMAT/DP,FORMAT/SP,INFO/AD,INFO/ADF,INFO/ADR \\
-    {input[0]} \\
+    "{input[0]}" \\
     | bcftools call --output-type v --ploidy 1 --keep-alts --keep-masked-ref --multiallelic-caller --variants-only \\
-    | bcftools reheader --samples {sample}.sample_name.list \\
-    | bcftools view --output-file {output[0]} --output-type z --include 'INFO/DP>=10'
+    | bcftools reheader --samples "$tmp/{sample}.sample_name.list" \\
+    | bcftools view --output-file "$tmp/{sample}.orig.vcf.gz" --output-type z --include 'INFO/DP>=10'
+[ -s "$tmp/{sample}.orig.vcf.gz" ] || { echo "bcftools produced no VCF" >&2; exit 1; }
+bcftools view -h "$tmp/{sample}.orig.vcf.gz" > /dev/null
+mv "$tmp/{sample}.orig.vcf.gz" "{output[0]}"
 """
 
 [rules.resources]
@@ -1647,47 +1853,82 @@ output = [
 description = "Convert the iVar TSV to VCF (upstream IVAR_VARIANTS_TO_VCF)"
 when = "!config.skip_variants && config.platform != 'nanopore' && config.variant_caller == 'ivar' && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
 shell = """
-# -s is not enough: a header-only tsv is nonzero-size but has zero
+set -euo pipefail
+mkdir -p variants/ivar
+rm -f "{output[0]}" "{output[1]}" "{output[2]}"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/ivar_to_vcf_{sample}.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+vcf_tmp="$tmp/{sample}.vcf"
+log_tmp="$tmp/{sample}.variant_counts.log"
+# count data rows, not lines: a header-only tsv is nonzero-size but has zero
 # variant rows and the upstream script still dies (live)
-if [ "$(wc -l < {input[0]})" -gt 1 ]; then
+data_rows=$(awk 'NR > 1 && NF > 0 {n++} END {print n+0}' "{input[0]}")
+if [ "$data_rows" -gt 0 ]; then
     python scripts/ivar_variants_to_vcf.py \\
-        {input[0]} \\
-        {output[0]} \\
-        --fasta {input[1]} \\
+        "{input[0]}" \\
+        "$vcf_tmp" \\
+        --fasta "{input[1]}" \\
         --ignore_strand_bias \\
-        > {output[1]}
+        > "$log_tmp"
 else
     # zero-variant sample: upstream drops these from the channel (the
     # zero-variant-sample filter, ported as the platform-conditional
     # regex_extract gate on the annotated/consensus consumers); the port
-    # emits a valid
-    # empty VCF instead (live: the exact-reference fixture calls no
-    # variants and the upstream script dies on the empty tsv)
-    # carry the ivar VCF header block so downstream bcftools filters
+    # emits a valid empty VCF instead (live: the exact-reference fixture
+    # calls no variants and the upstream script dies on the empty tsv).
+    # Carry the ivar VCF header block so downstream bcftools filters
     # (--include FORMAT/ALT_FREQ) parse the empty VCF (live:
-    # consensus_filter died on 'the tag ALT_FREQ is not defined')
-    # NOTE: the placeholder ##contig=<ID=NC_045512.2> below is the
-    # SARS-CoV-2 ref accessor of the shipped fixture and is inert for
-    # downstream FILTERs; real runs against other references are
-    # unaffected (consensus_filter matches on FORMAT tags, not contig IDs)
-    echo "##fileformat=VCFv4.2" > {output[0]}
-    echo "##source=iVar" >> {output[0]}
-    echo "##contig=<ID=NC_045512.2>" >> {output[0]} # placeholder contig; only feeds header-parse of the empty VCF
-    echo '##INFO=<ID=TYPE,Number=1,Type=String,Description="Either SNP (Single Nucleotide Polymorphism), DEL (deletion) or INS (Insertion)">' >> {output[0]}
-    echo '##FILTER=<ID=PASS,Description="All filters passed">' >> {output[0]}
-    echo '##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">' >> {output[0]}
-    echo '##FORMAT=<ID=DP,Number=1,Type=Integer,Description="Total Depth">' >> {output[0]}
-    echo '##FORMAT=<ID=REF_DP,Number=1,Type=Integer,Description="Depth of reference base">' >> {output[0]}
-    echo '##FORMAT=<ID=REF_RV,Number=1,Type=Integer,Description="Depth of reference base on reverse reads">' >> {output[0]}
-    echo '##FORMAT=<ID=REF_QUAL,Number=1,Type=Integer,Description="Mean quality of reference base">' >> {output[0]}
-    echo '##FORMAT=<ID=ALT_DP,Number=1,Type=Integer,Description="Depth of alternate base">' >> {output[0]}
-    echo '##FORMAT=<ID=ALT_RV,Number=1,Type=Integer,Description="Depth of alternate base on reverse reads">' >> {output[0]}
-    echo '##FORMAT=<ID=ALT_QUAL,Number=1,Type=Integer,Description="Mean quality of alternate base">' >> {output[0]}
-    echo '##FORMAT=<ID=ALT_FREQ,Number=1,Type=Float,Description="Frequency of alternate base">' >> {output[0]}
-    printf "#CHROM\\tPOS\\tID\\tREF\\tALT\\tQUAL\\tFILTER\\tINFO\\n" >> {output[0]}
-    echo "0 variants (empty iVar tsv)" > {output[1]}
+    # consensus_filter died on 'the tag ALT_FREQ is not defined').
+    # The contig header is derived from the configured reference FASTA
+    # (not a hard-coded fixture accessor) so non-SARS-CoV-2 references get
+    # a correct ##contig line.
+    if ! awk '/^>/ {found=1; exit} END {exit !found}' "{input[1]}"; then
+        echo "reference FASTA {input[1]} has no sequence header" >&2
+        exit 1
+    fi
+    {
+        printf '##fileformat=VCFv4.2\\n'
+        printf '##source=iVar\\n'
+        awk '
+            /^>/ {
+                if (seen) printf "##contig=<ID=%s,length=%d>\\n", id, len
+                seen=1
+                id=substr($1, 2)
+                gsub(/\\r$/, "", id)
+                len=0
+                next
+            }
+            {
+                gsub(/[ \\t\\r\\n]/, "")
+                len += length($0)
+            }
+            END { if (seen) printf "##contig=<ID=%s,length=%d>\\n", id, len }
+        ' "{input[1]}"
+        printf '%s\\n' '##INFO=<ID=TYPE,Number=1,Type=String,Description="Either SNP (Single Nucleotide Polymorphism), DEL (deletion) or INS (Insertion)">'
+        printf '%s\\n' '##FILTER=<ID=PASS,Description="All filters passed">'
+        printf '%s\\n' '##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">'
+        printf '%s\\n' '##FORMAT=<ID=DP,Number=1,Type=Integer,Description="Total Depth">'
+        printf '%s\\n' '##FORMAT=<ID=REF_DP,Number=1,Type=Integer,Description="Depth of reference base">'
+        printf '%s\\n' '##FORMAT=<ID=REF_RV,Number=1,Type=Integer,Description="Depth of reference base on reverse reads">'
+        printf '%s\\n' '##FORMAT=<ID=REF_QUAL,Number=1,Type=Integer,Description="Mean quality of reference base">'
+        printf '%s\\n' '##FORMAT=<ID=ALT_DP,Number=1,Type=Integer,Description="Depth of alternate base">'
+        printf '%s\\n' '##FORMAT=<ID=ALT_RV,Number=1,Type=Integer,Description="Depth of alternate base on reverse reads">'
+        printf '%s\\n' '##FORMAT=<ID=ALT_QUAL,Number=1,Type=Integer,Description="Mean quality of alternate base">'
+        printf '%s\\n' '##FORMAT=<ID=ALT_FREQ,Number=1,Type=Float,Description="Frequency of alternate base">'
+        printf '#CHROM\\tPOS\\tID\\tREF\\tALT\\tQUAL\\tFILTER\\tINFO\\n'
+    } > "$vcf_tmp"
+    echo "0 variants (empty iVar tsv)" > "$log_tmp"
 fi
-cat {input[2]} {output[1]} > {output[2]}
+[ -s "$vcf_tmp" ] || { echo "ivar_to_vcf produced no VCF" >&2; exit 1; }
+if ! awk '/^#CHROM/ {found=1; exit} END {exit !found}' "$vcf_tmp"; then
+    echo "ivar_to_vcf output lacks a #CHROM header" >&2
+    exit 1
+fi
+cat "{input[2]}" "$log_tmp" > "$tmp/{sample}.variant_counts_mqc.tsv"
+[ -s "$tmp/{sample}.variant_counts_mqc.tsv" ] || { echo "variant_counts_mqc.tsv is empty" >&2; exit 1; }
+mv "$vcf_tmp" "{output[0]}"
+mv "$log_tmp" "{output[1]}"
+mv "$tmp/{sample}.variant_counts_mqc.tsv" "{output[2]}"
 """
 
 [rules.resources]
@@ -1709,20 +1950,31 @@ output = [
 description = "Sort, index and collect stats for the called VCF (upstream BCFTOOLS_SORT + VCF_TABIX_STATS, process_medium label)"
 when = "!config.skip_variants && config.platform != 'nanopore' && config.variant_caller == 'ivar' && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
 shell = """
+set -euo pipefail
+mkdir -p variants/ivar
+rm -f "{output[0]}" "{output[1]}" "{output[2]}"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/sort_vcf_{sample}.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
 # zero-record VCFs: bcftools sort strips every header field no record
 # uses, and the downstream consensus filter needs FORMAT/ALT_FREQ
 # (live: 'the tag ALT_FREQ is not defined in the VCF header'). Pass
 # empty VCFs through verbatim so the full header survives.
-if [ "$(grep -vc "^#" {input[0]})" -eq 0 ]; then
-    bgzip -c {input[0]} > {output[0]}
+if [ "$(awk '!/^#/ {n++} END {print n+0}' "{input[0]}")" -eq 0 ]; then
+    bgzip -c "{input[0]}" > "$tmp/{sample}.sorted.vcf.gz"
 else
     bcftools sort \\
-        --output {output[0]} \\
-        --temp-dir . \\
-        {input[0]}
+        --output "$tmp/{sample}.sorted.vcf.gz" \\
+        --temp-dir "$tmp" \\
+        "{input[0]}"
 fi
-tabix --threads {threads} -p vcf -f {output[0]}
-bcftools stats {output[0]} > {output[2]}
+[ -s "$tmp/{sample}.sorted.vcf.gz" ] || { echo "sort_vcf produced no VCF" >&2; exit 1; }
+bcftools view -h "$tmp/{sample}.sorted.vcf.gz" > /dev/null
+tabix --threads {threads} -p vcf -f "$tmp/{sample}.sorted.vcf.gz"
+bcftools stats "$tmp/{sample}.sorted.vcf.gz" > "$tmp/{sample}.bcftools_stats.txt"
+[ -s "$tmp/{sample}.bcftools_stats.txt" ] || { echo "bcftools stats produced no output" >&2; exit 1; }
+mv "$tmp/{sample}.sorted.vcf.gz" "{output[0]}"
+mv "$tmp/{sample}.sorted.vcf.gz.tbi" "{output[1]}"
+mv "$tmp/{sample}.bcftools_stats.txt" "{output[2]}"
 """
 
 [rules.resources]
@@ -1748,16 +2000,25 @@ description = "Split multi-allelic sites, sort, index and collect stats (upstrea
 # the ivar-caller branch. Runs for both protocols (the orig vcf is canonical).
 when = "!config.skip_variants && (config.variant_caller == 'bcftools' || config.protocol == 'metagenomic') && config.platform != 'nanopore'"
 shell = """
+set -euo pipefail
 mkdir -p variants/ivar
+rm -f "{output[0]}" "{output[1]}" "{output[2]}"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/norm_vcf_bcftools_{sample}.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
 bcftools norm \\
-    --fasta-ref {input[1]} \\
-    --output {sample}.norm.vcf.gz \\
+    --fasta-ref "{input[1]}" \\
+    --output "$tmp/{sample}.norm.vcf.gz" \\
     --do-not-normalize --output-type z --multiallelics -any \\
     --threads {threads} \\
-    {input[0]}
-mv {sample}.norm.vcf.gz {output[0]}
-tabix --threads {threads} -p vcf -f {output[0]}
-bcftools stats {output[0]} > {output[2]}
+    "{input[0]}"
+[ -s "$tmp/{sample}.norm.vcf.gz" ] || { echo "bcftools norm produced no VCF" >&2; exit 1; }
+bcftools view -h "$tmp/{sample}.norm.vcf.gz" > /dev/null
+tabix --threads {threads} -p vcf -f "$tmp/{sample}.norm.vcf.gz"
+bcftools stats "$tmp/{sample}.norm.vcf.gz" > "$tmp/{sample}.bcftools_stats.txt"
+[ -s "$tmp/{sample}.bcftools_stats.txt" ] || { echo "bcftools stats produced no output" >&2; exit 1; }
+mv "$tmp/{sample}.norm.vcf.gz" "{output[0]}"
+mv "$tmp/{sample}.norm.vcf.gz.tbi" "{output[1]}"
+mv "$tmp/{sample}.bcftools_stats.txt" "{output[2]}"
 """
 
 [rules.resources]
@@ -1865,14 +2126,22 @@ output = [
 description = "Filter variants by allele frequency (upstream BCFTOOLS_FILTER + TABIX_TABIX, iVar-caller include)"
 when = "!config.skip_consensus && config.consensus_caller == 'bcftools' && config.variant_caller == 'ivar' && config.protocol == 'amplicon' && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads && (config.platform == 'nanopore' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)"
 shell = """
+set -euo pipefail
 mkdir -p variants/ivar/consensus/bcftools
+rm -f "{output[0]}" "{output[1]}"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/consensus_filter_{sample}.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
 bcftools filter \\
-    --output {output[0]} \\
+    --output "$tmp/{sample}.filtered.vcf.gz" \\
     --threads {threads} \\
     --output-type z \\
     --include 'FORMAT/ALT_FREQ >= 0.75' \\
-    {input[0]}
-tabix --threads {threads} -p vcf -f {output[0]}
+    "{input[0]}"
+[ -s "$tmp/{sample}.filtered.vcf.gz" ] || { echo "bcftools filter produced no VCF" >&2; exit 1; }
+bcftools view -h "$tmp/{sample}.filtered.vcf.gz" > /dev/null
+tabix --threads {threads} -p vcf -f "$tmp/{sample}.filtered.vcf.gz"
+mv "$tmp/{sample}.filtered.vcf.gz" "{output[0]}"
+mv "$tmp/{sample}.filtered.vcf.gz.tbi" "{output[1]}"
 """
 
 [rules.resources]
@@ -1897,14 +2166,22 @@ description = "Filter variants by allele depth (upstream BCFTOOLS_FILTER + TABIX
 # canonical sorted.vcf.gz exists for amplicon and metagenomic alike.
 when = "!config.skip_consensus && config.consensus_caller == 'bcftools' && (config.variant_caller == 'bcftools' || config.protocol == 'metagenomic') && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads && (config.platform == 'nanopore' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)"
 shell = """
+set -euo pipefail
 mkdir -p variants/ivar/consensus/bcftools
+rm -f "{output[0]}" "{output[1]}"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/consensus_filter_bcftools_{sample}.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
 bcftools filter \\
-    --output {output[0]} \\
+    --output "$tmp/{sample}.filtered.vcf.gz" \\
     --threads {threads} \\
     --output-type z \\
     --include 'FORMAT/AD[:1] / FORMAT/DP >= 0.75' \\
-    {input[0]}
-tabix --threads {threads} -p vcf -f {output[0]}
+    "{input[0]}"
+[ -s "$tmp/{sample}.filtered.vcf.gz" ] || { echo "bcftools filter produced no VCF" >&2; exit 1; }
+bcftools view -h "$tmp/{sample}.filtered.vcf.gz" > /dev/null
+tabix --threads {threads} -p vcf -f "$tmp/{sample}.filtered.vcf.gz"
+mv "$tmp/{sample}.filtered.vcf.gz" "{output[0]}"
+mv "$tmp/{sample}.filtered.vcf.gz.tbi" "{output[1]}"
 """
 
 [rules.resources]
@@ -1926,31 +2203,42 @@ output = ["variants/ivar/consensus/bcftools/{sample}.consensus.fa"]
 description = "Mask low-coverage positions and call the consensus sequence (upstream MAKE_BED_MASK + BEDTOOLS_MERGE + BEDTOOLS_MASKFASTA + BCFTOOLS_CONSENSUS + RENAME_FASTA_HEADER)"
 when = "!config.skip_consensus && config.consensus_caller == 'bcftools' && config.protocol == 'amplicon' && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads && (config.platform == 'nanopore' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)"
 shell = """
+set -euo pipefail
+mkdir -p variants/ivar/consensus/bcftools
+rm -f "{output[0]}"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/consensus_call_{sample}.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
 samtools \\
     mpileup \\
     -a --ignore-overlaps --count-orphans --no-BAQ --max-depth 0 --min-BQ 0 \\
-    --reference {input[2]} \\
-    {input[0]} \\
-    | awk -v OFS='\\t' '{print $1, $2-1, $2, $4}' | awk '$4 < 10' > {sample}.lowcov_positions.txt
+    --reference "{input[2]}" \\
+    "{input[0]}" \\
+    | awk -v OFS='\\t' '{print $1, $2-1, $2, $4}' | awk '$4 < 10' > "$tmp/{sample}.lowcov_positions.txt"
 python scripts/make_bed_mask.py \\
-    {input[1]} \\
-    {sample}.lowcov_positions.txt \\
-    {sample}.coverage.masked.bed
+    "{input[1]}" \\
+    "$tmp/{sample}.lowcov_positions.txt" \\
+    "$tmp/{sample}.coverage.masked.bed"
 bedtools \\
     merge \\
-    -i {sample}.coverage.masked.bed \\
-    > {sample}.coverage.merged.bed
+    -i "$tmp/{sample}.coverage.masked.bed" \\
+    > "$tmp/{sample}.coverage.merged.bed"
 bedtools \\
     maskfasta \\
-    -fi {input[2]} \\
-    -bed {sample}.coverage.merged.bed \\
-    -fo {sample}.masked.fa
-cat {sample}.masked.fa \\
+    -fi "{input[2]}" \\
+    -bed "$tmp/{sample}.coverage.merged.bed" \\
+    -fo "$tmp/{sample}.masked.fa"
+cat "$tmp/{sample}.masked.fa" \\
     | bcftools \\
         consensus \\
-        {input[1]} \\
-        > {sample}.consensus.fa
-sed "s/>/>{sample} /g" {sample}.consensus.fa > {output[0]}
+        "{input[1]}" \\
+        > "$tmp/{sample}.consensus.fa"
+[ -s "$tmp/{sample}.consensus.fa" ] || { echo "bcftools consensus produced no FASTA" >&2; exit 1; }
+if ! awk '/^>/ {found=1; exit} END {exit !found}' "$tmp/{sample}.consensus.fa"; then
+    echo "bcftools consensus FASTA has no header" >&2
+    exit 1
+fi
+sed "s/>/>{sample} /g" "$tmp/{sample}.consensus.fa" > "$tmp/{sample}.consensus.renamed.fa"
+mv "$tmp/{sample}.consensus.renamed.fa" "{output[0]}"
 """
 
 [rules.resources]
@@ -1974,31 +2262,42 @@ description = "Mask low-coverage positions and call the consensus sequence on un
 # consensus output as consensus_call (mutually-exclusive gates)
 when = "!config.skip_consensus && config.consensus_caller == 'bcftools' && config.protocol == 'metagenomic' && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads && (config.platform == 'nanopore' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)"
 shell = """
+set -euo pipefail
+mkdir -p variants/ivar/consensus/bcftools
+rm -f "{output[0]}"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/consensus_call_{sample}.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
 samtools \\
     mpileup \\
     -a --ignore-overlaps --count-orphans --no-BAQ --max-depth 0 --min-BQ 0 \\
-    --reference {input[2]} \\
-    {input[0]} \\
-    | awk -v OFS='\\t' '{print $1, $2-1, $2, $4}' | awk '$4 < 10' > {sample}.lowcov_positions.txt
+    --reference "{input[2]}" \\
+    "{input[0]}" \\
+    | awk -v OFS='\\t' '{print $1, $2-1, $2, $4}' | awk '$4 < 10' > "$tmp/{sample}.lowcov_positions.txt"
 python scripts/make_bed_mask.py \\
-    {input[1]} \\
-    {sample}.lowcov_positions.txt \\
-    {sample}.coverage.masked.bed
+    "{input[1]}" \\
+    "$tmp/{sample}.lowcov_positions.txt" \\
+    "$tmp/{sample}.coverage.masked.bed"
 bedtools \\
     merge \\
-    -i {sample}.coverage.masked.bed \\
-    > {sample}.coverage.merged.bed
+    -i "$tmp/{sample}.coverage.masked.bed" \\
+    > "$tmp/{sample}.coverage.merged.bed"
 bedtools \\
     maskfasta \\
-    -fi {input[2]} \\
-    -bed {sample}.coverage.merged.bed \\
-    -fo {sample}.masked.fa
-cat {sample}.masked.fa \\
+    -fi "{input[2]}" \\
+    -bed "$tmp/{sample}.coverage.merged.bed" \\
+    -fo "$tmp/{sample}.masked.fa"
+cat "$tmp/{sample}.masked.fa" \\
     | bcftools \\
         consensus \\
-        {input[1]} \\
-        > {sample}.consensus.fa
-sed "s/>/>{sample} /g" {sample}.consensus.fa > {output[0]}
+        "{input[1]}" \\
+        > "$tmp/{sample}.consensus.fa"
+[ -s "$tmp/{sample}.consensus.fa" ] || { echo "bcftools consensus produced no FASTA" >&2; exit 1; }
+if ! awk '/^>/ {found=1; exit} END {exit !found}' "$tmp/{sample}.consensus.fa"; then
+    echo "bcftools consensus FASTA has no header" >&2
+    exit 1
+fi
+sed "s/>/>{sample} /g" "$tmp/{sample}.consensus.fa" > "$tmp/{sample}.consensus.renamed.fa"
+mv "$tmp/{sample}.consensus.renamed.fa" "{output[0]}"
 """
 
 [rules.resources]
@@ -2021,17 +2320,26 @@ description = "Call the consensus sequence with iVar (upstream IVAR_CONSENSUS, a
 # consensus caller — internal path canonicalization, see README fidelity table
 when = "!config.skip_consensus && config.consensus_caller == 'ivar' && config.protocol == 'amplicon' && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
 shell = """
+set -euo pipefail
 mkdir -p variants/ivar/consensus/bcftools
+rm -f "{output[0]}"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/consensus_ivar_{sample}.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
 samtools \\
     mpileup \\
-    --reference {input[1]} \\
+    --reference "{input[1]}" \\
     --count-orphans --no-BAQ --max-depth 0 --min-BQ 0 -aa \\
-    {input[0]} \\
+    "{input[0]}" \\
     | ivar \\
         consensus \\
         -t 0.75 -q 20 -m 10 -n N \\
-        -p {sample}.consensus
-mv {sample}.consensus.fa {output[0]}
+        -p "$tmp/{sample}.consensus"
+[ -s "$tmp/{sample}.consensus.fa" ] || { echo "ivar consensus produced no FASTA" >&2; exit 1; }
+if ! awk '/^>/ {found=1; exit} END {exit !found}' "$tmp/{sample}.consensus.fa"; then
+    echo "ivar consensus FASTA has no header" >&2
+    exit 1
+fi
+mv "$tmp/{sample}.consensus.fa" "{output[0]}"
 """
 
 [rules.resources]
@@ -2049,17 +2357,26 @@ output = ["variants/ivar/consensus/bcftools/{sample}.consensus.fa"]
 description = "Call the consensus sequence with iVar on untrimmed reads (upstream IVAR_CONSENSUS, metagenomic branch)"
 when = "!config.skip_consensus && config.consensus_caller == 'ivar' && config.protocol == 'metagenomic' && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
 shell = """
+set -euo pipefail
 mkdir -p variants/ivar/consensus/bcftools
+rm -f "{output[0]}"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/consensus_ivar_{sample}.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
 samtools \\
     mpileup \\
-    --reference {input[1]} \\
+    --reference "{input[1]}" \\
     --count-orphans --no-BAQ --max-depth 0 --min-BQ 0 -aa \\
-    {input[0]} \\
+    "{input[0]}" \\
     | ivar \\
         consensus \\
         -t 0.75 -q 20 -m 10 -n N \\
-        -p {sample}.consensus
-mv {sample}.consensus.fa {output[0]}
+        -p "$tmp/{sample}.consensus"
+[ -s "$tmp/{sample}.consensus.fa" ] || { echo "ivar consensus produced no FASTA" >&2; exit 1; }
+if ! awk '/^>/ {found=1; exit} END {exit !found}' "$tmp/{sample}.consensus.fa"; then
+    echo "ivar consensus FASTA has no header" >&2
+    exit 1
+fi
+mv "$tmp/{sample}.consensus.fa" "{output[0]}"
 """
 
 [rules.resources]
@@ -2129,7 +2446,7 @@ description = "Assign lineages with Pangolin (upstream PANGOLIN_RUN)"
 # upstream PANGOLIN_RUN uses pango_database when set and PANGOLIN_UPDATEDATA
 # otherwise; when pango_database is empty the pangolin_run_updated rule
 # (fed by pangolin_updatedata) takes over
-when = "!config.skip_consensus && !config.skip_pangolin && config.pango_database != '' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads && (config.platform == 'nanopore' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)"
+when = "!config.skip_consensus && !config.skip_pangolin && config.pango_database != '' && ((config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads) || (config.platform == 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads)) && (config.platform == 'nanopore' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)"
 depends_on = ["artic_minion"]
 shell = """
 mkdir -p variants/ivar/consensus/bcftools/pangolin
@@ -2180,7 +2497,7 @@ name = "pangolin_run_updated"
 input = ["variants/ivar/consensus/bcftools/{sample}.consensus.fa", "reference/pangolin_db"]
 output = ["variants/ivar/consensus/bcftools/pangolin/{sample}.pangolin.csv"]
 description = "Assign lineages with the downloaded Pangolin data dir (upstream PANGOLIN_RUN after PANGOLIN_UPDATEDATA)"
-when = "!config.skip_consensus && !config.skip_pangolin && config.pango_database == '' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads && (config.platform == 'nanopore' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)"
+when = "!config.skip_consensus && !config.skip_pangolin && config.pango_database == '' && ((config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads) || (config.platform == 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads)) && (config.platform == 'nanopore' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)"
 depends_on = ["pangolin_updatedata", "artic_minion"]
 shell = """
 mkdir -p variants/ivar/consensus/bcftools/pangolin
@@ -2205,7 +2522,7 @@ name = "nextclade"
 input = ["variants/ivar/consensus/bcftools/{sample}.consensus.fa", "reference/nextclade_db"]
 output = ["variants/ivar/consensus/bcftools/nextclade/{sample}.csv"]
 description = "Assign clades with Nextclade (upstream NEXTCLADE_RUN)"
-when = "!config.skip_consensus && !config.skip_nextclade && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads && (config.platform == 'nanopore' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)"
+when = "!config.skip_consensus && !config.skip_nextclade && ((config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads) || (config.platform == 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads)) && (config.platform == 'nanopore' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)"
 depends_on = ["get_nextclade_dataset", "artic_minion"]
 shell = """
 mkdir -p variants/ivar/consensus/bcftools/nextclade
@@ -2236,7 +2553,7 @@ output = [
     "variants/ivar/consensus/bcftools/base_qc/{sample}.consensus.ACTG_density.pdf",
 ]
 description = "Plot consensus base density (upstream PLOT_BASE_DENSITY)"
-when = "!config.skip_consensus && !config.skip_consensus_plots && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads && (config.platform == 'nanopore' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)"
+when = "!config.skip_consensus && !config.skip_consensus_plots && ((config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads) || (config.platform == 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads)) && (config.platform == 'nanopore' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)"
 depends_on = ["artic_minion"]
 shell = """
 mkdir -p variants/ivar/consensus/bcftools/base_qc
@@ -2305,12 +2622,27 @@ description = "Create the combined variant long table (upstream BCFTOOLS_QUERY +
 # The long table aggregates all samples through glob inputs; a {sample}
 # token in `when` fans this rule out per sample, so concurrent instances
 # shared the fixed bcftools_query/snpsift/pangolin staging dirs and the
-# single declared output path. Keep it single-instance (the shell emits a
-# placeholder when the inputs are empty); do not reintroduce {sample} here.
+# single declared output path. Keep it single-instance. Staging now happens
+# in a per-run mktemp dir containing only this run's inputs (stale files from
+# previous cohorts can no longer leak into the table); the placeholder is
+# emitted only after verifying that every current query table has zero rows.
 when = "!config.skip_variants && !config.skip_variants_long_table && !config.skip_snpeff && config.variant_caller == 'ivar' && config.protocol == 'amplicon'"
 depends_on = ["sort_vcf", "snpsift_extract", "pangolin"]
 shell = """
-mkdir -p bcftools_query snpsift pangolin
+set -euo pipefail
+root="$PWD"
+rm -f variants_long_table.csv "{output[0]}"
+# legacy fixed staging dirs from older runs: never read them again
+rm -rf bcftools_query snpsift pangolin
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/variants_long_table.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/bcftools_query" "$tmp/snpsift" "$tmp/pangolin"
+abspath() {
+    case "$1" in
+        /*) printf '%s\\n' "$1" ;;
+        *) printf '%s/%s\\n' "$root" "$1" ;;
+    esac
+}
 if [ "{config.platform}" = "nanopore" ]; then
     # nanopore: modules_nanopore.config swaps BCFTOOLS_QUERY to the AD
     # format and MAKE_VARIANTS_LONG_TABLE to --variant_caller artic_minion
@@ -2321,29 +2653,50 @@ else
     caller=ivar
 fi
 for vcf in {input[0]}; do
+    [ -f "$vcf" ] || { echo "missing input VCF: $vcf" >&2; exit 1; }
     s=$(basename "$vcf" .sorted.vcf.gz)
     bcftools query \\
         -H -f "$qfmt" \\
         "$vcf" \\
-        > bcftools_query/${s}.bcftools_query.txt
+        > "$tmp/bcftools_query/${s}.bcftools_query.txt"
 done
 for txt in {input[1]}; do
+    [ -f "$txt" ] || { echo "missing input SnpSift table: $txt" >&2; exit 1; }
     s=$(basename "$txt" .snpsift.txt)
-    ln -sf "$PWD/$txt" snpsift/${s}.snpsift.txt
+    ln -sf "$(abspath "$txt")" "$tmp/snpsift/${s}.snpsift.txt"
 done
 for csv in {input[2]}; do
-    ln -sf "$PWD/$csv" pangolin/
+    [ -f "$csv" ] || { echo "missing input Pangolin table: $csv" >&2; exit 1; }
+    ln -sf "$(abspath "$csv")" "$tmp/pangolin/$(basename "$csv")"
 done
-python scripts/make_variants_long_table.py \\
-    --bcftools_query_dir ./bcftools_query \\
-    --snpsift_dir ./snpsift \\
-    --pangolin_dir ./pangolin \\
-    --variant_caller "$caller"
-# zero-variant samples: the script silently skips the write when every
-# query table is empty; emit the empty placeholder so the declared-output
-# contract holds for the single aggregate instance
-[ -f variants_long_table.csv ] || printf "SAMPLE\\n" > variants_long_table.csv
-mv variants_long_table.csv {output[0]}
+# A zero-variant cohort is verified by counting data rows (lines not
+# starting with '#' from `bcftools query -H`) across the current query tables.
+data_rows=0
+for q in "$tmp"/bcftools_query/*.bcftools_query.txt; do
+    [ -e "$q" ] || continue
+    n=$(awk '!/^#/ {n++} END {print n+0}' "$q")
+    data_rows=$((data_rows + n))
+done
+if [ "$data_rows" -eq 0 ]; then
+    # verified zero-input/zero-variant condition: emit the legacy empty
+    # placeholder so the declared-output contract holds
+    printf 'SAMPLE\\n' > "$tmp/variants_long_table.csv"
+else
+    (cd "$tmp" && python "$root/scripts/make_variants_long_table.py" \\
+        --bcftools_query_dir "$tmp/bcftools_query" \\
+        --snpsift_dir "$tmp/snpsift" \\
+        --pangolin_dir "$tmp/pangolin" \\
+        --variant_caller "$caller" \\
+        --output_file "$tmp/variants_long_table.csv")
+    [ -s "$tmp/variants_long_table.csv" ] || { echo "make_variants_long_table.py produced no output" >&2; exit 1; }
+    IFS= read -r out_header < "$tmp/variants_long_table.csv"
+    case "$out_header" in
+        *SAMPLE*) ;;
+        *) echo "unexpected variants_long_table header: $out_header" >&2; exit 1 ;;
+    esac
+    [ "$(wc -l < "$tmp/variants_long_table.csv")" -ge 2 ] || { echo "variant long table has no data rows" >&2; exit 1; }
+fi
+mv "$tmp/variants_long_table.csv" "{output[0]}"
 """
 
 [rules.resources]
@@ -2365,32 +2718,65 @@ output = ["variants/ivar/variants_long_table.csv"]
 description = "Create the combined variant long table (upstream BCFTOOLS_QUERY + MAKE_VARIANTS_LONG_TABLE, bcftools-caller query format)"
 # single-instance aggregate rule: see variants_long_table (no {sample} in
 # `when`, or the engine fans out per sample onto one declared output path)
-when = "!config.skip_variants && !config.skip_variants_long_table && !config.skip_snpeff && (config.variant_caller == 'bcftools' || config.protocol == 'metagenomic')"
+when = "!config.skip_variants && !config.skip_variants_long_table && !config.skip_snpeff && config.platform != 'nanopore' && (config.variant_caller == 'bcftools' || config.protocol == 'metagenomic')"
 depends_on = ["norm_vcf_bcftools", "snpsift_extract", "pangolin"]
 shell = """
-mkdir -p bcftools_query snpsift pangolin
+set -euo pipefail
+root="$PWD"
+rm -f variants_long_table.csv "{output[0]}"
+# legacy fixed staging dirs from older runs: never read them again
+rm -rf bcftools_query snpsift pangolin
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/variants_long_table_bcftools.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/bcftools_query" "$tmp/snpsift" "$tmp/pangolin"
+abspath() {
+    case "$1" in
+        /*) printf '%s\\n' "$1" ;;
+        *) printf '%s/%s\\n' "$root" "$1" ;;
+    esac
+}
+qfmt='%CHROM\\t%POS\\t%REF\\t%ALT\\t%FILTER\\t[%DP\\t]\\t[%AD\\t]\\n'
 for vcf in {input[0]}; do
+    [ -f "$vcf" ] || { echo "missing input VCF: $vcf" >&2; exit 1; }
     s=$(basename "$vcf" .sorted.vcf.gz)
     bcftools query \\
-        -H -f '%CHROM\\t%POS\\t%REF\\t%ALT\\t%FILTER\\t[%DP\\t]\\t[%AD\\t]\\n' \\
+        -H -f "$qfmt" \\
         "$vcf" \\
-        > bcftools_query/${s}.bcftools_query.txt
+        > "$tmp/bcftools_query/${s}.bcftools_query.txt"
 done
 for txt in {input[1]}; do
+    [ -f "$txt" ] || { echo "missing input SnpSift table: $txt" >&2; exit 1; }
     s=$(basename "$txt" .snpsift.txt)
-    ln -sf "$PWD/$txt" snpsift/${s}.snpsift.txt
+    ln -sf "$(abspath "$txt")" "$tmp/snpsift/${s}.snpsift.txt"
 done
 for csv in {input[2]}; do
-    ln -sf "$PWD/$csv" pangolin/
+    [ -f "$csv" ] || { echo "missing input Pangolin table: $csv" >&2; exit 1; }
+    ln -sf "$(abspath "$csv")" "$tmp/pangolin/$(basename "$csv")"
 done
-python scripts/make_variants_long_table.py \\
-    --bcftools_query_dir ./bcftools_query \\
-    --snpsift_dir ./snpsift \\
-    --pangolin_dir ./pangolin \\
-    --variant_caller bcftools
-# zero-variant samples: same empty-table fallback as variants_long_table
-[ -f variants_long_table.csv ] || printf "SAMPLE\\n" > variants_long_table.csv
-mv variants_long_table.csv {output[0]}
+data_rows=0
+for q in "$tmp"/bcftools_query/*.bcftools_query.txt; do
+    [ -e "$q" ] || continue
+    n=$(awk '!/^#/ {n++} END {print n+0}' "$q")
+    data_rows=$((data_rows + n))
+done
+if [ "$data_rows" -eq 0 ]; then
+    printf 'SAMPLE\\n' > "$tmp/variants_long_table.csv"
+else
+    (cd "$tmp" && python "$root/scripts/make_variants_long_table.py" \\
+        --bcftools_query_dir "$tmp/bcftools_query" \\
+        --snpsift_dir "$tmp/snpsift" \\
+        --pangolin_dir "$tmp/pangolin" \\
+        --variant_caller bcftools \\
+        --output_file "$tmp/variants_long_table.csv")
+    [ -s "$tmp/variants_long_table.csv" ] || { echo "make_variants_long_table.py produced no output" >&2; exit 1; }
+    IFS= read -r out_header < "$tmp/variants_long_table.csv"
+    case "$out_header" in
+        *SAMPLE*) ;;
+        *) echo "unexpected variants_long_table header: $out_header" >&2; exit 1 ;;
+    esac
+    [ "$(wc -l < "$tmp/variants_long_table.csv")" -ge 2 ] || { echo "variant long table has no data rows" >&2; exit 1; }
+fi
+mv "$tmp/variants_long_table.csv" "{output[0]}"
 """
 
 [rules.resources]
@@ -2412,26 +2798,53 @@ output = [
 description = "Gunzip (if needed) and build the snpEff database for the additional annotation (upstream GUNZIP_GFF + SNPEFF_BUILD, additional-annotation branch)"
 when = "config.additional_annotation != ''"
 shell = """
-# upstream GUNZIP_GFF runs only when the annotation ends in .gz
-if [[ {config.additional_annotation} == *.gz ]]; then
-    gzip -cd {input[1]} > {output[0]}
+set -euo pipefail
+root="$PWD"
+rm -rf "{output[0]}" "{output[1]}" "{output[2]}"
+rm -rf "$root/.tmp/snpeff_additional"
+annot_lc=$(printf '%s' "{config.additional_annotation}" | tr '[:upper:]' '[:lower:]')
+case "$annot_lc" in
+    *.gtf|*.gtf.gz) fmt=gtf22; gff_ext=gtf ;;
+    *.gff|*.gff3|*.gff.gz|*.gff3.gz) fmt=gff3; gff_ext=gff ;;
+    *) echo "unsupported additional_annotation format (expected .gff/.gff3/.gtf, optionally .gz): {config.additional_annotation}" >&2; exit 1 ;;
+esac
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/build_snpeff_db_additional.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+# Stage a self-consistent layout in tmp: relative links resolve to tmp
+# while snpEff builds and to reference/ after the atomic move below.
+genome_src="{input[0]}"
+case "$genome_src" in
+    /*) ;;
+    *) genome_src="$root/$genome_src" ;;
+esac
+ln -sf "$genome_src" "$tmp/genome.fa"
+if [ "${annot_lc%.gz}" != "$annot_lc" ]; then
+    gzip -cd "{input[1]}" > "$tmp/additional_annotation.gff"
 else
-    cp {input[1]} {output[0]}
+    cp "{input[1]}" "$tmp/additional_annotation.gff"
 fi
-mkdir -p reference/snpeff_db_additional/genomes/ reference/snpeff_db_additional/genome/
-ln -sf "$PWD/reference/genome.fa" reference/snpeff_db_additional/genomes/genome.fa
-ln -sf "$PWD/reference/additional_annotation.gff" reference/snpeff_db_additional/genome/genes.gff
-echo "genome.genome : genome" > reference/snpeff.config.additional
-# scratch dir so snpEff's cwd artifacts cannot race the main build_snpeff_db
-mkdir -p .tmp/snpeff_additional && cd .tmp/snpeff_additional
+[ -s "$tmp/additional_annotation.gff" ] || { echo "additional annotation is empty: {input[1]}" >&2; exit 1; }
+db="$tmp/snpeff_db_additional"
+mkdir -p "$db/genomes" "$db/genome" "$tmp/work"
+ln -sf ../../genome.fa "$db/genomes/genome.fa"
+ln -sf ../../additional_annotation.gff "$db/genome/genes.$gff_ext"
+printf 'genome.genome : genome\\n' > "$tmp/snpeff.config.additional"
+cd "$tmp/work"
 snpEff \\
     -Xmx{effective_memory_mb}m \\
     build \\
-    -config "$PWD/../reference/snpeff.config.additional" \\
-    -dataDir "$PWD/../reference/snpeff_db_additional" \\
-    -gff3 \\
+    -config "$tmp/snpeff.config.additional" \\
+    -dataDir "$db" \\
+    "-${fmt}" \\
     -v \\
     genome
+[ -s "$db/genome/snpEffectPredictor.bin" ] || { echo "snpEff build produced no snpEffectPredictor.bin" >&2; exit 1; }
+[ -s "$db/genome/genes.$gff_ext" ] || { echo "snpEff build lost the staged annotation" >&2; exit 1; }
+cd "$root"
+mkdir -p "$root/reference"
+mv "$tmp/additional_annotation.gff" "{output[0]}"
+mv "$tmp/snpeff.config.additional" "{output[2]}"
+mv "$db" "{output[1]}"
 """
 
 [rules.resources]
@@ -2456,28 +2869,57 @@ description = "Annotate variants with the additional GFF and build its long tabl
 when = "config.additional_annotation != ''"
 depends_on = ["build_snpeff_db_additional"]
 shell = """
-mkdir -p variants/ivar/additional_annotation bcftools_query_additional snpsift_additional pangolin_additional
+set -euo pipefail
+root="$PWD"
+rm -f additional_variants_long_table.csv "{output[0]}"
+# legacy fixed staging/output dirs from older runs: never read them again
+rm -rf bcftools_query_additional snpsift_additional pangolin_additional variants/ivar/additional_annotation
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/additional_annotation.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/snpeff" "$tmp/snpsift" "$tmp/bcftools_query" "$tmp/pangolin" "$tmp/work"
+abspath() {
+    case "$1" in
+        /*) printf '%s\\n' "$1" ;;
+        *) printf '%s/%s\\n' "$root" "$1" ;;
+    esac
+}
+if [ "{config.platform}" = "nanopore" ]; then
+    # nanopore per conf/modules_nanopore.config: AD format + artic_minion
+    qfmt='%CHROM\\t%POS\\t%REF\\t%ALT\\t%FILTER\\t[%DP\\t]\\t[%AD\\t]\\n'
+    caller=artic_minion
+elif [ "{config.variant_caller}" = "ivar" ]; then
+    qfmt='%CHROM\\t%POS\\t%REF\\t%ALT\\t%FILTER\\t[%DP\\t]\\t[%REF_DP\\t]\\t[%ALT_DP\\t]\\n'
+    caller=ivar
+else
+    qfmt='%CHROM\\t%POS\\t%REF\\t%ALT\\t%FILTER\\t[%DP\\t]\\t[%AD\\t]\\n'
+    caller={config.variant_caller}
+fi
+db_dir=$(abspath "{input[2]}")
+snp_eff_cfg=$(abspath "{input[3]}")
 # snpEff on every sample's canonical sorted vcf (upstream SNPEFF_ANN +
 # VCF_BGZIP_TABIX_STATS merged; same commands as snpeff_ann)
 for vcf in {input[0]}; do
+    [ -f "$vcf" ] || { echo "missing input VCF: $vcf" >&2; exit 1; }
+    vcf_abs=$(abspath "$vcf")
     s=$(basename "$vcf" .sorted.vcf.gz)
-    snpEff \\
+    (cd "$tmp/work" && snpEff \\
         -Xmx{effective_memory_mb}m \\
         genome \\
-        -config $PWD/reference/snpeff.config.additional \\
-        -dataDir $PWD/reference/snpeff_db_additional \\
-        "$vcf" \\
-        -csvStats variants/ivar/additional_annotation/${s}.additional.snpeff.csv \\
-        > variants/ivar/additional_annotation/${s}.additional.snpeff.vcf
-    bgzip -c -@ {threads} variants/ivar/additional_annotation/${s}.additional.snpeff.vcf > variants/ivar/additional_annotation/${s}.additional.snpeff.vcf.gz
-    rm variants/ivar/additional_annotation/${s}.additional.snpeff.vcf
-    tabix --threads {threads} -p vcf -f variants/ivar/additional_annotation/${s}.additional.snpeff.vcf.gz
+        -config "$snp_eff_cfg" \\
+        -dataDir "$db_dir" \\
+        "$vcf_abs" \\
+        -csvStats "$tmp/snpeff/${s}.additional.snpeff.csv" \\
+        > "$tmp/snpeff/${s}.additional.snpeff.vcf")
+    [ -s "$tmp/snpeff/${s}.additional.snpeff.vcf" ] || { echo "snpEff produced no VCF for $s" >&2; exit 1; }
+    bgzip -c -@ {threads} "$tmp/snpeff/${s}.additional.snpeff.vcf" > "$tmp/snpeff/${s}.additional.snpeff.vcf.gz"
+    rm "$tmp/snpeff/${s}.additional.snpeff.vcf"
+    tabix --threads {threads} -p vcf -f "$tmp/snpeff/${s}.additional.snpeff.vcf.gz"
     SnpSift \\
         -Xmx{effective_memory_mb}m \\
         extractFields \\
         -s "," \\
         -e "." \\
-        variants/ivar/additional_annotation/${s}.additional.snpeff.vcf.gz \\
+        "$tmp/snpeff/${s}.additional.snpeff.vcf.gz" \\
         CHROM POS REF ALT \\
         "ANN[*].GENE" "ANN[*].GENEID" \\
         "ANN[*].IMPACT" "ANN[*].EFFECT" \\
@@ -2487,36 +2929,44 @@ for vcf in {input[0]}; do
         "ANN[*].CDS_POS" "ANN[*].CDS_LEN" "ANN[*].AA_POS" \\
         "ANN[*].AA_LEN" "ANN[*].DISTANCE" "EFF[*].EFFECT" \\
         "EFF[*].FUNCLASS" "EFF[*].CODON" "EFF[*].AA" "EFF[*].AA_LEN" \\
-        > snpsift_additional/${s}.snpsift.txt
+        > "$tmp/snpsift/${s}.snpsift.txt"
     # bcftools query on the ORIGINAL called vcf (upstream BCFTOOLS_QUERY on
     # ch_vcf; per-caller format on illumina, AD format + artic_minion caller
     # on nanopore per conf/modules_nanopore.config)
-    if [ "{config.platform}" = "nanopore" ]; then
-        qfmt='%CHROM\\t%POS\\t%REF\\t%ALT\\t%FILTER\\t[%DP\\t]\\t[%AD\\t]\\n'
-        caller=artic_minion
-    elif [ "{config.variant_caller}" = "ivar" ]; then
-        qfmt='%CHROM\\t%POS\\t%REF\\t%ALT\\t%FILTER\\t[%DP\\t]\\t[%REF_DP\\t]\\t[%ALT_DP\\t]\\n'
-        caller=ivar
-    else
-        qfmt='%CHROM\\t%POS\\t%REF\\t%ALT\\t%FILTER\\t[%DP\\t]\\t[%AD\\t]\\n'
-        caller={config.variant_caller}
-    fi
     bcftools query \\
         -H -f "$qfmt" \\
         "$vcf" \\
-        > bcftools_query_additional/${s}.bcftools_query.txt
+        > "$tmp/bcftools_query/${s}.bcftools_query.txt"
 done
 for csv in {input[4]}; do
-    ln -sf "$PWD/$csv" pangolin_additional/
+    [ -f "$csv" ] || { echo "missing input Pangolin table: $csv" >&2; exit 1; }
+    ln -sf "$(abspath "$csv")" "$tmp/pangolin/$(basename "$csv")"
 done
-python scripts/make_variants_long_table.py \\
-    --bcftools_query_dir ./bcftools_query_additional \\
-    --snpsift_dir ./snpsift_additional \\
-    --pangolin_dir ./pangolin_additional \\
-    --variant_caller "$caller" \\
-    --output_file additional_variants_long_table.csv
-[ -f additional_variants_long_table.csv ] || printf "SAMPLE\\n" > additional_variants_long_table.csv
-mv additional_variants_long_table.csv {output[0]}
+data_rows=0
+for q in "$tmp"/bcftools_query/*.bcftools_query.txt; do
+    [ -e "$q" ] || continue
+    n=$(awk '!/^#/ {n++} END {print n+0}' "$q")
+    data_rows=$((data_rows + n))
+done
+if [ "$data_rows" -eq 0 ]; then
+    # verified zero-input/zero-variant condition: emit the placeholder only
+    printf 'SAMPLE\\n' > "$tmp/additional_variants_long_table.csv"
+else
+    (cd "$tmp" && python "$root/scripts/make_variants_long_table.py" \\
+        --bcftools_query_dir "$tmp/bcftools_query" \\
+        --snpsift_dir "$tmp/snpsift" \\
+        --pangolin_dir "$tmp/pangolin" \\
+        --variant_caller "$caller" \\
+        --output_file "$tmp/additional_variants_long_table.csv")
+    [ -s "$tmp/additional_variants_long_table.csv" ] || { echo "make_variants_long_table.py produced no output" >&2; exit 1; }
+    IFS= read -r out_header < "$tmp/additional_variants_long_table.csv"
+    case "$out_header" in
+        *SAMPLE*) ;;
+        *) echo "unexpected additional_annotation header: $out_header" >&2; exit 1 ;;
+    esac
+    [ "$(wc -l < "$tmp/additional_variants_long_table.csv")" -ge 2 ] || { echo "additional annotation table has no data rows" >&2; exit 1; }
+fi
+mv "$tmp/additional_variants_long_table.csv" "{output[0]}"
 """
 
 [rules.resources]
@@ -2536,24 +2986,68 @@ conda = "envs/variants_long_table.yaml"
 name = "assembly_fastq"
 input = ["fastp/{sample}_1.fastp.fastq.gz", "fastp/{sample}_2.fastp.fastq.gz"]
 output = [
+    "assembly/reads/{sample}_1.fastq.gz",
+    "assembly/reads/{sample}_2.fastq.gz",
+]
+description = "Pass trimmed/raw (fastp or skip_fastp passthrough) reads to the assembly branch when Kraken2 assembly host filtering is off (upstream channel wiring: ch_assembly_fastq = ch_variants_fastq)"
+# same fastp empty-after-filtering drop as kraken2 (ch_assembly_fastq is
+# assigned from the already-filtered ch_variants_fastq; skip_fastp disables
+# the drop and fastp_passthrough supplies the raw reads at the canonical
+# paths); the platform conjunct keeps the illumina-only assembly branch off
+# the nanopore platform
+when = "config.platform != 'nanopore' && (config.skip_kraken2 || !config.kraken2_assembly_host_filter) && (config.skip_fastp || reads_count('fastp/{sample}_1.fastp.fastq.gz') > 0)"
+# routing writes its own canonical assembly/reads/ paths (no longer
+# overwrites Kraken2's unclassified outputs, so kraken2_variants_host_filter
+# can consume them independently); both producer rules are mutually
+# exclusive and cutadapt depends_on both for deterministic ordering
+depends_on = ["kraken2"]
+shell = """
+set -euo pipefail
+mkdir -p assembly/reads
+rm -f "{output[0]}" "{output[1]}"
+staging=$(mktemp -d "$PWD/assembly/reads/.route.XXXXXX")
+trap 'rm -rf "$staging"' EXIT
+ln "{input[0]}" "$staging/1.fastq.gz" 2>/dev/null || cp "{input[0]}" "$staging/1.fastq.gz"
+ln "{input[1]}" "$staging/2.fastq.gz" 2>/dev/null || cp "{input[1]}" "$staging/2.fastq.gz"
+gzip -t "$staging/1.fastq.gz"
+gzip -t "$staging/2.fastq.gz"
+mv "$staging/1.fastq.gz" "{output[0]}"
+mv "$staging/2.fastq.gz" "{output[1]}"
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/coreutils.yaml"
+
+[[rules]]
+name = "assembly_kraken2_reads"
+input = [
     "kraken2/{sample}.unclassified_1.fastq.gz",
     "kraken2/{sample}.unclassified_2.fastq.gz",
 ]
-description = "Pass trimmed reads through to the assembly branch when Kraken2 host filtering is off (upstream channel wiring: ch_assembly_fastq = ch_variants_fastq)"
-# same fastp empty-after-filtering drop as kraken2 (ch_assembly_fastq is
-# assigned from the already-filtered ch_variants_fastq); the fastp conjunct
-# applies on both branches of the host-filter choice
-when = "(config.skip_kraken2 || !config.kraken2_assembly_host_filter) && (!config.skip_fastp && reads_count('fastp/{sample}_1.fastp.fastq.gz') > 0)"
-# upstream routing picks exactly one producer for the assembly branch: with
-# kraken2_assembly_host_filter=false the fastp reads replace the unclassified
-# FASTQs Kraken2 wrote. Both rules declare the same kraken2/ paths, so an
-# explicit ordering edge (same idiom as quast_consensus' depends_on across
-# mutually-exclusive variants) makes the overwrite deterministic instead of a
-# last-writer-wins race when both gates are open
+output = [
+    "assembly/reads/{sample}_1.fastq.gz",
+    "assembly/reads/{sample}_2.fastq.gz",
+]
+description = "Stage Kraken2-unclassified reads for the assembly branch (upstream ch_assembly_fastq = KRAKEN2 unclassified when kraken2_assembly_host_filter=true)"
+when = "config.platform != 'nanopore' && !config.skip_kraken2 && config.kraken2_assembly_host_filter && (config.skip_fastp || reads_count('fastp/{sample}_1.fastp.fastq.gz') > 0)"
 depends_on = ["kraken2"]
 shell = """
-cp {input[0]} {output[0]}
-cp {input[1]} {output[1]}
+set -euo pipefail
+mkdir -p assembly/reads
+rm -f "{output[0]}" "{output[1]}"
+staging=$(mktemp -d "$PWD/assembly/reads/.route.XXXXXX")
+trap 'rm -rf "$staging"' EXIT
+ln "{input[0]}" "$staging/1.fastq.gz" 2>/dev/null || cp "{input[0]}" "$staging/1.fastq.gz"
+ln "{input[1]}" "$staging/2.fastq.gz" 2>/dev/null || cp "{input[1]}" "$staging/2.fastq.gz"
+gzip -t "$staging/1.fastq.gz"
+gzip -t "$staging/2.fastq.gz"
+mv "$staging/1.fastq.gz" "{output[0]}"
+mv "$staging/2.fastq.gz" "{output[1]}"
 """
 
 [rules.resources]
@@ -2568,11 +3062,19 @@ conda = "envs/coreutils.yaml"
 name = "prepare_primer_fasta"
 input = ["reference/primers.fa"]
 output = ["assembly/cutadapt/adapters.sub.fa"]
-description = "Prepend X to primer sequences for Cutadapt (upstream PREPARE_PRIMER_FASTA)"
-when = "config.platform != 'nanopore' && config.protocol == 'amplicon' && !config.skip_assembly && !config.skip_cutadapt && !config.skip_noninternal_primers"
+description = "Prepend X to primer sequences for Cutadapt, or pass primers through when skip_noninternal_primers=true (upstream PREPARE_PRIMER_FASTA / ch_primers passthrough)"
+when = "config.platform != 'nanopore' && config.protocol == 'amplicon' && !config.skip_assembly && !config.skip_cutadapt"
 shell = """
+set -euo pipefail
 mkdir -p assembly/cutadapt
-sed -r '/^[ACTGactg]+$/ s/^/X/g' {input[0]} > {output[0]}
+rm -f "{output[0]}"
+if [ "{config.skip_noninternal_primers}" = "true" ]; then
+    # upstream skips PREPARE_PRIMER_FASTA and uses primer_fasta directly
+    cp "{input[0]}" "{output[0]}"
+else
+    sed -r '/^[ACTGactg]+$/ s/^/X/g' "{input[0]}" > "{output[0]}"
+fi
+[ -s "{output[0]}" ] || { echo "prepare_primer_fasta produced no adapters FASTA" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -2586,8 +3088,8 @@ conda = "envs/coreutils.yaml"
 [[rules]]
 name = "cutadapt"
 input = [
-    "kraken2/{sample}.unclassified_1.fastq.gz",
-    "kraken2/{sample}.unclassified_2.fastq.gz",
+    "assembly/reads/{sample}_1.fastq.gz",
+    "assembly/reads/{sample}_2.fastq.gz",
     "assembly/cutadapt/adapters.sub.fa",
 ]
 output = [
@@ -2595,18 +3097,29 @@ output = [
     "assembly/cutadapt/{sample}_2.trim.fastq.gz",
     "assembly/cutadapt/log/{sample}.primer_trim.cutadapt.log",
 ]
-description = "Trim primer sequences with Cutadapt (upstream CUTADAPT)"
+description = "Trim primer sequences with Cutadapt (upstream CUTADAPT; 5' -g/-G default, 3' -a/-A when threeprime_adapters=true)"
 when = "config.protocol == 'amplicon' && !config.skip_assembly && !config.skip_cutadapt && config.platform != 'nanopore'"
+depends_on = ["prepare_primer_fasta", "assembly_fastq", "assembly_kraken2_reads"]
 shell = """
+set -euo pipefail
 mkdir -p assembly/cutadapt assembly/cutadapt/log
+rm -f "{output[0]}" "{output[1]}" "{output[2]}"
+# upstream CUTADAPT params.threeprime_adapters: 3' adapters (-a/-A) vs 5'
+# primers (-g/-G); the port's cutadapt branch is paired-end illumina only.
+if [ "{config.threeprime_adapters}" = "true" ]; then
+    primer_args=(-a "file:{input[2]}" -A "file:{input[2]}")
+else
+    primer_args=(-g "file:{input[2]}" -G "file:{input[2]}")
+fi
 cutadapt \\
     -Z \\
     --cores {threads} \\
     --overlap 5 --minimum-length 30 --error-rate 0.1 \\
-    -g file:{input[2]} -G file:{input[2]} \\
-    -o {output[0]} -p {output[1]} \\
-    {input[0]} {input[1]} \\
-    > {output[2]}
+    "${primer_args[@]}" \\
+    -o "{output[0]}" -p "{output[1]}" \\
+    "{input[0]}" "{input[1]}" \\
+    > "{output[2]}"
+[ -s "{output[0]}" ] && [ -s "{output[1]}" ] || { echo "cutadapt produced no trimmed reads" >&2; exit 1; }
 """
 
 [rules.resources]
@@ -2915,7 +3428,7 @@ output = [
     "assembly/unicycler/{sample}.unicycler.log",
 ]
 description = "De novo assembly with Unicycler (upstream UNICYCLER, process_high label)"
-when = "!config.skip_assembly && (config.assemblers == 'unicycler' || config.assemblers == 'spades,unicycler' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')"
+when = "config.platform != 'nanopore' && !config.skip_assembly && (config.assemblers == 'unicycler' || config.assemblers == 'spades,unicycler' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')"
 shell = """
 wd=$(pwd)
 mkdir -p assembly/unicycler "$wd/.tmp"
@@ -2976,7 +3489,7 @@ output = [
     "assembly/unicycler/bandage/{sample}.svg",
 ]
 description = "Visualise the assembly graph with Bandage (upstream BANDAGE_IMAGE, with the upstream GUNZIP_GFA step merged in, unicycler branch)"
-when = "!config.skip_assembly && !config.skip_bandage && (config.assemblers == 'unicycler' || config.assemblers == 'spades,unicycler' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')"
+when = "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_bandage && (config.assemblers == 'unicycler' || config.assemblers == 'spades,unicycler' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')"
 shell = """
 wd=$(pwd)
 mkdir -p assembly/unicycler/bandage "$wd/.tmp"
@@ -3014,7 +3527,7 @@ output = [
     "assembly/unicycler/blastn/{sample}.filter.blastn.txt",
 ]
 description = "BLAST the assembly scaffolds and filter hits (upstream BLAST_BLASTN + FILTER_BLASTN, unicycler branch)"
-when = "!config.skip_assembly && !config.skip_blast && (config.assemblers == 'unicycler' || config.assemblers == 'spades,unicycler' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')"
+when = "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_blast && (config.assemblers == 'unicycler' || config.assemblers == 'spades,unicycler' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')"
 shell = """
 wd=$(pwd)
 mkdir -p assembly/unicycler/blastn "$wd/.tmp"
@@ -3052,7 +3565,7 @@ output = [
     "assembly/unicycler/quast.unicycler.tsv",
 ]
 description = "Assembly QC with QUAST (upstream QUAST, unicycler branch)"
-when = "!config.skip_assembly && !config.skip_assembly_quast && (config.assemblers == 'unicycler' || config.assemblers == 'spades,unicycler' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')"
+when = "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_assembly_quast && (config.assemblers == 'unicycler' || config.assemblers == 'spades,unicycler' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')"
 depends_on = ["assemble_unicycler"]
 shell = """
 wd=$(pwd)
@@ -3097,7 +3610,7 @@ output = [
     "assembly/unicycler/abacas/{sample}.abacas.unused.contigs.out",
 ]
 description = "Contiguate the assembly against the reference with ABACAS (upstream ABACAS, unicycler branch)"
-when = "!config.skip_assembly && !config.skip_abacas && (config.assemblers == 'unicycler' || config.assemblers == 'spades,unicycler' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')"
+when = "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_abacas && (config.assemblers == 'unicycler' || config.assemblers == 'spades,unicycler' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')"
 shell = """
 wd=$(pwd)
 mkdir -p assembly/unicycler/abacas
@@ -3139,7 +3652,7 @@ output = [
     "assembly/minia/{sample}.h5",
 ]
 description = "De novo assembly with minia (upstream MINIA, process_high label)"
-when = "!config.skip_assembly && (config.assemblers == 'minia' || config.assemblers == 'spades,minia' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')"
+when = "config.platform != 'nanopore' && !config.skip_assembly && (config.assemblers == 'minia' || config.assemblers == 'spades,minia' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')"
 shell = """
 wd=$(pwd)
 mkdir -p assembly/minia "$wd/.tmp"
@@ -3195,7 +3708,7 @@ output = [
     "assembly/minia/blastn/{sample}.filter.blastn.txt",
 ]
 description = "BLAST the assembly contigs and filter hits (upstream BLAST_BLASTN + FILTER_BLASTN, minia branch)"
-when = "!config.skip_assembly && !config.skip_blast && (config.assemblers == 'minia' || config.assemblers == 'spades,minia' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')"
+when = "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_blast && (config.assemblers == 'minia' || config.assemblers == 'spades,minia' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')"
 shell = """
 wd=$(pwd)
 mkdir -p assembly/minia/blastn "$wd/.tmp"
@@ -3232,7 +3745,7 @@ output = [
     "assembly/minia/quast.minia.tsv",
 ]
 description = "Assembly QC with QUAST (upstream QUAST, minia branch)"
-when = "!config.skip_assembly && !config.skip_assembly_quast && (config.assemblers == 'minia' || config.assemblers == 'spades,minia' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')"
+when = "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_assembly_quast && (config.assemblers == 'minia' || config.assemblers == 'spades,minia' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')"
 depends_on = ["assemble_minia"]
 shell = """
 quast.py \\
@@ -3267,7 +3780,7 @@ output = [
     "assembly/minia/abacas/{sample}.abacas.unused.contigs.out",
 ]
 description = "Contiguate the assembly against the reference with ABACAS (upstream ABACAS, minia branch)"
-when = "!config.skip_assembly && !config.skip_abacas && (config.assemblers == 'minia' || config.assemblers == 'spades,minia' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')"
+when = "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_abacas && (config.assemblers == 'minia' || config.assemblers == 'spades,minia' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')"
 shell = """
 wd=$(pwd)
 mkdir -p assembly/minia/abacas
@@ -3307,7 +3820,7 @@ description = "Reconstruct plasmid sequences from the assembly (upstream PLASMID
 # mirrors that with one plasmidid rule per assembler branch (see
 # plasmidid_unicycler / plasmidid_minia). plasmidID downloads NO database
 # — it only needs the reference fasta (-d) and the assembly scaffolds.
-when = "!config.skip_assembly && !config.skip_plasmidid && (config.assemblers == 'spades' || config.assemblers == 'spades,unicycler' || config.assemblers == 'spades,minia' || config.assemblers == 'spades,unicycler,minia')"
+when = "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_plasmidid && (config.assemblers == 'spades' || config.assemblers == 'spades,unicycler' || config.assemblers == 'spades,minia' || config.assemblers == 'spades,unicycler,minia')"
 shell = """
 wd=$(pwd)
 mkdir -p assembly/spades/rnaviral/plasmidid "$wd/.tmp"
@@ -3342,7 +3855,7 @@ description = "Reconstruct plasmid sequences from the assembly (upstream PLASMID
 # mirrors that with one plasmidid rule per assembler branch. plasmidID
 # downloads NO database — it only needs the reference fasta (-d) and the
 # assembly scaffolds (gunzipped here like upstream GUNZIP_SCAFFOLDS).
-when = "!config.skip_assembly && !config.skip_plasmidid && (config.assemblers == 'unicycler' || config.assemblers == 'spades,unicycler' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')"
+when = "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_plasmidid && (config.assemblers == 'unicycler' || config.assemblers == 'spades,unicycler' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')"
 shell = """
 wd=$(pwd)
 mkdir -p assembly/unicycler/plasmidid "$wd/.tmp"
@@ -3376,7 +3889,7 @@ description = "Reconstruct plasmid sequences from the assembly (upstream PLASMID
 # mirrors that with one plasmidid rule per assembler branch. plasmidID
 # downloads NO database — it only needs the reference fasta (-d) and the
 # assembly scaffolds (minia contigs are plain .fa, no gunzip needed).
-when = "!config.skip_assembly && !config.skip_plasmidid && (config.assemblers == 'minia' || config.assemblers == 'spades,minia' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')"
+when = "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_plasmidid && (config.assemblers == 'minia' || config.assemblers == 'spades,minia' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')"
 shell = """
 wd=$(pwd)
 mkdir -p assembly/minia/plasmidid "$wd/.tmp"
@@ -3502,22 +4015,26 @@ output = ["fastq/{sample}.fastq.gz"]
 description = "Concatenate per-barcode reads with artic guppyplex (upstream ARTIC_GUPPLYPLEX)"
 when = "config.platform == 'nanopore'"
 shell = """
-set -e
+set -euo pipefail
 mkdir -p fastq
-prefix={sample}
-# clean per-barcode scratch from an interrupted prior attempt: pigz refuses
-# to overwrite an existing .gz without -f, and a stale {sample}.fastq.gz
-# would otherwise be published by the mv below
-rm -f {sample}.fastq {sample}.fastq.gz
-# upstream passes length bounds from the primer_set_version (1200 vs 400)
+# clean per-barcode scratch from an interrupted prior attempt
+rm -f "{sample}.fastq" "{sample}.fastq.gz" "{output[0]}"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/artic_guppyplex_{sample}.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+# upstream passes length bounds from the primer_set_version (1200 vs 400);
+# the pattern-based input expands to the barcode directory itself (passing
+# dirname() here scanned its parent and silently produced no FASTQ)
 if [ "{config.primer_set_version}" = "1200" ]; then
-    gargs="--min-length 250 --max-length 1500"
+    gargs=(--min-length 250 --max-length 1500)
 else
-    gargs="--min-length 400 --max-length 700"
+    gargs=(--min-length 400 --max-length 700)
 fi
-artic guppyplex $gargs --directory "$(dirname {input[0]})" --output {sample}.fastq
-pigz -f -p {threads} {sample}.fastq
-mv {sample}.fastq.gz {output[0]}
+artic guppyplex "${gargs[@]}" --directory "{input[0]}" --output "$tmp/{sample}.fastq"
+[ -s "$tmp/{sample}.fastq" ] || { echo "artic guppyplex produced no reads for {sample}" >&2; exit 1; }
+pigz -f -p {threads} "$tmp/{sample}.fastq"
+[ -s "$tmp/{sample}.fastq.gz" ] || { echo "pigz produced no gzip output for {sample}" >&2; exit 1; }
+pigz -t "$tmp/{sample}.fastq.gz"
+mv "$tmp/{sample}.fastq.gz" "{output[0]}"
 """
 
 [rules.resources]
@@ -3530,30 +4047,56 @@ conda = "envs/artic.yaml"
 
 [[rules]]
 name = "kraken2_nanopore"
-input = ["fastq/{sample}.fastq.gz", "kraken2_db/k2_standard"]
+input = ["fastq/{sample}.fastq.gz", "reference/kraken2_db"]
 output = [
     "kraken2/{sample}.unclassified.fastq.gz",
     "kraken2/{sample}.report.txt",
 ]
-description = "Kraken2 host filtering on guppyplex reads (upstream KRAKEN2_KRAKEN2)"
-# upstream runs KRAKEN2 unconditionally on nanopore (!skip_kraken2); the
-# kraken2_variants_host_filter flag only controls whether ARTIC_MINION
-# consumes the unclassified reads — this port always feeds ARTIC_MINION the
-# guppyplex fastq (config flag left unwired; conservative: keeps reads that
-# upstream would drop)
+description = "Kraken2 host filtering on guppyplex reads (upstream KRAKEN2_KRAKEN2, single-end)"
+# upstream runs KRAKEN2 on every nanopore sample (!skip_kraken2); the
+# kraken2_variants_host_filter flag controls whether the variant branch
+# (artic_minion, via nanopore_variants_reads_kraken2) consumes the
+# unclassified reads. The port wires the flag on nanopore too (upstream 3.0.0
+# computes ch_variants_fastq from the unclassified reads but then passes the
+# guppyplex channel to ARTIC_MINION — see README deviation).
 when = "config.platform == 'nanopore' && !config.skip_kraken2"
 depends_on = ["untar_kraken2_db"]
 shell = """
+set -euo pipefail
 mkdir -p kraken2
+rm -f "{output[0]}" "{output[1]}"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/kraken2_nanopore_{sample}.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+# --unclassified-out writes PLAIN fastq (--gzip-compressed applies to the
+# input); compress explicitly with pigz below like the upstream module.
 kraken2 \\
-    --db {input[1]} \\
+    --db "{input[1]}" \\
     --threads {threads} \\
-    --report {output[1]} \\
-    --unclassified-out {output[0]} \\
+    --report "$tmp/{sample}.report.txt" \\
+    --unclassified-out "$tmp/{sample}.unclassified.fastq" \\
+    --output /dev/null \\
     --gzip-compressed \\
-    {input[0]}
-# kraken2 appends _NNN to the unclassified filename; normalise
-if [ ! -s {output[0]} ]; then mv kraken2/{sample}.unclassified_* {output[0]} 2>/dev/null || true; fi
+    "{input[0]}"
+[ -s "$tmp/{sample}.report.txt" ] || { echo "kraken2 produced no report" >&2; exit 1; }
+shopt -s nullglob
+candidates=("$tmp"/{sample}.unclassified*.fastq)
+shopt -u nullglob
+if [ "${#candidates[@]}" -eq 0 ]; then
+    echo "kraken2 produced no unclassified FASTQ for {sample}" >&2
+    exit 1
+fi
+unclassified="${candidates[0]}"
+[ -s "$unclassified" ] || { echo "kraken2 unclassified FASTQ is empty for {sample}" >&2; exit 1; }
+lines=$(wc -l < "$unclassified")
+if [ "$lines" -le 0 ] || [ $((lines % 4)) -ne 0 ]; then
+    echo "kraken2 unclassified FASTQ is malformed/empty (lines=$lines) for {sample}" >&2
+    exit 1
+fi
+pigz -p {threads} -c "$unclassified" > "$tmp/{sample}.unclassified.fastq.gz"
+[ -s "$tmp/{sample}.unclassified.fastq.gz" ] || { echo "pigz produced no gzip output" >&2; exit 1; }
+pigz -t "$tmp/{sample}.unclassified.fastq.gz"
+mv "$tmp/{sample}.unclassified.fastq.gz" "{output[0]}"
+mv "$tmp/{sample}.report.txt" "{output[1]}"
 """
 
 [rules.resources]
@@ -3563,6 +4106,57 @@ time_limit = "8h"
 
 [rules.environment]
 conda = "envs/kraken2.yaml"
+
+[[rules]]
+name = "nanopore_variants_reads_raw"
+input = ["fastq/{sample}.fastq.gz"]
+output = ["fastq/{sample}.variants.fastq.gz"]
+description = "Route guppyplex reads to the ARTIC variant branch when k2 variant host filtering is off (upstream ch_variants_fastq = ARTIC_GUPPLYPLEX.out.fastq)"
+when = "config.platform == 'nanopore' && (config.skip_kraken2 || !config.kraken2_variants_host_filter)"
+shell = """
+set -euo pipefail
+mkdir -p fastq
+rm -f "{output[0]}"
+staging=$(mktemp -d "$PWD/fastq/.route.XXXXXX")
+trap 'rm -rf "$staging"' EXIT
+ln "{input[0]}" "$staging/variants.fastq.gz" 2>/dev/null || cp "{input[0]}" "$staging/variants.fastq.gz"
+gzip -t "$staging/variants.fastq.gz"
+mv "$staging/variants.fastq.gz" "{output[0]}"
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/coreutils.yaml"
+
+[[rules]]
+name = "nanopore_variants_reads_kraken2"
+input = ["kraken2/{sample}.unclassified.fastq.gz"]
+output = ["fastq/{sample}.variants.fastq.gz"]
+description = "Route Kraken2-unclassified nanopore reads to the ARTIC variant branch when kraken2_variants_host_filter=true"
+when = "config.platform == 'nanopore' && !config.skip_kraken2 && config.kraken2_variants_host_filter"
+depends_on = ["kraken2_nanopore"]
+shell = """
+set -euo pipefail
+mkdir -p fastq
+rm -f "{output[0]}"
+staging=$(mktemp -d "$PWD/fastq/.route.XXXXXX")
+trap 'rm -rf "$staging"' EXIT
+ln "{input[0]}" "$staging/variants.fastq.gz" 2>/dev/null || cp "{input[0]}" "$staging/variants.fastq.gz"
+gzip -t "$staging/variants.fastq.gz"
+mv "$staging/variants.fastq.gz" "{output[0]}"
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/coreutils.yaml"
 
 [[rules]]
 name = "nanoplot"
@@ -3585,7 +4179,7 @@ conda = "envs/nanoplot.yaml"
 
 [[rules]]
 name = "artic_minion"
-input = ["fastq/{sample}.fastq.gz", "reference/genome.fa", "reference/primers.collapsed.bed"]
+input = ["fastq/{sample}.variants.fastq.gz", "reference/genome.fa", "reference/primers.bed"]
 output = [
     "variants/artic_minion/{sample}.sorted.bam",
     "variants/artic_minion/{sample}.sorted.bam.bai",
@@ -3596,39 +4190,67 @@ output = [
     "variants/ivar/consensus/bcftools/{sample}.consensus.fa",
 ]
 description = "ARTIC minion read filtering, primer trimming, variant calling and consensus (upstream ARTIC_MINION)"
-when = "config.platform == 'nanopore'"
-depends_on = ["collapse_primers"]
+# upstream filters the ARTIC channel on guppyplex reads_count > min_guppyplex_reads;
+# upstream ARTIC_MINION receives PREPARE_GENOME.out.primer_bed (raw), not the
+# collapsed mosdepth bed; the variant input is routed by
+# nanopore_variants_reads_* according to kraken2_variants_host_filter
+when = "config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads"
+depends_on = ["nanopore_variants_reads_raw", "nanopore_variants_reads_kraken2"]
 shell = """
+set -euo pipefail
+root="$PWD"
 mkdir -p variants/artic_minion variants/ivar/consensus/bcftools
+rm -f "{output[0]}" "{output[1]}" "{output[2]}" "{output[3]}" "{output[4]}" "{output[5]}" "{output[6]}"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/artic_minion_{sample}.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+abspath() {
+    case "$1" in
+        /*) printf '%s\\n' "$1" ;;
+        *) printf '%s/%s\\n' "$root" "$1" ;;
+    esac
+}
+read_file=$(abspath "{input[0]}")
+ref_fasta=$(abspath "{input[1]}")
+primer_bed=$(abspath "{input[2]}")
 # upstream exports the vbz plugin path for ont_fast5_api; keep the env var
-export HDF5_PLUGIN_PATH=$(python -c 'import ont_fast5_api; import os; print(os.path.join(os.path.dirname(ont_fast5_api.__file__), "vbz_plugin"))' 2>/dev/null || echo "$HDF5_PLUGIN_PATH")
-if [ "{config.artic_minion_model_dir}" != "" ]; then
-    model_dir_cmd="--model-dir {config.artic_minion_model_dir}"
-else
-    model_dir_cmd="--model-dir $(dirname $(which artic))/models"
+if plugin_path=$(python -c 'import ont_fast5_api; import os; print(os.path.join(os.path.dirname(ont_fast5_api.__file__), "vbz_plugin"))' 2>/dev/null); then
+    export HDF5_PLUGIN_PATH="$plugin_path"
+elif [ -n "${HDF5_PLUGIN_PATH:-}" ]; then
+    export HDF5_PLUGIN_PATH
 fi
-if [ "{config.artic_minion_model}" != "" ]; then
-    model_cmd="--model {config.artic_minion_model}"
+model_args=()
+if [ -n "{config.artic_minion_model_dir}" ]; then
+    model_args+=(--model-dir "{config.artic_minion_model_dir}")
 else
-    model_cmd=""
+    model_args+=(--model-dir "$(dirname "$(which artic)")/models")
 fi
+if [ -n "{config.artic_minion_model}" ]; then
+    model_args+=(--model "{config.artic_minion_model}")
+fi
+cd "$tmp"
 artic minion \\
     --threads {threads} \\
-    --read-file {input[0]} \\
-    --bed {input[2]} \\
-    --ref {input[1]} \\
+    --read-file "$read_file" \\
+    --bed "$primer_bed" \\
+    --ref "$ref_fasta" \\
     --normalise 500 \\
-    $model_dir_cmd $model_cmd \\
+    "${model_args[@]}" \\
     {sample}
-# canonical output layout: the port exposes the primertrimmed bam for
-# mosdepth/freyja and copies the consensus to the shared consensus path
-cp {sample}.sorted.bam {output[0]}
-cp {sample}.sorted.bam.bai {output[1]}
-cp {sample}.primertrimmed.rg.sorted.bam {output[2]}
-cp {sample}.primertrimmed.rg.sorted.bam.bai {output[3]}
-cp {sample}.pass.vcf.gz {output[4]}
-cp {sample}.pass.vcf.gz.tbi {output[5]}
-cp {sample}.consensus.fasta {output[6]}
+for f in {sample}.sorted.bam {sample}.sorted.bam.bai {sample}.primertrimmed.rg.sorted.bam {sample}.primertrimmed.rg.sorted.bam.bai {sample}.pass.vcf.gz {sample}.pass.vcf.gz.tbi {sample}.consensus.fasta; do
+    [ -s "$f" ] || { echo "artic minion produced no $f" >&2; exit 1; }
+done
+if ! awk '/^>/ {found=1; exit} END {exit !found}' "{sample}.consensus.fasta"; then
+    echo "artic minion consensus FASTA has no header" >&2
+    exit 1
+fi
+cd "$root"
+mv "$tmp/{sample}.sorted.bam" "{output[0]}"
+mv "$tmp/{sample}.sorted.bam.bai" "{output[1]}"
+mv "$tmp/{sample}.primertrimmed.rg.sorted.bam" "{output[2]}"
+mv "$tmp/{sample}.primertrimmed.rg.sorted.bam.bai" "{output[3]}"
+mv "$tmp/{sample}.pass.vcf.gz" "{output[4]}"
+mv "$tmp/{sample}.pass.vcf.gz.tbi" "{output[5]}"
+mv "$tmp/{sample}.consensus.fasta" "{output[6]}"
 """
 
 [rules.resources]
@@ -3646,14 +4268,22 @@ output = [
     "variants/ivar/{sample}.sorted.vcf.gz",
     "variants/ivar/{sample}.sorted.vcf.gz.tbi",
 ]
-description = "Decompose multiallelics and uniq the ARTIC pass VCF (upstream VCFLIB_VCFUNIQ)"
+description = "Uniq the ARTIC pass VCF (upstream VCFLIB_VCFUNIQ + merged TABIX_TABIX; envs/vcflib.yaml)"
 when = "config.platform == 'nanopore'"
 shell = """
+set -euo pipefail
 mkdir -p variants/ivar
-bcftools norm -m-any {input[0]} -Oz -o {sample}.normalised.vcf.gz 2>/dev/null
-bcftools view -f 'PASS,.' {sample}.normalised.vcf.gz | vcfuniq - | bgzip -c > {output[0]}
-tabix -p vcf -f {output[0]}
-rm -f {sample}.normalised.vcf.gz
+rm -f "{output[0]}" "{output[1]}"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/vcfuniq_nanopore_{sample}.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+# upstream VCFLIB_VCFUNIQ: vcfuniq | bgzip -c (the env has vcflib + htslib's
+# bgzip/tabix, not bcftools; the pass VCF is decomposed upstream only by
+# bcftools-caller paths, not by the ARTIC branch)
+vcfuniq "{input[0]}" | bgzip -c > "$tmp/{sample}.sorted.vcf.gz"
+[ -s "$tmp/{sample}.sorted.vcf.gz" ] || { echo "vcfuniq produced no VCF" >&2; exit 1; }
+tabix -p vcf -f "$tmp/{sample}.sorted.vcf.gz"
+mv "$tmp/{sample}.sorted.vcf.gz" "{output[0]}"
+mv "$tmp/{sample}.sorted.vcf.gz.tbi" "{output[1]}"
 """
 
 [rules.resources]
@@ -3696,12 +4326,24 @@ output = [
 description = "Filter mapped reads and collect stats (upstream FILTER_BAM_SAMTOOLS)"
 when = "config.platform == 'nanopore'"
 shell = """
+set -euo pipefail
 mkdir -p variants/bowtie2/samtools_stats
-samtools view -b -F 4 -o {output[0]} {input[0]}
-samtools index {output[0]}
-samtools stats {output[0]} > {output[2]}
-samtools flagstat {output[0]} > {output[3]}
-samtools idxstats {output[0]} > {output[4]}
+rm -f "{output[0]}" "{output[1]}" "{output[2]}" "{output[3]}" "{output[4]}"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/filter_bam_samtools_nanopore_{sample}.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+samtools view -b -F 4 -o "$tmp/{sample}.mapped.sorted.bam" "{input[0]}"
+[ -s "$tmp/{sample}.mapped.sorted.bam" ] || { echo "samtools view produced no BAM" >&2; exit 1; }
+samtools quickcheck "$tmp/{sample}.mapped.sorted.bam"
+samtools index "$tmp/{sample}.mapped.sorted.bam"
+samtools stats "$tmp/{sample}.mapped.sorted.bam" > "$tmp/{sample}.mapped.sorted.bam.stats.txt"
+samtools flagstat "$tmp/{sample}.mapped.sorted.bam" > "$tmp/{sample}.mapped.sorted.bam.flagstat"
+samtools idxstats "$tmp/{sample}.mapped.sorted.bam" > "$tmp/{sample}.mapped.sorted.bam.idxstats"
+[ -s "$tmp/{sample}.mapped.sorted.bam.flagstat" ] || { echo "samtools flagstat produced no output" >&2; exit 1; }
+mv "$tmp/{sample}.mapped.sorted.bam" "{output[0]}"
+mv "$tmp/{sample}.mapped.sorted.bam.bai" "{output[1]}"
+mv "$tmp/{sample}.mapped.sorted.bam.stats.txt" "{output[2]}"
+mv "$tmp/{sample}.mapped.sorted.bam.flagstat" "{output[3]}"
+mv "$tmp/{sample}.mapped.sorted.bam.idxstats" "{output[4]}"
 """
 
 [rules.resources]
@@ -3720,7 +4362,7 @@ output = [
     "variants/mosdepth/{sample}.reference.mosdepth.summary.txt",
 ]
 description = "Genome-wide coverage on the primertrimmed bam (upstream MOSDEPTH genome mode)"
-when = "config.platform == 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
+when = "!config.skip_mosdepth && config.platform == 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
 shell = """
 mkdir -p variants/mosdepth
 mosdepth --threads {threads} --by 500 --quantize 0:1:10:30:100 --flag 0 variants/mosdepth/{sample}.reference {input[0]}
@@ -3742,7 +4384,7 @@ output = [
     "variants/mosdepth/all_samples_amplicon_coverage_mqc.tsv",
 ]
 description = "Amplicon coverage on the primertrimmed bam (upstream MOSDEPTH amplicon mode)"
-when = "config.platform == 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
+when = "!config.skip_mosdepth && config.platform == 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\(', 1) > config.min_mapped_reads"
 depends_on = ["collapse_primers"]
 shell = """
 mkdir -p variants/mosdepth

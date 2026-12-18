@@ -48,6 +48,9 @@ if grep -Fq '{sample}' <<< "$debug_out"; then
     fail "unexpanded wildcards in debug output"
 fi
 
+echo "==> branch plan matrix (engine dry-run/debug)"
+OXO="$OXO" bash test/check_plans.sh
+
 echo "==> nanopore platform branch (TDD branch-flip)"
 # flip platform to nanopore in a copy INSIDE the repo dir (metadata_file and
 # other relative paths resolve against the config file's directory)
@@ -62,11 +65,11 @@ trap 'rm -f test_np.oxoflow' EXIT
 }
 # the nanopore run set must include the platform-specific rules; the plan
 # marks non-executing rules with "[skip: ...]", so match "[run:" lines only
-for rule in artic_guppyplex artic_minion filter_bam_samtools_nanopore mosdepth_genome_nanopore kraken2_nanopore barcode_qc_manifest; do
+for rule in artic_guppyplex artic_minion nanopore_variants_reads_raw filter_bam_samtools_nanopore mosdepth_genome_nanopore kraken2_nanopore barcode_qc_manifest; do
     grep -E "^[[:space:]]*[0-9]+\. ${rule}" /tmp/oxo-np-$$.txt | grep -q "\[run:" || { echo "nanopore plan missing rule: $rule"; exit 1; }
 done
 # ...and must NOT contain the illumina-only chains
-for rule in fastqc_raw fastp align_bowtie2 ivar_trim assemble_spades markduplicates; do
+for rule in fastqc_raw fastp fastp_passthrough align_bowtie2 align_bowtie2_hostfiltered assembly_fastq assembly_kraken2_reads ivar_trim assemble_spades markduplicates nanopore_variants_reads_kraken2; do
     if grep -E "^[[:space:]]*[0-9]+\. ${rule}" /tmp/oxo-np-$$.txt | grep -q "\[run:"; then
         echo "nanopore plan must not contain illumina rule: $rule"
         exit 1
@@ -120,8 +123,9 @@ bad_gzip=$(awk '
 ' main.oxoflow)
 [ -z "$bad_gzip" ] || fail "in-place gzip without -f: $bad_gzip"
 bad_pigz=$(awk '
-    /^[[:space:]]*pigz([[:space:]]|$)/ && $0 !~ /(^|[[:space:]])-[[:alpha:]]*f/ {
-        print FILENAME ":" FNR ": " $0
+    /^[[:space:]]*pigz([[:space:]]|$)/ {
+        if ($0 ~ /(^|[[:space:]])-[[:alpha:]]*[ct]/) next
+        if ($0 !~ /(^|[[:space:]])-[[:alpha:]]*f/) print FILENAME ":" FNR ": " $0
     }
 ' main.oxoflow)
 [ -z "$bad_pigz" ] || fail "pigz without -f: $bad_pigz"
@@ -135,11 +139,15 @@ done
 echo "==> changed rule shells do not mask failures"
 for rule in assemble_spades assemble_unicycler assemble_minia kraken2 artic_guppyplex; do
     body=$(rule_shell "$rule")
-    grep -q '^set -e$' <<< "$body" \
+    grep -Eq '^set -e(uo pipefail)?$' <<< "$body" \
         || fail "$rule: missing set -e"
     if grep -Eq '\|\|[[:space:]]*true' <<< "$body"; then
         fail "$rule: masks failures with || true"
     fi
 done
+
+echo "==> executed script and rule-shell tests (numeric, branch, failure-injection, rerun)"
+PYTHON=${PYTHON:-python3}
+"$PYTHON" -m unittest discover -s test -p 'test_*.py' -v
 
 echo "PASS"

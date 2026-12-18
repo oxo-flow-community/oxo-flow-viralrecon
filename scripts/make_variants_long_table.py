@@ -8,7 +8,6 @@ import shutil
 import logging
 import argparse
 import pandas as pd
-from matplotlib import table
 
 
 logger = logging.getLogger()
@@ -163,7 +162,7 @@ def bcftools_bcftools_query_to_table(bcftools_query_file):
 
     if not table.empty:
         table[["REF_DP", "ALT_DP"]] = table["AD"].str.split(",", expand=True)
-        table[["ALT_DP", "DP"]] = table[["ALT_DP", "DP"]].apply(pd.to_numeric)
+        table[["REF_DP", "ALT_DP", "DP"]] = table[["REF_DP", "ALT_DP", "DP"]].apply(pd.to_numeric)
         table["AF"] = table["ALT_DP"] / table["DP"]
         table["AF"] = table["AF"].round(2)
         table.drop("AD", axis=1, inplace=True)
@@ -215,7 +214,7 @@ def medaka_bcftools_query_to_table(bcftools_query_file):
 
     if not table.empty:
         table[["REF_DP", "ALT_DP"]] = table["AC"].str.split(",", expand=True)
-        table[["ALT_DP", "DP"]] = table[["ALT_DP", "DP"]].apply(pd.to_numeric)
+        table[["REF_DP", "ALT_DP", "DP"]] = table[["REF_DP", "ALT_DP", "DP"]].apply(pd.to_numeric)
         table["AF"] = table["ALT_DP"] / table["DP"]
         table["AF"] = table["AF"].round(2)
         table.drop("AC", axis=1, inplace=True)

@@ -1,0 +1,193 @@
+"""Static source/documentation assertions for the workflow and scripts."""
+
+import json
+import re
+import tomllib
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+WORKFLOW_TEXT = (REPO / "main.oxoflow").read_text()
+with open(REPO / "main.oxoflow", "rb") as fh:
+    WORKFLOW = tomllib.load(fh)
+RULES = {r["name"]: r for r in WORKFLOW["rules"]}
+README = (REPO / "README.md").read_text()
+METADATA = json.loads((REPO / "metadata.json").read_text())
+IVAR_SCRIPT = (REPO / "scripts/ivar_variants_to_vcf.py").read_text()
+LONG_TABLE_SCRIPT = (REPO / "scripts/make_variants_long_table.py").read_text()
+
+STRICT_RULES = [
+    "fastp_passthrough", "align_bowtie2", "align_bowtie2_hostfiltered",
+    "assembly_fastq", "assembly_kraken2_reads",
+    "nanopore_variants_reads_raw", "nanopore_variants_reads_kraken2",
+    "ivar_trim", "call_variants_ivar", "call_variants_bcftools",
+    "call_variants_bcftools_wgs", "ivar_to_vcf", "sort_vcf",
+    "norm_vcf_bcftools", "consensus_filter", "consensus_filter_bcftools",
+    "consensus_call", "consensus_call_wgs", "consensus_ivar",
+    "consensus_ivar_wgs", "variants_long_table", "variants_long_table_bcftools",
+    "build_snpeff_db_additional", "additional_annotation",
+    "prepare_primer_fasta", "cutadapt", "collapse_primers",
+    "kraken2_nanopore", "artic_minion", "vcfuniq_nanopore",
+    "filter_bam_samtools_nanopore",
+]
+
+
+class WorkflowStructureTests(unittest.TestCase):
+    def test_metadata_scope_matches_rules(self):
+        names = [r["name"] for r in WORKFLOW["rules"]]
+        self.assertEqual(METADATA["rule_count"], len(names))
+        self.assertEqual(sorted(METADATA["scope"]), sorted(names))
+
+    def test_all_config_keys_are_referenced_or_documented_noop(self):
+        body = WORKFLOW_TEXT.split("[[sample_groups]]", 1)[1]
+        allow = {"save_unaligned"}  # documented deviation 10 (publish-only upstream flag)
+        unused = [
+            k for k in WORKFLOW["config"]
+            if k not in allow and not re.search(r"config\." + re.escape(k) + r"\b", body)
+        ]
+        self.assertEqual(unused, [])
+        self.assertIn("save_unaligned", README)
+        self.assertIn("not ported as gates", README)
+
+    def test_new_rules_and_branch_gates(self):
+        for name in (
+            "fastp_passthrough", "align_bowtie2_hostfiltered",
+            "assembly_kraken2_reads", "nanopore_variants_reads_raw",
+            "nanopore_variants_reads_kraken2",
+        ):
+            self.assertIn(name, RULES)
+        self.assertIn("config.skip_fastp", RULES["fastp_passthrough"]["when"])
+        for rule in ("kraken2", "align_bowtie2", "align_bowtie2_hostfiltered",
+                     "assembly_fastq", "assembly_kraken2_reads"):
+            self.assertIn("config.skip_fastp || reads_count", RULES[rule]["when"], rule)
+        self.assertIn("config.skip_kraken2 || !config.kraken2_variants_host_filter",
+                      RULES["align_bowtie2"]["when"])
+        self.assertIn("!config.skip_kraken2 && config.kraken2_variants_host_filter",
+                      RULES["align_bowtie2_hostfiltered"]["when"])
+        self.assertIn("kraken2/{sample}.unclassified_1.fastq.gz",
+                      RULES["align_bowtie2_hostfiltered"]["input"][0])
+        self.assertIn("assembly/reads/{sample}_1.fastq.gz",
+                      RULES["assembly_fastq"]["output"][0])
+        self.assertIn("assembly/reads/{sample}_1.fastq.gz",
+                      RULES["assembly_kraken2_reads"]["output"][0])
+        self.assertIn("config.skip_kraken2 || !config.kraken2_variants_host_filter",
+                      RULES["nanopore_variants_reads_raw"]["when"])
+        self.assertIn("!config.skip_kraken2 && config.kraken2_variants_host_filter",
+                      RULES["nanopore_variants_reads_kraken2"]["when"])
+        self.assertIn("reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads",
+                      RULES["artic_minion"]["when"])
+        self.assertEqual(RULES["artic_minion"]["input"][2], "reference/primers.bed")
+        self.assertNotIn("primers.collapsed.bed", RULES["artic_minion"]["input"])
+        self.assertEqual(RULES["kraken2_nanopore"]["input"][1], "reference/kraken2_db")
+        self.assertIn('--directory "{input[0]}"', RULES["artic_guppyplex"]["shell"])
+        self.assertNotIn("dirname {input[0]}", RULES["artic_guppyplex"]["shell"])
+        for rule in ("pangolin", "pangolin_run_updated", "nextclade", "plot_base_density"):
+            self.assertIn("mapped.sorted.bam.flagstat", RULES[rule]["when"], rule)
+        for rule in ("mosdepth_genome_nanopore", "mosdepth_amplicon_nanopore"):
+            self.assertIn("!config.skip_mosdepth", RULES[rule]["when"], rule)
+
+    def test_platform_gates_on_illumina_only_branches(self):
+        for name, rule in RULES.items():
+            when = rule.get("when", "")
+            if name == "make_blast_db":
+                continue  # already contains the platform gate
+            if name in {
+                "assemble_unicycler", "bandage_unicycler", "blast_assembly_unicycler",
+                "quast_assembly_unicycler", "abacas_unicycler", "assemble_minia",
+                "blast_assembly_minia", "quast_assembly_minia", "abacas_minia",
+                "plasmidid", "plasmidid_unicycler", "plasmidid_minia",
+                "call_variants_bcftools", "call_variants_bcftools_wgs",
+                "variants_long_table_bcftools",
+            }:
+                self.assertIn("config.platform != 'nanopore'", when, name)
+
+    def test_strict_shells_and_fail_closed_patterns(self):
+        for name in STRICT_RULES:
+            shell = RULES[name]["shell"]
+            self.assertIn("set -euo pipefail", shell, name)
+            self.assertNotIn("|| true", shell, name)
+        # long-table placeholders are only produced inside the verified zero branch
+        for name in ("variants_long_table", "variants_long_table_bcftools",
+                     "additional_annotation"):
+            shell = RULES[name]["shell"]
+            self.assertIn("mktemp -d", shell, name)
+            self.assertIn("data_rows", shell, name)
+            self.assertIn('printf \'SAMPLE', shell, name)
+            self.assertNotIn('[ -f variants_long_table.csv ] ||', shell, name)
+            self.assertNotIn("mkdir -p bcftools_query snpsift pangolin", shell, name)
+            self.assertIn("--output_file", shell, name)
+            self.assertIn("abspath()", shell, name)
+
+    def test_snpeff_additional_and_ivar_fixes_present(self):
+        build = RULES["build_snpeff_db_additional"]["shell"]
+        self.assertNotIn("$PWD/../reference", build)
+        self.assertNotIn(".tmp/reference", build)
+        self.assertIn("gtf22", build)
+        self.assertIn("gff3", build)
+        self.assertIn("mktemp -d", build)
+        self.assertIn("snpEffectPredictor.bin", build)
+        self.assertIn('"-${fmt}"', build)
+        self.assertIn("unsupported additional_annotation format", build)
+        add = RULES["additional_annotation"]["shell"]
+        self.assertIn("mktemp -d", add)
+        self.assertIn("abspath()", add)
+        self.assertNotIn("NC_045512.2", WORKFLOW_TEXT)
+        ivar_code = "\n".join(
+            line for line in IVAR_SCRIPT.splitlines()
+            if not line.lstrip().startswith("#")
+        )
+        self.assertNotIn("is True", ivar_code)
+        self.assertNotIn("af > 0.4 or af < 0.6", ivar_code)
+        self.assertIn("0.4 < af < 0.6", ivar_code)
+        self.assertIn("_is_pass_true", IVAR_SCRIPT)
+        self.assertIn("except (TypeError, ValueError)", IVAR_SCRIPT)
+        self.assertNotIn("from matplotlib import table", LONG_TABLE_SCRIPT)
+        self.assertIn('table[["REF_DP", "ALT_DP", "DP"]]', LONG_TABLE_SCRIPT)
+        env = (REPO / "envs/variants_long_table.yaml").read_text()
+        self.assertIn("bioconda::snpeff=5.0", env)
+        self.assertIn("bioconda::snpsift=4.3.1t", env)
+
+    def test_align_ivar_kraken_and_primer_branch_shells(self):
+        for name in ("align_bowtie2", "align_bowtie2_hostfiltered"):
+            shell = RULES[name]["shell"]
+            self.assertIn("pipefail", shell)
+            self.assertIn("samtools quickcheck", shell)
+            self.assertIn("samtools view -c -F4", shell)
+            self.assertNotIn("2>|", shell)
+            self.assertIn("mktemp -d", shell)
+        mpileup = RULES["call_variants_ivar"]["shell"]
+        self.assertIn("| tee \"$mpileup_out\" | ivar", mpileup)
+        self.assertNotIn('mpileup_tee="|', mpileup)
+        kn = RULES["kraken2_nanopore"]["shell"]
+        self.assertIn("--output /dev/null", kn)
+        self.assertIn("pigz -p", kn)
+        self.assertIn("pigz -t", kn)
+        self.assertNotIn("mv kraken2/", kn)
+        self.assertIn('--unclassified-out "$tmp/', kn)
+        self.assertIn('--report "$tmp/', kn)
+        cut = RULES["cutadapt"]["shell"]
+        self.assertIn("config.threeprime_adapters", cut)
+        self.assertIn("-a", cut)
+        self.assertIn("-g", cut)
+        prep = RULES["prepare_primer_fasta"]["shell"]
+        self.assertIn("config.skip_noninternal_primers", prep)
+        self.assertIn('cp "{input[0]}" "{output[0]}"', prep)
+        art = RULES["artic_minion"]["shell"]
+        self.assertIn("mktemp -d", art)
+        self.assertIn("--read-file", art)
+        self.assertIn("--bed", art)
+
+    def test_readme_documents_fixes(self):
+        for needle in (
+            "fastp_passthrough", "align_bowtie2_hostfiltered",
+            "assembly_kraken2_reads", "nanopore_variants_reads_kraken2",
+            "nanopore_variants_reads_raw", "threeprime_adapters",
+            "skip_noninternal_primers", "min_guppyplex_reads",
+            "0.4 < af < 0.6", "gtf22", "pigz", "save_unaligned",
+            "not ported as gates", "carries local fixes for inherited",
+        ):
+            self.assertIn(needle, README, needle)
+
+
+if __name__ == "__main__":
+    unittest.main()

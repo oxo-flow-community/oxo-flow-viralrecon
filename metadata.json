@@ -12,7 +12,7 @@
     "license": "MIT"
   },
   "created": "2026-08-15",
-  "updated": "2026-09-09",
+  "updated": "2026-12-18",
   "domain": "genomics",
   "tags": ["viral", "sars-cov-2", "amplicon", "metagenomic", "variant-calling", "assembly", "nf-core", "illumina", "nanopore", "ont"],
   "scope": [
@@ -31,9 +31,11 @@
     "cat_fastq",
     "fastqc_raw",
     "fastp",
+    "fastp_passthrough",
     "fastqc_trim",
     "kraken2",
     "align_bowtie2",
+    "align_bowtie2_hostfiltered",
     "bam_sort_index",
     "ivar_trim",
     "bam_sort_index_trimmed",
@@ -79,6 +81,7 @@
     "build_snpeff_db_additional",
     "additional_annotation",
     "assembly_fastq",
+    "assembly_kraken2_reads",
     "prepare_primer_fasta",
     "cutadapt",
     "fastqc_primers",
@@ -103,6 +106,8 @@
     "pycoqc",
     "artic_guppyplex",
     "kraken2_nanopore",
+    "nanopore_variants_reads_raw",
+    "nanopore_variants_reads_kraken2",
     "nanoplot",
     "artic_minion",
     "vcfuniq_nanopore",
@@ -114,10 +119,10 @@
     "multiqc"
   ],
   "excluded": [
-    "nanopore platform, partially ported — the ARTIC chain IS ported as gated `platform='nanopore'` rules with a dedicated samplesheet (test/fixtures/samplesheet_nanopore.tsv: sample→barcode) and fixture reads (raw_nanopore/barcode*/reads.fastq.gz): barcode_qc_manifest, pycoqc (gated on sequencing_summary), artic_guppyplex, kraken2_nanopore, nanoplot, artic_minion, vcfuniq_nanopore, bcftools_stats_nanopore, filter_bam_samtools_nanopore, mosdepth_genome_nanopore, mosdepth_amplicon_nanopore, freyja_variants_nanopore, plus the nanopore multiqc pass (scripts/multiqc_config_nanopore.yml — upstream config ported verbatim minus the kraken module). Deviations: ARTIC_MINION's optional artic JSON report emit is not declared (inert to MultiQC); guppy_basecaller/guppy_barcoder remain excluded — commercial ONT GPU tools (structural)",
-    "channel-level runtime filters, adopted — the fastp empty-after-filtering drop IS ported as `reads_count('fastp/{sample}_1.fastp.fastq.gz') > 0` gates on the trimmed-reads consumers (kraken2, align_bowtie2, assembly_fastq); the min_mapped_reads flagstat gate IS ported as a strict `>` `regex_extract` on the flagstat mapped count (engine 0.17.2) on the consumers of the mapped BAM (mosdepth, markduplicates, picard, freyja, call/consensus chains, plus the nanopore mosdepth/freyja rules); the zero-variant-sample filters ARE ported as platform-conditional `regex_extract` gates over the ivar bcftools-stats record count on the annotated/consensus/long-table consumers (snpeff_ann, snpsift_extract, consensus_filter*, consensus_call*, variants_long_table*) — platform-conditional because nanopore has no upstream zero-variant filter, and the `config.platform == 'nanopore'` disjunct short-circuits the file read. Residuals (ungated variant-chain rules, mirroring upstream's unfiltered fasta/vcf paths): consensus_ivar, quast_consensus, pangolin, nextclade, plot_base_density, nextclade_clade_mqc. The reporting half (fail_mapped_reads_mqc.tsv / fail_mapped_samples_mqc.tsv) is ported inside the multiqc rule"
+    "nanopore platform, partially ported — the ARTIC chain IS ported as gated `platform='nanopore'` rules with a dedicated samplesheet (test/fixtures/samplesheet_nanopore.tsv: sample→barcode) and fixture reads (raw_nanopore/barcode*/reads.fastq.gz): barcode_qc_manifest, pycoqc (gated on sequencing_summary), artic_guppyplex, kraken2_nanopore, nanopore_variants_reads_raw, nanopore_variants_reads_kraken2, nanoplot, artic_minion, vcfuniq_nanopore, bcftools_stats_nanopore, filter_bam_samtools_nanopore, mosdepth_genome_nanopore, mosdepth_amplicon_nanopore, freyja_variants_nanopore, plus the nanopore multiqc pass (scripts/multiqc_config_nanopore.yml — upstream config ported verbatim minus the kraken module). Deviations: ARTIC_MINION's optional artic JSON report emit is not declared (inert to MultiQC); kraken2_variants_host_filter is wired on nanopore (upstream 3.0.0 computes the unclassified channel but ARTIC_MINION still reads guppyplex); the fail_guppyplex_count TSV is placeholder-header while artic_minion gates on min_guppyplex_reads; artic_guppyplex passes the barcode directory directly, kraken2_nanopore consumes reference/kraken2_db and emits validated pigz-compressed FASTQ, shared Pangolin/Nextclade/base-density gates read the nanopore mapped flagstat, nanopore mosdepth honours skip_mosdepth, and vcfuniq_nanopore runs vcfuniq|bgzip|tabix in envs/vcflib.yaml; guppy_basecaller/guppy_barcoder remain excluded — commercial ONT GPU tools (structural)",
+    "channel-level runtime filters, adopted — the fastp empty-after-filtering drop IS ported as `(config.skip_fastp || reads_count('fastp/{sample}_1.fastp.fastq.gz') > 0)` gates on the selected-reads consumers (kraken2, align_bowtie2, align_bowtie2_hostfiltered, assembly_fastq, assembly_kraken2_reads); with skip_fastp=true fastp_passthrough stages raw reads at the canonical path so downstream still runs; the min_mapped_reads flagstat gate IS ported as a strict `>` `regex_extract` on the flagstat mapped count (engine 0.17.2) on the consumers of the mapped BAM (mosdepth, markduplicates, picard, freyja, call/consensus chains, plus the nanopore mosdepth/freyja rules); the zero-variant-sample filters ARE ported as platform-conditional `regex_extract` gates over the ivar bcftools-stats record count on the annotated/consensus/long-table consumers (snpeff_ann, snpsift_extract, consensus_filter*, consensus_call*, variants_long_table*) — platform-conditional because nanopore has no upstream zero-variant filter, and the `config.platform == 'nanopore'` disjunct short-circuits the file read. Residuals (ungated variant-chain rules, mirroring upstream's unfiltered fasta/vcf paths): quast_consensus, nextclade_clade_mqc. The reporting half (fail_mapped_reads_mqc.tsv / fail_mapped_samples_mqc.tsv) is ported inside the multiqc rule"
   ],
-  "rule_count": 96,
+  "rule_count": 101,
   "tools": [
     "abacas",
     "artic",
