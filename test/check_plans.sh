@@ -156,6 +156,13 @@ assert_plan "$p" freyja_demix_updated run
 assert_plan "$p" freyja_boot_updated run
 assert_plan "$p" freyja_demix skip
 assert_plan "$p" freyja_boot skip
+p=$(plan updated_skip_boot --arg freyja_barcodes= --arg freyja_lineages= --arg skip_freyja_boot=true)
+assert_plan "$p" freyja_demix_updated run
+assert_plan "$p" freyja_boot_updated skip
+p=$(plan updated_skip_freyja --arg freyja_barcodes= --arg freyja_lineages= --arg skip_freyja=true)
+assert_plan "$p" freyja_update skip
+assert_plan "$p" freyja_demix_updated skip
+assert_plan "$p" freyja_boot_updated skip
 p=$(plan skip_freyja --arg skip_freyja=true)
 for rule in freyja_variants freyja_variants_wgs freyja_variants_nanopore freyja_demix freyja_boot freyja_demix_updated freyja_boot_updated freyja_update; do
     assert_plan "$p" "$rule" skip
@@ -169,6 +176,9 @@ assert_plan "$p" freyja_demix_updated run
 assert_plan "$p" freyja_boot_updated run
 assert_plan "$p" freyja_demix skip
 assert_plan "$p" freyja_boot skip
+p=$(plan np_updated_skip_boot --arg platform=nanopore --arg freyja_barcodes= --arg freyja_lineages= --arg skip_freyja_boot=true)
+assert_plan "$p" freyja_demix_updated run
+assert_plan "$p" freyja_boot_updated skip
 
 echo "==> plan: nanopore default"
 p=$(plan np --arg platform=nanopore)

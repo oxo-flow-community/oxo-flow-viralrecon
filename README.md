@@ -393,11 +393,14 @@ approximation; none silently change results:
    `freyja_variants_nanopore`, Freyja demix/boot) with explicit
    `filter_bam_samtools_nanopore` dependencies; Pangolin/Nextclade/base-density
    consume ARTIC_MINION fasta and are gated only by `min_guppyplex_reads`.
-   Flagstat regexes encode the literal `(` as `\x28`: engine 0.36.1's
-   balanced-paren scanning of grouped platform-conditional `when` expressions
-   is quote-unaware, and an escaped literal paren in the regex made the Freyja
-   demix/boot `((nanopore ...) || (illumina ...))` gates evaluate false;
-   `\x28` matches the same character with balanced parentheses.
+   Flagstat `regex_extract` patterns in `when` encode the literal `(` as
+   `\x28`: engine 0.36.1's balanced-paren scanning of grouped
+   platform-conditional `when` expressions is quote-unaware, and an escaped
+   literal paren in the regex made the Freyja demix/boot
+   `((nanopore ...) || (illumina ...))` gates evaluate false; `\x28` matches
+   the same character with balanced parentheses. Shell `awk` probes are not
+   parsed by the `when` engine and use portable `[(]` instead (never `\x28`,
+   which BusyBox awk rejects and GNU gawk treats as an active metacharacter).
    Zero-variant samples are gated by a `regex_extract` over
    `variants/ivar/{sample}.bcftools_stats.txt` on `snpeff_ann`,
    `snpsift_extract`, the consensus rules, Pangolin and Nextclade/base-density
@@ -632,9 +635,10 @@ The suite has five layers, all run by `test/run.sh`:
    (sample subset, skip_pangolin, mixed, zero), `save_mpileup` tee,
    `threeprime_adapters` flag selection, `skip_noninternal_primers`
    passthrough, GFF3/GTF dispatch, reference-derived empty-VCF contigs,
-   nanopore kraken2 gzip output, and nanopore route/minion shells. These are
-   executed for the logic branches (including default-off branches) with
-   boundary stubs.
+   nanopore kraken2 gzip output, multiqc fail-mapped `awk` extraction (real
+   system awk plus gawk/BusyBox when available), and nanopore route/minion
+   shells. These are executed for the logic branches (including default-off
+   branches) with boundary stubs.
 3. **Executed script tests** (`test/test_scripts.py`) — numeric fixtures for
    `ivar_variants_to_vcf.py` (PASS-only mask, ALT_QUAL `bq` threshold and
    non-numeric handling, merge-AF interval/distance cases) and

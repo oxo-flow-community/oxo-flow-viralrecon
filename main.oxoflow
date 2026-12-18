@@ -67,10 +67,14 @@
 #   with skip_fastp=true, fastp_passthrough stages the raw reads at the
 #   canonical trimmed paths. The min_mapped_reads flagstat gate is ported
 #   with engine 0.17.2 `regex_extract` (strict `>` on the mapped count parsed
-#   out of `samtools flagstat`). Flagstat regexes spell the literal "(" as
+#   out of `samtools flagstat`). Flagstat `regex_extract` patterns in when
+#   gates spell the literal "(" as
 #   \x28: engine 0.36.1's balanced-paren splitting of grouped when conditions
 #   is quote-unaware, so an escaped literal paren miscounts nesting in
-#   `((nanopore ...) || (illumina ...))` gates (Freyja). Upstream nanopore applies this filter only
+#   `((nanopore ...) || (illumina ...))` gates (Freyja). Shell awk probes
+#   are not engine-when parsed and use portable `[(]`, never `\x28` (BusyBox
+#   awk rejects it; GNU gawk treats it as an active metacharacter).
+#   Upstream nanopore applies this filter only
 #   to consumers of the filtered primertrimmed BAM / consensus fasta
 #   (mosdepth, freyja -> mapped.sorted.bam.flagstat, with
 #   explicit filter_bam_samtools_nanopore dependencies); Pangolin/Nextclade/
@@ -4874,7 +4878,7 @@ for flagstat in multiqc_work/*.sorted.bam.flagstat; do
         # ivar_trim / markduplicates variants
         *.ivar_trim.sorted.bam.flagstat|*.markduplicates.sorted.bam.flagstat) continue ;;
     esac
-    n=$(awk '/ mapped \\x28/ {print $1; exit}' "$flagstat")
+    n=$(awk '/ mapped [(]/ {print $1; exit}' "$flagstat")
     if [ -n "$n" ] && [ "$n" -le "{config.min_mapped_reads}" ]; then
         line=$(printf '%s\t%s' "$(basename "$flagstat" .sorted.bam.flagstat)" "$n")
         mapped_samples="$mapped_samples$line\n"

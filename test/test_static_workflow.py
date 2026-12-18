@@ -31,6 +31,46 @@ STRICT_RULES = [
     "filter_bam_samtools_nanopore",
 ]
 
+REGEX_EXTRACT_RE = re.compile(
+    r'regex_extract\(\s*(?:\'[^\']*\'|"[^"]*")\s*,\s*'
+    r'(?:\'((?:\\.|[^\'])*)\'|"((?:\\.|[^"])*)")'
+)
+
+
+def _paren_errors(text):
+    """Raw parenthesis balance errors (the engine's balanced_parens is quote-unaware)."""
+    errors = []
+    depth = 0
+    for i, ch in enumerate(text):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth < 0:
+                errors.append(f"unexpected ')' at {i}")
+                depth = 0
+    if depth != 0:
+        errors.append(f"unclosed '(' depth={depth}")
+    return errors
+
+
+def _when_paren_errors(when):
+    """Validate raw paren balance for the whole when and every regex_extract pattern.
+
+    Both single- and double-quoted regex arguments are parsed. Balanced escaped
+    pairs such as ``\\(...\\)`` are allowed because their raw counts cancel;
+    lone ``\\(`` / ``\\)`` (either quote style) are rejected.
+    """
+    errors = [f"when: {e}" for e in _paren_errors(when)]
+    matches = list(REGEX_EXTRACT_RE.finditer(when))
+    if len(matches) != when.count("regex_extract("):
+        errors.append("unparsed regex_extract call (quote style/args)")
+    for match in matches:
+        pattern = match.group(1) if match.group(1) is not None else match.group(2)
+        for err in _paren_errors(pattern):
+            errors.append(f"regex pattern {pattern!r}: {err}")
+    return errors
+
 
 class WorkflowStructureTests(unittest.TestCase):
     def test_metadata_scope_matches_rules(self):
@@ -256,23 +296,33 @@ class WorkflowStructureTests(unittest.TestCase):
 
     def test_when_regex_parens_balanced_for_engine_parser(self):
         # The engine's grouped-when balanced_parens scan is quote-unaware:
-        # escaped literal parentheses inside regex strings corrupt grouping
-        # (Freyja demix/boot silently evaluated false). Keep regex parens
-        # balanced and avoid `\(` in when expressions.
+        # raw parenthesis counts across the whole expression and every
+        # regex_extract pattern (single- or double-quoted) must balance.
         for name, rule in RULES.items():
             when = rule.get("when", "")
-            self.assertNotIn("\\(", when, name)
-            for match in re.finditer(r"regex_extract\('[^']*',\s*'([^']*)'", when):
-                pat = match.group(1)
-                depth = 0
-                for i, ch in enumerate(pat):
-                    escaped = i > 0 and pat[i - 1] == "\\"
-                    if ch == "(" and not escaped:
-                        depth += 1
-                    elif ch == ")" and not escaped:
-                        depth -= 1
-                    self.assertGreaterEqual(depth, 0, (name, pat))
-                self.assertEqual(depth, 0, (name, pat))
+            self.assertEqual(_when_paren_errors(when), [], name)
+
+    def test_when_paren_guard_catches_escaped_and_double_quoted_variants(self):
+        bad = [
+            r"config.x && regex_extract('f', '^(\d+) \+ \d+ mapped \(', 1) > 1",
+            r"config.x && regex_extract('f', 'mapped \)', 1) > 1",
+            r'config.x && regex_extract("f", "mapped \(", 1) > 1',
+            r"((config.platform == 'nanopore' && regex_extract('f', '(\d+) \(', 1) > 1) || (config.platform != 'nanopore' && regex_extract('g', '(\d+) \(', 1) > 1))",
+        ]
+        for when in bad:
+            self.assertNotEqual(_when_paren_errors(when), [], when)
+        # A balanced escaped pair is harmless to the engine's raw scan.
+        safe = r"config.x && regex_extract('f', 'mapped \(literal\)', 1) > 1"
+        self.assertEqual(_when_paren_errors(safe), [])
+
+    def test_multiqc_awk_regex_portable_and_shells_avoid_hex_paren(self):
+        # Engine when-parser workaround (\x28) must never leak into shell
+        # bodies: BusyBox awk rejects it and GNU gawk treats it as a metachar.
+        for name, rule in RULES.items():
+            self.assertNotIn("\\x28", rule.get("shell", ""), name)
+        mq = RULES["multiqc"]["shell"]
+        self.assertIn("mapped [(]", mq)
+        self.assertNotIn("mapped \\x28", mq)
 
 
 if __name__ == "__main__":
