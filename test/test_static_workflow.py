@@ -1,0 +1,365 @@
+"""Static source/documentation assertions for the workflow and scripts."""
+
+import json
+import re
+import tomllib
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+WORKFLOW_TEXT = (REPO / "main.oxoflow").read_text()
+with open(REPO / "main.oxoflow", "rb") as fh:
+    WORKFLOW = tomllib.load(fh)
+RULES = {r["name"]: r for r in WORKFLOW["rules"]}
+README = (REPO / "README.md").read_text()
+METADATA = json.loads((REPO / "metadata.json").read_text())
+IVAR_SCRIPT = (REPO / "scripts/ivar_variants_to_vcf.py").read_text()
+LONG_TABLE_SCRIPT = (REPO / "scripts/make_variants_long_table.py").read_text()
+
+STRICT_RULES = [
+    "fastp_passthrough", "align_bowtie2", "align_bowtie2_hostfiltered",
+    "assembly_fastq", "assembly_kraken2_reads",
+    "nanopore_variants_reads_raw", "nanopore_variants_reads_kraken2",
+    "ivar_trim", "call_variants_ivar", "call_variants_bcftools",
+    "call_variants_bcftools_wgs", "ivar_to_vcf", "sort_vcf",
+    "norm_vcf_bcftools", "consensus_filter", "consensus_filter_bcftools",
+    "consensus_call", "consensus_call_wgs", "consensus_ivar",
+    "consensus_ivar_wgs", "variants_long_table", "variants_long_table_bcftools",
+    "build_snpeff_db_additional", "additional_annotation",
+    "prepare_primer_fasta", "cutadapt", "collapse_primers",
+    "kraken2_nanopore", "artic_minion", "vcfuniq_nanopore",
+    "filter_bam_samtools_nanopore", "multiqc", "multiqc_nanopore",
+]
+
+REGEX_EXTRACT_RE = re.compile(
+    r'regex_extract\(\s*(?:\'[^\']*\'|"[^"]*")\s*,\s*'
+    r'(?:\'((?:\\.|[^\'])*)\'|"((?:\\.|[^"])*)")'
+)
+
+
+def _paren_errors(text):
+    """Raw parenthesis balance errors (the engine's balanced_parens is quote-unaware)."""
+    errors = []
+    depth = 0
+    for i, ch in enumerate(text):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth < 0:
+                errors.append(f"unexpected ')' at {i}")
+                depth = 0
+    if depth != 0:
+        errors.append(f"unclosed '(' depth={depth}")
+    return errors
+
+
+def _when_paren_errors(when):
+    """Validate raw paren balance for the whole when and every regex_extract pattern.
+
+    Both single- and double-quoted regex arguments are parsed. Balanced escaped
+    pairs such as ``\\(...\\)`` are allowed because their raw counts cancel;
+    lone ``\\(`` / ``\\)`` (either quote style) are rejected.
+    """
+    errors = [f"when: {e}" for e in _paren_errors(when)]
+    matches = list(REGEX_EXTRACT_RE.finditer(when))
+    if len(matches) != when.count("regex_extract("):
+        errors.append("unparsed regex_extract call (quote style/args)")
+    for match in matches:
+        pattern = match.group(1) if match.group(1) is not None else match.group(2)
+        for err in _paren_errors(pattern):
+            errors.append(f"regex pattern {pattern!r}: {err}")
+    return errors
+
+
+class WorkflowStructureTests(unittest.TestCase):
+    def test_metadata_scope_matches_rules(self):
+        names = [r["name"] for r in WORKFLOW["rules"]]
+        self.assertEqual(METADATA["rule_count"], len(names))
+        self.assertEqual(sorted(METADATA["scope"]), sorted(names))
+
+    def test_all_config_keys_are_referenced_or_documented_noop(self):
+        body = WORKFLOW_TEXT.split("[[sample_groups]]", 1)[1]
+        allow = {"save_unaligned"}  # documented deviation 10 (publish-only upstream flag)
+        unused = [
+            k for k in WORKFLOW["config"]
+            if k not in allow and not re.search(r"config\." + re.escape(k) + r"\b", body)
+        ]
+        self.assertEqual(unused, [])
+        self.assertIn("save_unaligned", README)
+        self.assertIn("not ported as gates", README)
+
+    def test_new_rules_and_branch_gates(self):
+        for name in (
+            "fastp_passthrough", "align_bowtie2_hostfiltered",
+            "assembly_kraken2_reads", "nanopore_variants_reads_raw",
+            "nanopore_variants_reads_kraken2",
+        ):
+            self.assertIn(name, RULES)
+        self.assertIn("config.skip_fastp", RULES["fastp_passthrough"]["when"])
+        for rule in ("kraken2", "align_bowtie2", "align_bowtie2_hostfiltered",
+                     "assembly_fastq", "assembly_kraken2_reads"):
+            self.assertIn("config.skip_fastp || reads_count", RULES[rule]["when"], rule)
+        self.assertIn("config.skip_kraken2 || !config.kraken2_variants_host_filter",
+                      RULES["align_bowtie2"]["when"])
+        self.assertIn("!config.skip_kraken2 && config.kraken2_variants_host_filter",
+                      RULES["align_bowtie2_hostfiltered"]["when"])
+        self.assertIn("kraken2/{sample}.unclassified_1.fastq.gz",
+                      RULES["align_bowtie2_hostfiltered"]["input"][0])
+        self.assertIn("assembly/reads/{sample}_1.fastq.gz",
+                      RULES["assembly_fastq"]["output"][0])
+        self.assertIn("assembly/reads/{sample}_1.fastq.gz",
+                      RULES["assembly_kraken2_reads"]["output"][0])
+        self.assertIn("config.skip_kraken2 || !config.kraken2_variants_host_filter",
+                      RULES["nanopore_variants_reads_raw"]["when"])
+        self.assertIn("!config.skip_kraken2 && config.kraken2_variants_host_filter",
+                      RULES["nanopore_variants_reads_kraken2"]["when"])
+        self.assertIn("reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads",
+                      RULES["artic_minion"]["when"])
+        self.assertEqual(RULES["artic_minion"]["input"][2], "reference/primers.bed")
+        self.assertNotIn("primers.collapsed.bed", RULES["artic_minion"]["input"])
+        self.assertEqual(RULES["kraken2_nanopore"]["input"][1], "reference/kraken2_db")
+        self.assertIn('--directory "{input[0]}"', RULES["artic_guppyplex"]["shell"])
+        self.assertNotIn("dirname {input[0]}", RULES["artic_guppyplex"]["shell"])
+        for rule in ("pangolin", "pangolin_run_updated", "nextclade", "plot_base_density"):
+            # upstream: these consume ARTIC_MINION fasta (filtered by guppyplex
+            # reads only) and are not gated by the mapped-read filter on nanopore
+            self.assertIn("reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads",
+                          RULES[rule]["when"], rule)
+            self.assertNotIn("mapped.sorted.bam.flagstat", RULES[rule]["when"], rule)
+            self.assertNotIn("filter_bam_samtools_nanopore", RULES[rule].get("depends_on", []), rule)
+            # but their illumina branch reads sorted flagstat from bam_sort_index
+            self.assertIn("bam_sort_index", RULES[rule]["depends_on"], rule)
+        for rule in ("mosdepth_genome_nanopore", "mosdepth_amplicon_nanopore"):
+            self.assertIn("!config.skip_mosdepth", RULES[rule]["when"], rule)
+
+    def test_review_fixes_dependencies_and_literal_globs(self):
+        min_g = "reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads"
+        for rule in ("artic_minion", "vcfuniq_nanopore",
+                     "filter_bam_samtools_nanopore", "bcftools_stats_nanopore"):
+            self.assertIn(min_g, RULES[rule]["when"], rule)
+        for rule in ("mosdepth_genome_nanopore", "mosdepth_amplicon_nanopore",
+                     "freyja_variants_nanopore"):
+            when = RULES[rule]["when"]
+            self.assertIn(min_g, when, rule)
+            self.assertIn("mapped.sorted.bam.flagstat", when, rule)
+            self.assertIn("filter_bam_samtools_nanopore", RULES[rule]["depends_on"], rule)
+        for rule in ("freyja_demix", "freyja_boot",
+                     "freyja_demix_updated", "freyja_boot_updated"):
+            when = RULES[rule]["when"]
+            self.assertIn(min_g, when, rule)
+            self.assertIn("mapped.sorted.bam.flagstat", when, rule)
+            self.assertIn("filter_bam_samtools_nanopore", RULES[rule]["depends_on"], rule)
+        for rule in ("norm_vcf_bcftools", "snpeff_ann", "snpsift_extract"):
+            when = RULES[rule]["when"]
+            self.assertIn("sorted.bam.flagstat", when, rule)
+            self.assertIn("min_mapped_reads", when, rule)
+            if rule in ("norm_vcf_bcftools", "snpeff_ann"):
+                self.assertIn("bam_sort_index", RULES[rule]["depends_on"], rule)
+        for rule in ("snpeff_ann", "snpsift_extract"):
+            when = RULES[rule]["when"]
+            self.assertIn(min_g, when, rule)
+            self.assertIn(r"SN\s*0\s*number\sof\srecords", when, rule)
+        for rule in ("variants_long_table", "variants_long_table_bcftools",
+                     "additional_annotation"):
+            self.assertEqual(RULES[rule].get("optional"), "any", rule)
+            shell = RULES[rule]["shell"]
+            self.assertIn("config.samples_list", shell, rule)
+            self.assertIn("sample_allowed()", shell, rule)
+            self.assertIn("for_samples()", shell, rule)
+            self.assertIn("has_glob()", shell, rule)
+            self.assertIn("mkdir -p variants/ivar", shell, rule)
+            self.assertIn('rm -f "$q"', shell, rule)
+            self.assertIn("[ ! -f \"$vcf\" ]", shell, rule)
+            self.assertNotIn('[ -f "$vcf" ] || exit 1', shell, rule)
+            # no shared-directory globbing from literal input slots; derive
+            # exact canonical paths from the selected sample list
+            self.assertIn('variants/ivar/${s}.sorted.vcf.gz', shell, rule)
+            self.assertIn('variants/ivar/consensus/bcftools/pangolin/${s}.pangolin.csv',
+                          shell, rule)
+            self.assertIn("config.skip_pangolin", shell, rule)
+            for forbidden in ("for vcf in {input[0]}", "for txt in {input[1]}",
+                              "for csv in {input[2]}", "for csv in {input[4]}"):
+                self.assertNotIn(forbidden, shell, rule)
+        for rule in ("align_bowtie2", "align_bowtie2_hostfiltered"):
+            shell = RULES[rule]["shell"]
+            self.assertIn("samtools view -H", shell, rule)
+            self.assertIn('mapped=$(samtools view -c -F4 "$bam")', shell, rule)
+            self.assertIn("0 mapped alignments is a legitimate", shell, rule)
+            self.assertNotIn("mapped -le 0", shell, rule)
+            self.assertNotIn("mapped <= 0", shell, rule)
+            self.assertNotIn("$mapped\" -le 0", shell, rule)
+
+    def test_platform_gates_on_illumina_only_branches(self):
+        for name, rule in RULES.items():
+            when = rule.get("when", "")
+            if name == "make_blast_db":
+                continue  # already contains the platform gate
+            if name in {
+                "assemble_unicycler", "bandage_unicycler", "blast_assembly_unicycler",
+                "quast_assembly_unicycler", "abacas_unicycler", "assemble_minia",
+                "blast_assembly_minia", "quast_assembly_minia", "abacas_minia",
+                "plasmidid", "plasmidid_unicycler", "plasmidid_minia",
+                "call_variants_bcftools", "call_variants_bcftools_wgs",
+                "variants_long_table_bcftools",
+            }:
+                self.assertIn("config.platform != 'nanopore'", when, name)
+
+    def test_strict_shells_and_fail_closed_patterns(self):
+        for name in STRICT_RULES:
+            shell = RULES[name]["shell"]
+            self.assertIn("set -euo pipefail", shell, name)
+            self.assertNotIn("|| true", shell, name)
+        # long-table placeholders are only produced inside the verified zero branch
+        for name in ("variants_long_table", "variants_long_table_bcftools",
+                     "additional_annotation"):
+            shell = RULES[name]["shell"]
+            self.assertIn("mktemp -d", shell, name)
+            self.assertIn("data_rows", shell, name)
+            self.assertIn('printf \'SAMPLE', shell, name)
+            self.assertNotIn('[ -f variants_long_table.csv ] ||', shell, name)
+            self.assertNotIn("mkdir -p bcftools_query snpsift pangolin", shell, name)
+            self.assertIn("--output_file", shell, name)
+            self.assertIn("abspath()", shell, name)
+
+    def test_snpeff_additional_and_ivar_fixes_present(self):
+        build = RULES["build_snpeff_db_additional"]["shell"]
+        self.assertNotIn("$PWD/../reference", build)
+        self.assertNotIn(".tmp/reference", build)
+        self.assertIn("gtf22", build)
+        self.assertIn("gff3", build)
+        self.assertIn("mktemp -d", build)
+        self.assertIn("snpEffectPredictor.bin", build)
+        self.assertIn('"-${fmt}"', build)
+        self.assertIn("unsupported additional_annotation format", build)
+        add = RULES["additional_annotation"]["shell"]
+        self.assertIn("mktemp -d", add)
+        self.assertIn("abspath()", add)
+        self.assertNotIn("NC_045512.2", WORKFLOW_TEXT)
+        ivar_code = "\n".join(
+            line for line in IVAR_SCRIPT.splitlines()
+            if not line.lstrip().startswith("#")
+        )
+        self.assertNotIn("is True", ivar_code)
+        self.assertNotIn("af > 0.4 or af < 0.6", ivar_code)
+        self.assertIn("0.4 < af < 0.6", ivar_code)
+        self.assertIn("_is_pass_true", IVAR_SCRIPT)
+        self.assertIn("except (TypeError, ValueError)", IVAR_SCRIPT)
+        self.assertNotIn("from matplotlib import table", LONG_TABLE_SCRIPT)
+        self.assertIn('table[["REF_DP", "ALT_DP", "DP"]]', LONG_TABLE_SCRIPT)
+        env = (REPO / "envs/variants_long_table.yaml").read_text()
+        self.assertIn("bioconda::snpeff=5.0", env)
+        self.assertIn("bioconda::snpsift=4.3.1t", env)
+
+    def test_align_ivar_kraken_and_primer_branch_shells(self):
+        for name in ("align_bowtie2", "align_bowtie2_hostfiltered"):
+            shell = RULES[name]["shell"]
+            self.assertIn("pipefail", shell)
+            self.assertIn("samtools quickcheck", shell)
+            self.assertIn("samtools view -c -F4", shell)
+            self.assertNotIn("2>|", shell)
+            self.assertIn("mktemp -d", shell)
+        mpileup = RULES["call_variants_ivar"]["shell"]
+        self.assertIn("| tee \"$mpileup_out\" | ivar", mpileup)
+        self.assertNotIn('mpileup_tee="|', mpileup)
+        kn = RULES["kraken2_nanopore"]["shell"]
+        self.assertIn("--output /dev/null", kn)
+        self.assertIn("pigz -p", kn)
+        self.assertIn("pigz -t", kn)
+        self.assertNotIn("mv kraken2/", kn)
+        self.assertIn('--unclassified-out "$tmp/', kn)
+        self.assertIn('--report "$tmp/', kn)
+        cut = RULES["cutadapt"]["shell"]
+        self.assertIn("config.threeprime_adapters", cut)
+        self.assertIn("-a", cut)
+        self.assertIn("-g", cut)
+        prep = RULES["prepare_primer_fasta"]["shell"]
+        self.assertIn("config.skip_noninternal_primers", prep)
+        self.assertIn('cp "{input[0]}" "{output[0]}"', prep)
+        art = RULES["artic_minion"]["shell"]
+        self.assertIn("mktemp -d", art)
+        self.assertIn("--read-file", art)
+        self.assertIn("--bed", art)
+
+    def test_readme_documents_fixes(self):
+        for needle in (
+            "fastp_passthrough", "align_bowtie2_hostfiltered",
+            "assembly_kraken2_reads", "nanopore_variants_reads_kraken2",
+            "nanopore_variants_reads_raw", "threeprime_adapters",
+            "skip_noninternal_primers", "min_guppyplex_reads",
+            "0.4 < af < 0.6", "gtf22", "pigz", "save_unaligned",
+            "not ported as gates", "carries local fixes for inherited",
+            "config.samples_list", "stale per-sample files",
+            r"\x28", "Freyja demix/boot",
+        ):
+            self.assertIn(needle, README, needle)
+
+    def test_when_regex_parens_balanced_for_engine_parser(self):
+        # The engine's grouped-when balanced_parens scan is quote-unaware:
+        # raw parenthesis counts across the whole expression and every
+        # regex_extract pattern (single- or double-quoted) must balance.
+        for name, rule in RULES.items():
+            when = rule.get("when", "")
+            self.assertEqual(_when_paren_errors(when), [], name)
+
+    def test_when_paren_guard_catches_escaped_and_double_quoted_variants(self):
+        bad = [
+            r"config.x && regex_extract('f', '^(\d+) \+ \d+ mapped \(', 1) > 1",
+            r"config.x && regex_extract('f', 'mapped \)', 1) > 1",
+            r'config.x && regex_extract("f", "mapped \(", 1) > 1',
+            r"((config.platform == 'nanopore' && regex_extract('f', '(\d+) \(', 1) > 1) || (config.platform != 'nanopore' && regex_extract('g', '(\d+) \(', 1) > 1))",
+        ]
+        for when in bad:
+            self.assertNotEqual(_when_paren_errors(when), [], when)
+        # A balanced escaped pair is harmless to the engine's raw scan.
+        safe = r"config.x && regex_extract('f', 'mapped \(literal\)', 1) > 1"
+        self.assertEqual(_when_paren_errors(safe), [])
+
+    def test_multiqc_awk_regex_portable_and_shells_avoid_hex_paren(self):
+        # Engine when-parser workaround (\x28) must never leak into shell
+        # bodies: BusyBox awk rejects it and GNU gawk treats it as a metachar.
+        for name, rule in RULES.items():
+            self.assertNotIn("\\x28", rule.get("shell", ""), name)
+        for name in ("multiqc", "multiqc_nanopore"):
+            mq = RULES[name]["shell"]
+            self.assertIn("mapped [(]", mq, name)
+            self.assertNotIn("mapped \\x28", mq, name)
+            self.assertIn("set -euo pipefail", mq, name)
+            self.assertIn('[ -f "$flagstat" ] || continue', mq, name)
+            self.assertNotIn('[ -n "{config.multiqc_title}" ] &&', mq, name)
+
+    def test_multiqc_per_run_scratch_cleanup(self):
+        for name in ("multiqc", "multiqc_nanopore"):
+            mq = RULES[name]["shell"]
+            self.assertIn('mktemp -d "${TMPDIR:-/tmp}/multiqc.XXXXXX"', mq, name)
+            self.assertIn("trap 'rm -rf \"$tmp\"' EXIT", mq, name)
+            self.assertIn('mc_work="$tmp/multiqc_work"', mq, name)
+            self.assertIn("rm -rf multiqc_work multiqc_data", mq, name)
+            self.assertIn('for json in "$mc_work"/*.fastp.json', mq, name)
+            self.assertIn('for flagstat in "$mc_work"/*.sorted.bam.flagstat', mq, name)
+            self.assertIn('"$mc_work/fail_mapped_samples_mqc.tsv"', mq, name)
+            self.assertNotIn("mkdir -p multiqc_work", mq, name)
+            self.assertNotIn("multiqc_work/*.fastp.json", mq, name)
+            self.assertNotIn("multiqc_work/*.sorted.bam.flagstat", mq, name)
+        self.assertEqual(RULES["multiqc"]["when"], "config.platform != 'nanopore'")
+        self.assertEqual(RULES["multiqc_nanopore"]["when"],
+                         "config.platform == 'nanopore'")
+        self.assertEqual(len(RULES["multiqc"]["output"]), 4)
+        self.assertEqual(len(RULES["multiqc_nanopore"]["output"]), 3)
+        self.assertNotIn(
+            "summary_assembly_metrics_mqc.csv",
+            "\n".join(RULES["multiqc_nanopore"]["output"]),
+        )
+        mqnp = RULES["multiqc_nanopore"]["shell"]
+        self.assertNotIn("mv summary_assembly_metrics_mqc.csv", mqnp)
+        self.assertIn("--platform nanopore", mqnp)
+        self.assertIn("scripts/multiqc_config_nanopore.yml", mqnp)
+        np_block = (REPO / "scripts/multiqc_to_custom_csv.py").read_text().split(
+            'elif args.PLATFORM == "nanopore":', 1
+        )[1].split("else:", 1)[0]
+        self.assertIn("_variants_metrics_mqc.csv", np_block)
+        self.assertNotIn("_assembly_metrics_mqc.csv", np_block)
+
+
+if __name__ == "__main__":
+    unittest.main()

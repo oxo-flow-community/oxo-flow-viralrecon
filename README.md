@@ -134,8 +134,8 @@ Upstream `params.*` are `[config]` keys with identical defaults:
 | --- | --- | --- |
 | `fasta`, `gff`, `primer_bed` | `reference/genome.fa` etc. | `--fasta`, `--gff`, `--primer_bed` |
 | `kraken2_db` | `reference/kraken2_db.tar.gz` | `--kraken2_db` |
-| `kraken2_variants_host_filter` | `false` | `--kraken2_variants_host_filter` |
-| `kraken2_assembly_host_filter` | `true` | `--kraken2_assembly_host_filter` |
+| `kraken2_variants_host_filter` | `false` | `--kraken2_variants_host_filter` (illumina: `align_bowtie2_hostfiltered`; nanopore: `nanopore_variants_reads_kraken2`; default false matches upstream) |
+| `kraken2_assembly_host_filter` | `true` | `--kraken2_assembly_host_filter` (`assembly_kraken2_reads` vs `assembly_fastq`) |
 | `nextclade_dataset` | `""` (download the pinned dataset) | `--nextclade_dataset` (local dataset dir; empty downloads) |
 | `nextclade_dataset_name` / `_tag` | `sars-cov-2` / `2024-10-17--16-48-48Z` | `--nextclade_dataset_name/_tag` (MN908947.3 genome config) |
 | `pango_database` | `test/fixtures/refs/pangolin_db` | `--pango_database` |
@@ -144,12 +144,14 @@ Upstream `params.*` are `[config]` keys with identical defaults:
 | `raw_dir` / `out_dir` | `test/fixtures/raw` / `results` | samplesheet / `--outdir` |
 | `platform` / `protocol` | `illumina` / `amplicon` | `--platform` / `--protocol` |
 | `variant_caller` / `consensus_caller` | `ivar` / `bcftools` | `--variant_caller` / `--consensus_caller` |
-| `min_mapped_reads` | `1000` | `--min_mapped_reads` (drop side is a deviation; the reporting half is ported — see deviations) |
-| `skip_fastp` | `false` | `--skip_fastp` (when `true` the fastp empty-reads drop is off, matching upstream) |
+| `min_mapped_reads` | `1000` | `--min_mapped_reads` (per-sample drop ported as strict `>` when gates; reporting half in multiqc — see deviations) |
+| `skip_fastp` | `false` | `--skip_fastp` (when `true`, fastp/fastqc_trim are skipped and `fastp_passthrough` stages the raw reads at the canonical trimmed paths so kraken2/align_bowtie2/assembly still run) |
 | `min_contig_length` / `min_perc_contig_aligned` | `200` / `0.7` | `--min_contig_length` / `--min_perc_contig_aligned` |
 | `assemblers` / `spades_mode` | `spades` / `rnaviral` | `--assemblers` / `--spades_mode` |
 | `primer_left_suffix` / `primer_right_suffix` | `_LEFT` / `_RIGHT` | `--primer_left_suffix` / `--primer_right_suffix` |
-| `threeprime_adapters` | `false` | `--threeprime_adapters` |
+| `threeprime_adapters` | `false` | `--threeprime_adapters` (cutadapt `-a/-A` when true; `-g/-G` default) |
+| `skip_noninternal_primers` | `false` | `--skip_noninternal_primers` (`prepare_primer_fasta` passes `reference/primers.fa` through when true) |
+| `min_guppyplex_reads` | `10` | `--min_guppyplex_reads` (`artic_minion` reads_count gate; fail-TSV reporting remains placeholder-header) |
 | all `skip_*` keys | upstream defaults | `--skip_fastqc` etc. (markdup/plasmidid `true`) |
 | `multiqc_title` | `""` | `--multiqc_title` |
 
@@ -169,6 +171,7 @@ results/
 ├── variants/ivar/consensus/bcftools/   filtered VCF, consensus FASTA, quast.consensus,
 │                                       pangolin/, nextclade/, base_qc/
 ├── variants/ivar/variants_long_table.csv
+├── assembly/reads/                     canonical assembly input reads (fastp or Kraken2 route)
 ├── assembly/cutadapt/                  primer-trimmed reads, adapters.sub.fa, fastqc/
 ├── assembly/spades/rnaviral/           scaffolds/contigs/gfa (gzipped), bandage/,
 │                                       blastn/, quast.spades/, abacas/, plasmidid/
@@ -177,7 +180,8 @@ results/
 ├── assembly/minia/                     contigs/unitigs/h5, blastn/, quast.minia/,
 │                                       abacas/, plasmidid/
 └── multiqc/                            multiqc_report.html, multiqc_data/,
-                                        variants_metrics_mqc.csv, assembly_metrics_mqc.csv
+                                        summary_variants_metrics_mqc.csv,
+                                        summary_assembly_metrics_mqc.csv (Illumina only)
 ```
 
 ## Source
@@ -199,12 +203,12 @@ to it in this port:
 | --- | --- | --- |
 | CAT_FASTQ | `cat_fastq` | `cat` to `fastp/{sample}_{1,2}.fastq.gz` |
 | FASTQC_RAW | `fastqc_raw` | same args; upstream input-rename step kept (reads symlinked to `{sample}_{1,2}.fastq.gz` before FastQC so output names match), then renamed into `results/fastqc/raw/` |
-| FASTP | `fastp` | `ext.args` baked in verbatim (cut_front/cut_tail/trim_poly_x/cut_mean_quality 30/...) + `--detect_adapter_for_pe`, `2>| >(tee log >&2)`; `save_trimmed_fail=true` adds upstream's `--failed_out {sample}.paired.fail.fastq.gz --unpaired1/2 {sample}_{1,2}.fail.fastq.gz` (off by default — empty placeholders) |
+| FASTP | `fastp` / `fastp_passthrough` | `ext.args` baked in verbatim (cut_front/cut_tail/trim_poly_x/cut_mean_quality 30/...) + `--detect_adapter_for_pe`, `2>| >(tee log >&2)`; `save_trimmed_fail=true` adds upstream's `--failed_out {sample}.paired.fail.fastq.gz --unpaired1/2 {sample}_{1,2}.fail.fastq.gz` (off by default — empty placeholders); with `skip_fastp=true`, `fastp_passthrough` stages the raw `cat_fastq` reads at `fastp/{sample}_{1,2}.fastp.fastq.gz` (upstream `trim_reads = reads`; hardlink with copy fallback, gzip-validated) |
 | FASTQC_TRIM | `fastqc_trim` | same args; upstream input-rename step kept (trimmed reads symlinked to `{sample}_{1,2}.fastq.gz` before FastQC), then renamed into `results/fastqc/trim/` |
-| KRAKEN2_KRAKEN2 | `kraken2` | `--db` (local), `--report-zero-counts`, pigz of classified/unclassified pairs; gated on `skip_kraken2` + the fastp empty-reads drop (`reads_count(...) > 0` when-gate) |
-| (channel wiring) | `assembly_fastq` | passthrough of fastp reads to `kraken2/{sample}.unclassified_*.fastq.gz` when host filtering is off — replaces upstream `ch_assembly_fastq = ch_variants_fastq`; see deviations |
-| BOWTIE2_ALIGN | `align_bowtie2` | index found by `find -L` on `*.rev.1.bt2[l]`, `--local --very-sensitive-local --seed 1`, unmapped-filtered `samtools view -F4`, log tee'd; carries the fastp empty-reads drop when-gate |
-| IVAR_TRIM | `ivar_trim` | `-m 30 -q 20 -e` (noprimer-gated), optional `-x offset`, log captured; gated amplicon |
+| KRAKEN2_KRAKEN2 | `kraken2` | `--db` (local), `--report-zero-counts`, pigz of classified/unclassified pairs; gated on `skip_kraken2` + the fastp empty-reads drop (`config.skip_fastp || reads_count(...) > 0` when-gate) |
+| (channel wiring) | `assembly_fastq` / `assembly_kraken2_reads` | route the selected assembly reads (fastp/raw trimmed path or Kraken2 unclassified pairs) into canonical `assembly/reads/{sample}_{1,2}.fastq.gz` — replaces upstream `ch_assembly_fastq = ch_variants_fastq`; the routing no longer overwrites `kraken2/` outputs (see deviations) |
+| BOWTIE2_ALIGN | `align_bowtie2` / `align_bowtie2_hostfiltered` | index found by `find -L` on `*.rev.1.bt2[l]`, `--local --very-sensitive-local --seed 1`, unmapped-filtered `samtools view -F4`; `set -euo pipefail`, per-run BAM/log scratch, `samtools quickcheck` + BAM header check + mapped-read reporting (zero mapped is a valid per-sample result; downstream `min_mapped_reads` gates drop it, while tool/BAM errors fail); the `_hostfiltered` branch consumes `kraken2/{sample}.unclassified_{1,2}.fastq.gz` when `kraken2_variants_host_filter=true` (upstream channel routing) |
+| IVAR_TRIM | `ivar_trim` | `-m 30 -q 20 -e` (noprimer-gated), optional `-x offset`, log captured; gated amplicon; strict pipefail shell with per-run scratch and output validation |
 | BAM_SORT_STATS_SAMTOOLS | `bam_sort_index_trimmed` | merged: `samtools cat` (single input, dropped) → sort → index → stats/flagstat/idxstats |
 | (align branch) | `bam_sort_index` | same merged trio for the untrimmed BAM |
 | PICARD_MARKDUPLICATES | `markduplicates` / `markduplicates_wgs` | gated `skip_markduplicates=false`; `--ASSUME_SORTED true --VALIDATION_STRINGENCY LENIENT --TMP_DIR tmp` + `REMOVE_DUPLICATES=true` when `filter_duplicates`; samtools index + stats/flagstat/idxstats; upstream replaces `ch_bam` with the marked BAM, the port keeps the pre-dedup BAM in the pipeline and publishes the marked BAM alongside (see deviations) |
@@ -215,21 +219,21 @@ to it in this port:
 | FREYJA_VARIANTS | `freyja_variants` | `--ref --variants --depths` |
 | FREYJA_DEMIX | `freyja_demix` | `--output --barcodes --meta`, `--depthcutoff` when non-zero |
 | FREYJA_BOOT | `freyja_boot` | `--nt --nb {freyja_repeats} --boxplot pdf`, boot outputs renamed to `{sample}.lineages.csv` / `{sample}_summarized.csv` |
-| IVAR_VARIANTS | `call_variants_ivar` | `samtools mpileup` (`--ignore-overlaps --count-orphans --no-BAQ --max-depth 0 --min-BQ 0`) \| `ivar variants -t 0.25 -q 20 -m 10 -g -r -p`; `save_mpileup=true` tees the mpileup stream to `variants/ivar/{sample}.mpileup` (off by default — empty placeholder) |
-| IVAR_VARIANTS_TO_VCF | `ivar_to_vcf` | `--ignore_strand_bias`, variant-counts log + header-cat MQC tsv |
-| BCFTOOLS_SORT | `sort_vcf` | `--output --temp-dir .` (default `--output-type z`); process_medium label (6c/36 GB/8 h) |
+| IVAR_VARIANTS | `call_variants_ivar` | `samtools mpileup` (`--ignore-overlaps --count-orphans --no-BAQ --max-depth 0 --min-BQ 0`) \| `ivar variants -t 0.25 -q 20 -m 10 -g -r -p`; strict pipefail shell with per-run scratch; `save_mpileup=true` tees the mpileup stream to `variants/ivar/{sample}.mpileup` via an explicit pipeline branch (off by default — empty placeholder) |
+| IVAR_VARIANTS_TO_VCF | `ivar_to_vcf` | `--ignore_strand_bias`, variant-counts log + header-cat MQC tsv; strict fail-closed shell; empty VCF `##contig` derived from the configured FASTA (not hard-coded); local `ivar_variants_to_vcf.py` fixes for inherited PASS/ALT_QUAL/merge-AF bugs (see deviations) |
+| BCFTOOLS_SORT | `sort_vcf` | `--output --temp-dir` per-run scratch (default `--output-type z`); strict fail-closed shell; process_medium label (6c/36 GB/8 h) |
 | VCF_TABIX_STATS | `sort_vcf` | merged: tabix (`--threads -p vcf -f`) + `bcftools stats` |
-| VARIANTS_BCFTOOLS | `call_variants_bcftools` / `call_variants_bcftools_wgs` + `norm_vcf_bcftools` | gated `variant_caller='bcftools'` (amplicon) or `protocol='metagenomic'` (auto, mirroring upstream's derived default — see deviations); mpileup (`--ignore-overlaps --count-orphans --no-BAQ --max-depth 0 --min-BQ 20`) \| `bcftools call` (`--ploidy 1 --multiallelic-caller`) \| reheader \| view `--include 'INFO/DP>=10'`, then `bcftools norm` (`--do-not-normalize --multiallelics -any`) merged with tabix + `bcftools stats` (VCF_TABIX_STATS); canonical `variants/ivar/` VCF paths shared with the ivar caller — 3.0.0 has no BCFTOOLS_MPILEUP_FILTER process, filtering lives in the BCFTOOLS_FILTER consensus-branch process |
+| VARIANTS_BCFTOOLS | `call_variants_bcftools` / `call_variants_bcftools_wgs` + `norm_vcf_bcftools` | gated `variant_caller='bcftools'` (amplicon) or `protocol='metagenomic'` (auto, mirroring upstream's derived default — see deviations); mpileup (`--ignore-overlaps --count-orphans --no-BAQ --max-depth 0 --min-BQ 20`) \| `bcftools call` (`--ploidy 1 --multiallelic-caller`) \| reheader \| view `--include 'INFO/DP>=10'`, then `bcftools norm` (`--do-not-normalize --multiallelics -any`) merged with tabix + `bcftools stats` (VCF_TABIX_STATS); strict pipefail shells with per-run scratch and VCF validation; canonical `variants/ivar/` VCF paths shared with the ivar caller — 3.0.0 has no BCFTOOLS_MPILEUP_FILTER process, filtering lives in the BCFTOOLS_FILTER consensus-branch process |
 | SNPEFF_ANN | `snpeff_ann` | `-Xmx36g`, `-config/-dataDir` locals, `-csvStats`, summary html move |
 | VCF_BGZIP_TABIX_STATS | `snpeff_ann` | merged: bgzip + tabix + `bcftools stats` |
 | SNPSIFT_EXTRACTFIELDS | `snpsift_extract` | same ANN[*]/EFF[*] field list, `-s "," -e "."` |
 | BCFTOOLS_FILTER | `consensus_filter` / `consensus_filter_bcftools` | ivar-caller branch `--include 'FORMAT/ALT_FREQ >= 0.75'`; bcftools-caller branch `--include 'FORMAT/AD[:1] / FORMAT/DP >= 0.75'` (upstream ext.args, both filtered to the same canonical VCF) |
 | TABIX_TABIX | `consensus_filter` | merged |
-| IVAR_CONSENSUS (CONSENSUS_IVAR) | `consensus_ivar` / `consensus_ivar_wgs` | gated `consensus_caller='ivar'`; `samtools mpileup --count-orphans --no-BAQ --max-depth 0 --min-BQ 0 -aa` \| `ivar consensus -t 0.75 -q 20 -m 10 -n N`; writes the canonical `consensus/bcftools/{sample}.consensus.fa` path so downstream consensus-QC rules are shared (see deviations) |
-| MAKE_BED_MASK | `consensus_call` | merged: mpileup `-a` + awk low-coverage (<10) positions + `make_bed_mask.py` |
+| IVAR_CONSENSUS (CONSENSUS_IVAR) | `consensus_ivar` / `consensus_ivar_wgs` | gated `consensus_caller='ivar'`; `samtools mpileup --count-orphans --no-BAQ --max-depth 0 --min-BQ 0 -aa` \| `ivar consensus -t 0.75 -q 20 -m 10 -n N`; strict pipefail shell with per-run scratch; writes the canonical `consensus/bcftools/{sample}.consensus.fa` path so downstream consensus-QC rules are shared (see deviations) |
+| MAKE_BED_MASK | `consensus_call` | merged: mpileup `-a` + awk low-coverage (<10) positions + `make_bed_mask.py`; strict shell with per-run scratch |
 | BEDTOOLS_MERGE | `consensus_call` | merged |
 | BEDTOOLS_MASKFASTA | `consensus_call` | merged |
-| BCFTOOLS_CONSENSUS | `consensus_call` | `cat fasta \| bcftools consensus` |
+| BCFTOOLS_CONSENSUS | `consensus_call` | `cat fasta \| bcftools consensus` (strict pipefail) |
 | RENAME_FASTA_HEADER | `consensus_call` | `sed "s/>/>{sample} /g"` (byte-identical to upstream) |
 | QUAST (consensus) | `quast_consensus` | `-r --features --threads`, report.tsv symlink; batch run over the whole cohort into one `quast.consensus/` dir — upstream runs one QUAST per sample (`ext.prefix` → per-sample dirs), so MultiQC shows one aggregated sample row here instead of per-sample rows (numeric results equivalent) |
 | PANGOLIN_RUN | `pangolin` | `XDG_CACHE_HOME=/tmp/.cache`, `--datadir --outfile --threads` |
@@ -237,12 +241,12 @@ to it in this port:
 | NEXTCLADE_RUN | `nextclade` | `--jobs --input-dataset --output-all --output-basename` |
 | PLOT_BASE_DENSITY | `plot_base_density` | same script args, `base_qc/` outputs |
 | (channel code) | `nextclade_clade_mqc` | upstream builds `nextclade_clade_mqc.tsv` in Nextflow channel code (`getNextcladeFieldMapFromCsv` + `multiqcTsvFromList`); ported as an inline python gather over the per-sample CSVs |
-| BCFTOOLS_QUERY | `variants_long_table` | `-H -f '%CHROM\t%POS...'` per sample |
-| MAKE_VARIANTS_LONG_TABLE | `variants_long_table` / `variants_long_table_bcftools` | merged with query; symlink-collect pattern, `--variant_caller {config.variant_caller}`; bcftools-caller query reads the AD field (`[%AD\t]`), ivar query reads REF_DP/ALT_DP |
+| BCFTOOLS_QUERY | `variants_long_table` / `variants_long_table_bcftools` | `-H -f '%CHROM\t%POS...'` per sample; strict fail-closed shell with per-run `mktemp -d` staging containing only current inputs (legacy fixed staging dirs cleared). The `SAMPLE` placeholder is emitted only after verifying zero data rows across every current query table; Python failures never become placeholders |
+| MAKE_VARIANTS_LONG_TABLE | `variants_long_table` / `variants_long_table_bcftools` | merged with query; symlink-collect pattern inside per-run scratch, `--variant_caller {config.variant_caller}`; bcftools-caller query reads the AD field (`[%AD\t]`), ivar query reads REF_DP/ALT_DP; output validated (header + >=2 lines for non-empty tables); `--variant_caller artic_minion` on nanopore |
 | FREYJA_UPDATE | `freyja_update` + `freyja_demix_updated` / `freyja_boot_updated` | gated when `freyja_barcodes` or `freyja_lineages` is empty; `freyja update --outdir {config.freyja_db_name}` then the same demix/boot shells against the downloaded DB |
-| ADDITIONAL_ANNOTATION | `build_snpeff_db_additional` + `additional_annotation` | gated `additional_annotation` non-empty (off by default upstream); snpEff `-gff3` build of the extra annotation in a scratch dir, then per-sample snpEff ann + bgzip/tabix + SnpSift extract + query + `make_variants_long_table.py --variant_caller {config.variant_caller} --output_file additional_variants_long_table.csv` |
-| PREPARE_PRIMER_FASTA | `prepare_primer_fasta` | `sed -r '/^[ACTGactg]+$/ s/^/X/g'` |
-| CUTADAPT | `cutadapt` | `-Z --cores --overlap 5 --minimum-length 30 --error-rate 0.1 -g file: -G file:` |
+| ADDITIONAL_ANNOTATION | `build_snpeff_db_additional` + `additional_annotation` | gated `additional_annotation` non-empty (off by default upstream); `build_snpeff_db_additional` resolves absolute `-config`/`-dataDir` paths independent of cwd, dispatches `-gff3` (GFF/GFF3) vs `-gtf22` (GTF), fails early on other extensions, stages into a per-run tmp DB and publishes atomically after validating `snpEffectPredictor.bin`; `additional_annotation` uses strict pipefail/per-run scratch and the same fail-closed long-table validation; it adds the upstream `snpeff=5.0` + `snpsift=4.3.1t` pins to `envs/variants_long_table.yaml` because the merged rule invokes both tools |
+| PREPARE_PRIMER_FASTA | `prepare_primer_fasta` | `sed -r '/^[ACTGactg]+$/ s/^/X/g'`; with `skip_noninternal_primers=true` copies `reference/primers.fa` through unchanged (upstream `ch_primers` passthrough) |
+| CUTADAPT | `cutadapt` | `-Z --cores --overlap 5 --minimum-length 30 --error-rate 0.1`; `-g file: -G file:` default, `-a file: -A file:` when `threeprime_adapters=true`; consumes routed `assembly/reads/`; strict shell + output checks |
 | FASTQC (assembly) | `fastqc_primers` | prefix `{sample}.primer_trim` via symlink rename |
 | SPADES | `assemble_spades` | `--{config.spades_mode} --memory 72` (upstream `ext.args`; default `rnaviral`), output renames (scaffolds/contigs/gfa gzipped, spades.log) |
 | BANDAGE_IMAGE | `bandage` | `--height 1000`, png + svg; upstream GUNZIP_GFA merged in (Bandage 0.9.0 cannot read `.gz` graphs — `gzip -cd` to `{sample}.assembly.gfa` first) |
@@ -264,8 +268,8 @@ to it in this port:
 | NEXTCLADE_DATASETGET | `get_nextclade_dataset` | default `nextclade dataset get --name sars-cov-2 --tag 2024-10-17--16-48-48Z --output-dir reference/nextclade_db` (v3pl tag of the MN908947.3 genome config); with `nextclade_dataset` set, copies that local dataset dir into `reference/nextclade_db` instead (offline/staged mode) |
 | BLAST_MAKEBLASTDB | `make_blast_db` | `-parse_seqids -dbtype nucl` |
 | SNPEFF_BUILD | `build_snpeff_db` | `-Xmx12g`, `-gff3`, genomes/genome symlinks, `snpeff.config` echo |
-| MULTIQC | `multiqc` | both passes kept (parse pass + `-e general_stats --ignore *nextclade_clade_mqc.tsv` final pass), `grep -q ">skip_assembly<"` / `>skip_variants<` / `platform=illumina` rm rules, `multiqc_config_illumina.yml`; inputs mirror upstream `ch_multiqc_files` — snpeff `-csvStats` per-sample csv added (SnpEff section), mosdepth fed as genome `global.dist.txt` (distribution plots) + amplicon `all_samples.mosdepth.coverage.tsv` (heatmap), with the genome `summary.txt` additionally kept for the General Stats table (the inert genome coverage.tsv and amplicon per-sample summary.txt are not fed); the runtime-filter reporting half is ported (fail_mapped_reads_mqc.tsv / fail_mapped_samples_mqc.tsv custom content, same headers/rows as upstream `multiqcTsvFromList`, written only when samples fail) |
-| multiqc_to_custom_csv.py | `multiqc` | merged, `--platform illumina` → `variants_metrics_mqc.csv` / `assembly_metrics_mqc.csv` |
+| MULTIQC | `multiqc` (Illumina) / `multiqc_nanopore` (nanopore) | both passes kept (parse pass + `-e general_stats --ignore *nextclade_clade_mqc.tsv` final pass), strict per-run scratch, `grep -q ">skip_assembly<"` / `>skip_variants<` / `platform=illumina` rm rules, `multiqc_config_illumina.yml`; inputs mirror upstream `ch_multiqc_files` — snpeff `-csvStats` per-sample csv added (SnpEff section), mosdepth fed as genome `global.dist.txt` (distribution plots) + amplicon `all_samples.mosdepth.coverage.tsv` (heatmap), with the genome `summary.txt` additionally kept for the General Stats table (the inert genome coverage.tsv and amplicon per-sample summary.txt are not fed); the runtime-filter reporting half is ported (fail_mapped_reads_mqc.tsv / fail_mapped_samples_mqc.tsv custom content, same headers/rows as upstream `multiqcTsvFromList`, written only when samples fail). Illumina declares report/data + variants + assembly summaries; nanopore (`multiqc_nanopore`) declares report/data + variants summary only, matching the upstream custom CSV script (no nanopore assembly summary) and clears any stale old-port assembly summary |
+| multiqc_to_custom_csv.py | `multiqc` / `multiqc_nanopore` | merged; `--platform illumina` → `variants` + `assembly` metrics CSVs; `--platform nanopore` → `variants` metrics CSV only (upstream behavior) |
 
 Ported branches (all gated off by default, mirroring the upstream
 `params` defaults; the default run is byte-for-byte the amplicon ivar path):
@@ -285,25 +289,36 @@ nanopore rule set (TDD branch-flip).
 
 | Upstream process (module) | Port rule | Notes |
 | --- | --- | --- |
-| BARCODE_QC (with channel code) | `barcode_qc_manifest` | reads `{config.fastq_dir}/barcode*/` like upstream's barcode channel discovery; fail TSVs (no sample / no barcode / under `min_barcode_reads` / under `min_guppyplex_reads`) written only on failure; envs/coreutils.yaml |
+| BARCODE_QC (with channel code) | `barcode_qc_manifest` | reads `{config.fastq_dir}/barcode*/` like upstream's barcode channel discovery; fail TSVs (no sample / no barcode / under `min_barcode_reads`) written only on failure; the guppyplex yield is enforced post-guppyplex by the `artic_minion` `min_guppyplex_reads` reads_count gate, while `fail_guppyplex_count_samples_mqc.tsv` keeps a placeholder header because guppyplex yields are not pre-known here; envs/coreutils.yaml |
 | PYCOQC | `pycoqc` | gated on `sequencing_summary` (upstream `--summary` input); envs/pycoqc.yaml (pycoqc 2.5.2) |
-| ARTIC_GUPPYPLEX | `artic_guppyplex` | `--min-length 400 --max-length 700 --max-depth --prefix` (primer_set_version != 1200 window); envs/artic.yaml (artic 1.6.2 + htslib 1.17, upstream pin) |
-| KRAKEN2_NANOPORE | `kraken2_nanopore` | same KRAKEN2 shell, single-end flagset, unclassified-pairs passthrough to the nanopore bam branch |
+| ARTIC_GUPPYPLEX | `artic_guppyplex` | `--min-length 400 --max-length 700 --max-depth --prefix` (primer_set_version != 1200 window); strict shell/per-run scratch, pigz+gzip test, passes the barcode directory directly to `--directory` (the pattern input is the directory, not a file); envs/artic.yaml (artic 1.6.2 + htslib 1.17, upstream pin) |
+| KRAKEN2_NANOPORE | `kraken2_nanopore` + `nanopore_variants_reads_raw` / `_kraken2` | single-end KRAKEN2 shell (`--output /dev/null`, plain unclassified FASTQ compressed with pigz and gzip-tested; strict shell validates report and non-empty FASTQ); variant reads are routed to `fastq/{sample}.variants.fastq.gz` from guppyplex or from Kraken2 unclassified reads per `kraken2_variants_host_filter` |
 | NANOPLOT | `nanoplot` | `--N4 --info --dotplot --heatmap`; envs/nanoplot.yaml (1.46.1) |
-| ARTIC_MINION | `artic_minion` | `--threads --scheme-version`, `--skip-ringcheck` (amplicon), `-x` offset when set; envs/artic.yaml |
+| ARTIC_MINION | `artic_minion` | consumes routed `fastq/{sample}.variants.fastq.gz` and raw `reference/primers.bed` (upstream input), gated on guppyplex `reads_count > min_guppyplex_reads`; strict shell with per-run scratch and validation before publishing; envs/artic.yaml |
 | FILTER_BAM_SAMTOOLS (nanopore) | `filter_bam_samtools_nanopore` | merged: `samtools view -q 20` → sort → index → flagstat |
 | MOSDEPTH_GENOME (nanopore) | `mosdepth_genome_nanopore` | `--fast-mode --by 200`; emits the real `{prefix}.mosdepth.global.dist.txt` names |
 | MOSDEPTH_AMPLICON (nanopore) | `mosdepth_amplicon_nanopore` | `--fast-mode --use-median --thresholds ... --by collapsed.bed` + all-samples heatmap TSV |
 | FREYJA_VARIANTS (nanopore) | `freyja_variants_nanopore` | same shell on the artic VCF |
-| VCFLIB_VCFUNIQ | `vcfuniq_nanopore` | `vcfuniq` + gzip (upstream vcflib module); envs/vcflib.yaml (1.0.14) |
+| VCFLIB_VCFUNIQ | `vcfuniq_nanopore` | `vcfuniq` + `bgzip` + `tabix` (upstream vcflib module + merged TABIX_TABIX; strict shell, per-run scratch); envs/vcflib.yaml (1.0.14) — no bcftools steps (the env has vcflib + htslib only) |
 | VCF_BGZIP_TABIX_STATS | `bcftools_stats_nanopore` | merged bgzip + tabix + `bcftools stats` on the artic VCF |
 | SNPEFF_ANN / SNPSIFT / QUAST / PANGOLIN / NEXTCLADE / FREYJA_BOOT / PLOT_BASE_DENSITY | shared with the Illumina chain | same rules run on the artic consensus/VCF (no duplicates) |
-| MULTIQC (nanopore pass) | `multiqc` | `scripts/multiqc_config_nanopore.yml` — upstream `assets/multiqc_config_nanopore.yml` ported verbatim minus the kraken module (same exclusion as the illumina config); expand_inputs mixes the 4 barcode-qc fail TSVs, pycoqc.json, nanopore flagstats, mosdepth global.dist + amplicon heatmap; `rm -rf quast` before the second pass (upstream drops the QUAST section to avoid duplicating the assembly report) |
+| MULTIQC (nanopore pass) | `multiqc_nanopore` | `scripts/multiqc_config_nanopore.yml` — upstream `assets/multiqc_config_nanopore.yml` ported verbatim minus the kraken module (same exclusion as the illumina config); expand_inputs mixes the 4 barcode-qc fail TSVs, pycoqc.json, nanopore flagstats, mosdepth global.dist + amplicon heatmap; outputs report/data + `summary_variants_metrics_mqc.csv` only (upstream custom CSV emits no nanopore assembly summary; stale old-port assembly summary cleared); `rm -rf quast` before the second pass (upstream drops the QUAST section to avoid duplicating the assembly report) |
 
 - `variant_caller='bcftools'` — VARIANTS_BCFTOOLS (`call_variants_bcftools`,
   `norm_vcf_bcftools`), BCFTOOLS_FILTER (`consensus_filter_bcftools`) and the
   bcftools long table (`variants_long_table_bcftools`); activates with
   `--arg variant_caller=bcftools`, deactivating the ivar caller chain
+- `skip_fastp=true` — skips `fastp`/`fastqc_trim` only; `fastp_passthrough`
+  feeds the raw `cat_fastq` reads to `kraken2`, alignment and assembly
+  (upstream `trim_reads = reads`)
+- `kraken2_variants_host_filter=true` — routes Kraken2-unclassified reads into
+  alignment (`align_bowtie2_hostfiltered` on Illumina) or `artic_minion`
+  (`nanopore_variants_reads_kraken2` on nanopore);
+  `kraken2_assembly_host_filter=false` routes trimmed reads to
+  `assembly_fastq` instead of `assembly_kraken2_reads`
+- `threeprime_adapters=true` — cutadapt uses `-a/-A` (3' adapters) instead of
+  `-g/-G` (5' primers); `skip_noninternal_primers=true` —
+  `prepare_primer_fasta` passes `reference/primers.fa` through unchanged
 - `consensus_caller='ivar'` — CONSENSUS_IVAR (`consensus_ivar`) with
   `--arg consensus_caller=ivar`
 - non-amplicon (shotgun / "wgs") protocol — `--arg protocol=metagenomic`;
@@ -331,13 +346,14 @@ nanopore rule set (TDD branch-flip).
   `kraken2_build` (leave `kraken2_db` empty), `freyja_update` (leave
   `freyja_barcodes`/`freyja_lineages` empty), `pangolin_updatedata` (leave
   `pango_database` empty)
-- ADDITIONAL_ANNOTATION — `--arg additional_annotation=path/to.gff`
+- ADDITIONAL_ANNOTATION — `--arg additional_annotation=path/to.gff` (also
+  accepts `.gff3`, `.gtf`, and their `.gz` forms; `.gtf` builds with `-gtf22`)
 
 Still excluded (see metadata.json): the guppy_basecaller/guppy_barcoder
 commercial ONT GPU tools (reads must be basecalled before the workflow;
-structural) and the remaining runtime-filter DROPS — the `min_mapped_reads`
-flagstat gate and the zero-variant-sample filters (their reporting half is
-ported inside the multiqc rule — see deviations).
+structural). The upstream runtime channel filters (fastp empty reads,
+`min_mapped_reads`, zero-variant samples) are ported as when gates with their
+reporting half inside the multiqc rule — see deviations.
 
 ### Documented deviations
 
@@ -357,26 +373,53 @@ approximation; none silently change results:
    operator. (Negative equality gates were rejected as incorrect:
    `!= 'spades'` would wrongly enable `minia` for
    `assemblers = 'spades,unicycler'`.)
-2. **Runtime-filter DROPS are partially ported (engine 0.17.0 `when`
-   runtime functions).** The upstream fastp filter (drop samples with 0
-   reads after trimming, wrapped in `if (!params.skip_fastp)`) IS ported:
-   the consumers of the trimmed reads (`kraken2`, `align_bowtie2`,
-   `assembly_fastq`) carry a
-   `!config.skip_fastp && reads_count('fastp/{sample}_1.fastp.fastq.gz') > 0`
+2. **Runtime-filter DROPS are ported per sample through engine `when`
+   runtime functions (engine 0.21.2+; `reads_count` and `regex_extract`).**
+   The upstream fastp filter (drop samples with 0 reads after trimming,
+   wrapped in `if (!params.skip_fastp)`) IS ported: the consumers of the
+   selected reads (`kraken2`, `align_bowtie2`, `align_bowtie2_hostfiltered`,
+   `assembly_fastq`, `assembly_kraken2_reads`) carry a
+   `(config.skip_fastp || reads_count('fastp/{sample}_1.fastp.fastq.gz') > 0)`
    gate, matching upstream's per-sample channel drop with the same
-   short-circuit. The `min_mapped_reads` flagstat gate (a strict `>` on the
-   mapped count parsed out of samtools flagstat text) and the
-   zero-variant-sample filters still run in Nextflow channel code with no
-   engine equivalent — a sample cannot be dropped mid-DAG from a flagstat
-   regex or a `bcftools stats` record count. The reporting half IS ported:
+   short-circuit; when `skip_fastp=true`, `fastp_passthrough` stages the raw
+   reads at the canonical path so this gate does not skip the downstream
+   chain. The `min_mapped_reads` flagstat gate (strict `>` on the mapped count
+   parsed out of samtools flagstat text) is ported on the Illumina consumers
+   (`ivar_trim`, markduplicates, picard, mosdepth, Freyja, call/consensus,
+   `norm_vcf_bcftools`, `snpeff_ann`/`snpsift_extract`,
+   Pangolin/Nextclade/base-density), reading `sorted.bam.flagstat` from
+   `bam_sort_index` via an explicit dependency or input edge. On nanopore it
+   applies only to consumers of the filtered primertrimmed BAM
+   (`mosdepth_genome_nanopore`, `mosdepth_amplicon_nanopore`,
+   `freyja_variants_nanopore`, Freyja demix/boot) with explicit
+   `filter_bam_samtools_nanopore` dependencies; Pangolin/Nextclade/base-density
+   consume ARTIC_MINION fasta and are gated only by `min_guppyplex_reads`.
+   Flagstat `regex_extract` patterns in `when` encode the literal `(` as
+   `\x28`: engine 0.36.1's balanced-paren scanning of grouped
+   platform-conditional `when` expressions is quote-unaware, and an escaped
+   literal paren in the regex made the Freyja demix/boot
+   `((nanopore ...) || (illumina ...))` gates evaluate false; `\x28` matches
+   the same character with balanced parentheses. Shell `awk` probes are not
+   parsed by the `when` engine and use portable `[(]` instead (never `\x28`,
+   which BusyBox awk rejects and GNU gawk treats as an active metacharacter).
+   Zero-variant samples are gated by a `regex_extract` over
+   `variants/ivar/{sample}.bcftools_stats.txt` on `snpeff_ann`,
+   `snpsift_extract`, the consensus rules, Pangolin and Nextclade/base-density
+   (platform-conditional because nanopore has no upstream zero-variant
+   filter). Long-table rules prune zero-row per-sample queries at runtime and
+   emit the placeholder only when no data remain (`optional = "any"` keeps the
+   rules reachable when a producer is when-gated off). iVar still emits a
+   placeholder-header VCF for a zero-variant sample (`ivar_to_vcf`), and
+   bcftools `norm_vcf_bcftools` still consumes a header-only VCF rather than
+   being dropped before norm. Residual ungated aggregate rules:
+   `quast_consensus`, `nextclade_clade_mqc`. The reporting half IS ported:
    the multiqc rule regenerates upstream's custom-content TSVs
    (`fail_mapped_reads_mqc.tsv` from the fastp JSONs, `fail_mapped_samples_mqc.tsv`
    from the Bowtie2 flagstats, same headers/rows as `multiqcTsvFromList`),
    written only when samples fail. `min_mapped_reads` config feeds that
    flagstat comparison. Placeholder artifacts (`: > {sample}.scaffolds.fa`
    etc.) stand in where upstream would drop an empty assembly from the
-   channel; zero-variant samples keep flowing downstream with a
-   placeholder-header VCF (see `ivar_to_vcf`).
+   channel.
 3. **MarkDuplicates does not replace `ch_bam`.** Upstream
    `BAM_MARKDUPLICATES_PICARD` swaps `ch_bam` so mosdepth, picard metrics and
    variant calling all consume the marked BAM. The port publishes the marked
@@ -391,14 +434,22 @@ approximation; none silently change results:
    `variants/ivar/consensus/bcftools/{sample}.consensus.fa` path so
    QUAST/Pangolin/Nextclade/base-density/MultiQC rules are shared across
    both callers with no duplicate outputs.
-5. **Kraken2 host-filter routing.** When Kraken2 runs with
-   `kraken2_assembly_host_filter=false`, upstream routes the assembly branch
-   to the fastp reads (channel wiring) while Kraken2 still writes its
-   unclassified FASTQs. The port models this with the `assembly_fastq`
-   passthrough rule, which overwrites the `kraken2/` unclassified paths with
-   copies of the fastp reads; it carries `depends_on = ["kraken2"]` so the
-   overwrite is ordered (deterministic) whenever both rules are active, and
-   when `skip_kraken2=true` it is the sole producer of those paths.
+5. **Kraken2 host-filter routing (both platforms).** Upstream routes
+   `ch_variants_fastq` to Kraken2's unclassified reads when
+   `kraken2_variants_host_filter=true`, and routes `ch_assembly_fastq` to
+   unclassified reads when `kraken2_assembly_host_filter=true` (else to the
+   trimmed/raw reads). The port models both channels with distinct canonical
+   paths instead of overwriting `kraken2/` outputs: Illumina alignment uses
+   `align_bowtie2` or `align_bowtie2_hostfiltered` (the latter consuming
+   `kraken2/{sample}.unclassified_{1,2}.fastq.gz`), assembly uses
+   `assembly_kraken2_reads` or `assembly_fastq` writing
+   `assembly/reads/{sample}_{1,2}.fastq.gz`, and nanopore routes
+   `fastq/{sample}.variants.fastq.gz` via `nanopore_variants_reads_raw` or
+   `nanopore_variants_reads_kraken2`. **Deviation:** upstream 3.0.0 computes
+   `ch_variants_fastq` from Kraken2 unclassified reads on nanopore but then
+   passes `ARTIC_GUPPLYPLEX.out.fastq` to `ARTIC_MINION`, leaving
+   `--kraken2_variants_host_filter` inert there; the port wires the flag on
+   nanopore as its name intends (default `false` keeps upstream behaviour).
 6. **`nextclade_clade_mqc.tsv`** is built by inline python instead of Nextflow
    channel code (same input CSVs, same output columns).
 7. **`min_contig_length` / `min_perc_contig_aligned`** are used directly in the
@@ -411,17 +462,26 @@ approximation; none silently change results:
    `consensus.yaml`; tabix's htslib 1.21 → 1.22.1 in `bcftools.yaml`;
    r-base 4.2 → 4.2.0 in `r.yaml`; mosdepth's build string
    `=0.3.11=h0ec343a_1` → `=0.3.11` for cross-platform resolution.
+   `variants_long_table.yaml` additionally carries upstream `snpeff=5.0` and
+   `snpsift=4.3.1t` because the merged `additional_annotation` rule invokes
+   both tools (previously the rule's env lacked snpEff/SnpSift and failed with
+   exit 127 when the additional-annotation branch was enabled).
 9. **QUAST/ABACAS/Bandage inputs** gated by upstream `file(...)` existence
    checks (e.g. empty scaffolds) run unconditionally in the port; on the
    fixture and real data the files always exist.
-10. **`save_unaligned` / `save_reference` are effectively always on.** The
-    Kraken2 unclassified reads feed the assembly branch via upstream channel
-    wiring (not a publish gate), so they always land in `kraken2/`; the
-    reference files feed every rule and always publish. Both flags are kept as
-    config for documentation. (`save_ivar_trimmed_bam` does not exist at
-    3.0.0 — only `save_reference`, `save_trimmed_fail`, `save_unaligned` and
-    `save_mpileup` do; the latter two are now ported as in-rule switches.)
-12. **Nanopore barcode discovery is filesystem-based.** Upstream reads the
+10. **`save_unaligned` / `save_reference` are not ported as gates.** Upstream
+    passes `--un-gz`/`--un-conc-gz` to Bowtie2 when
+    `params.save_unaligned=true` (publishing unmapped FASTQs under
+    `variants/bowtie2/unmapped/`); the port keeps the key for config parity
+    but emits no optional unmapped FASTQ (documented no-op; see the
+    config-key lint in `test/test_static_workflow.py`). `save_reference` is likewise a
+    publish-only upstream flag; reference files feed every rule and always
+    publish. This is unrelated to Kraken2 unclassified reads (controlled by
+    the `kraken2_*_host_filter` flags). (`save_ivar_trimmed_bam` does not
+    exist at 3.0.0 — only `save_reference`, `save_trimmed_fail`,
+    `save_unaligned` and `save_mpileup` do; `save_trimmed_fail` and
+    `save_mpileup` are ported as in-rule switches.)
+11. **Nanopore barcode discovery is filesystem-based.** Upstream reads the
     `barcode` column of its CSV samplesheet and globs
     `{fastq_dir}/{barcode}*_R1_*.fastq.gz` (+ optional `sequencing_summary`).
     The port discovers `barcode*/` directories from the filesystem like the
@@ -430,7 +490,113 @@ approximation; none silently change results:
     ported as `barcode_qc_manifest`. The ARTIC_MINION optional artic JSON
     report emit is not declared in the multiqc expand_inputs (inert to
     MultiQC — documented deviation).
-11. **The upstream `multiqc_data/versions.yml` and `*_plots` outputs are not
+12. **`scripts/ivar_variants_to_vcf.py` carries local fixes for inherited
+    upstream 3.0.0 bugs** (the upstream `dev` branch still has them):
+    `PASS` filtering now uses a normalized boolean mask (upstream
+    `ivar_df[ivar_df["PASS"] is True]` was always false and crashed with
+    `KeyError` under `--pass_only`); a non-numeric/missing `ALT_QUAL` now
+    yields the `bq` filter instead of the try/except result being overwritten
+    by a `>=` comparison that raised `TypeError`; and the haplotype
+    `merge_rule_check` 0.4–0.6 shortcut now tests `0.4 < af < 0.6` (upstream
+    `af > 0.4 or af < 0.6` was true for every numeric AF and bypassed the
+    distance/consensus logic). Numeric fixtures in `test/test_scripts.py`
+    cover both PASS/ALT_QUAL filtering and the merge shortcut.
+13. **Nanopore branch correctness fixes beyond upstream 3.0.0 / older port.**
+    `artic_guppyplex` passes the pattern input directory directly to
+    `--directory` (the engine exposes the barcode directory as `{input[0]}`;
+    the old `$(dirname {input[0]})` scanned its parent and silently produced
+    no FASTQ) and runs in a per-run scratch dir with strict shell/validation.
+    `artic_minion` receives the routed `fastq/{sample}.variants.fastq.gz` and
+    the raw `reference/primers.bed` (upstream passes `PREPARE_GENOME.out.primer_bed`,
+    not the collapsed mosdepth bed) and is gated on guppyplex
+    `reads_count > min_guppyplex_reads` (upstream channel filter); it runs in
+    a per-run scratch dir with strict shell and validates all outputs before
+    publishing. `kraken2_nanopore` now consumes the `reference/kraken2_db`
+    directory produced by `untar_kraken2_db` (the old input
+    `kraken2_db/k2_standard` was never produced), compresses the plain
+    `--unclassified-out` FASTQ with pigz (the `--gzip-compressed` flag is
+    input-only; the previous `.gz` file was plain text), validates a non-empty
+    4-line FASTQ + gzip integrity, and no longer uses `|| true`.
+    `vcfuniq_nanopore` runs `vcfuniq | bgzip | tabix` as upstream (the port's
+    undocumented `bcftools norm/view` steps needed bcftools, which
+    `envs/vcflib.yaml` does not pin). Upstream's nanopore `min_mapped_reads`
+    filter applies only to consumers of the filtered primertrimmed BAM (and
+    QUAST fasta): the port gates `mosdepth_genome_nanopore`,
+    `mosdepth_amplicon_nanopore`, `freyja_variants_nanopore` and the four
+    Freyja demix/boot rules on the `mapped.sorted.bam.flagstat` and gives
+    them explicit `filter_bam_samtools_nanopore` dependencies (also gated on
+    `min_guppyplex_reads`). The shared Pangolin/Nextclade/base-density rules
+    consume `ARTIC_MINION` fasta and are gated only by `min_guppyplex_reads`
+    (with `bam_sort_index` dependencies for their Illumina flagstat branch);
+    `quast_consensus` remains a non-per-sample aggregate without the nanopore
+    mapped gate (residual documented). The `min_guppyplex_reads` input filter
+    is propagated to every nanopore consumer (`artic_minion`,
+    `vcfuniq_nanopore`, `filter_bam_samtools_nanopore`,
+    `bcftools_stats_nanopore`, `snpeff_ann`/`snpsift_extract`, Pangolin,
+    Nextclade, base density, mosdepth and Freyja), so skipped low-read samples
+    are dropped consistently upstream. Illumina consumers reading
+    `sorted.bam.flagstat` carry explicit `bam_sort_index` dependencies where
+    they lack an input edge (`norm_vcf_bcftools`, `snpeff_ann`,
+    Pangolin/Nextclade/base density). The nanopore mosdepth rules honour
+    `skip_mosdepth`. Nanopore reporting uses a separate `multiqc_nanopore`
+    rule declaring only report/data + `summary_variants_metrics_mqc.csv`,
+    matching upstream (`multiqc_to_custom_csv.py --platform nanopore` emits no
+    de novo assembly summary); any stale old-port
+    `summary_assembly_metrics_mqc.csv` is removed. Assembly rules (`assemble_unicycler`,
+    `assemble_minia`, their QC chains and plasmidid) now carry the same
+    `platform != 'nanopore'` gate as the spades family;
+    `call_variants_bcftools*` and `variants_long_table_bcftools` are likewise
+    illumina-only.
+14. **Fail-closed shells and per-run scratch.** `align_bowtie2*`, `ivar_trim`,
+    `call_variants_ivar`, `call_variants_bcftools*`, `ivar_to_vcf`, `sort_vcf`,
+    `norm_vcf_bcftools`, `consensus_filter*`, `consensus_call*`,
+    `consensus_ivar*`, `variants_long_table*`, `additional_annotation`,
+    `build_snpeff_db_additional`, `prepare_primer_fasta`, `cutadapt`,
+    `collapse_primers`, `vcfuniq_nanopore`, `filter_bam_samtools_nanopore`,
+    `multiqc` and the read-routing rules use `set -euo pipefail`, clear/avoid
+    stale declared outputs, run tool scratch in `mktemp -d` (EXIT-trapped), and
+    validate declared outputs before `mv` into place. In `multiqc`, genuinely
+    absent optional inputs are skipped explicitly (`[ -e "$f" ] || continue`
+    for staged inputs, `[ -f "$flagstat" ] || continue` for the flagstat loop),
+    while an `awk`/tool failure fails the rule instead of silently omitting
+    `fail_mapped_samples_mqc.tsv`; its awk probe uses portable `[(]`. MultiQC
+    staging is per-run: legacy `multiqc_work`/`multiqc_data` and root
+    report/summary scratch are cleared at start, current `multiqc_work` and
+    custom TSVs live under `mktemp -d` (EXIT-trapped), and MultiQC consumes
+    only that run's directory, so stale symlinks/rows cannot leak on rerun or
+    sample-subset runs. Long-table placeholders are
+    written only after verifying zero data rows across every current
+    `bcftools query -H` table; Python/tool failures propagate as rule failures.
+    Pattern inputs may arrive as literal glob words (the engine does not
+    expand them), but the three long-table shells never glob the shared variant
+    directories. They derive exact canonical per-sample paths from the
+    engine-injected `config.samples_list` (and filter explicit-path inputs by
+    the same allowed sample set), guard `config.skip_pangolin` so stale
+    Pangolin tables are never staged, create `variants/ivar`, fail explicit
+    non-glob missing paths, count query rows per sample, and prune zero-row
+    samples plus their SnpSift/Pangolin annotations. Pre-existing stale
+    per-sample files for unselected samples, zero-variant samples or
+    `skip_pangolin=true` runs therefore cannot leak into output; stale files
+    are left untouched on disk. Empty-sample/zero-data runs emit the
+    header-only `SAMPLE` placeholder (`additional_annotation` emits it even
+    when only its reference inputs exist, and never retains stale Pangolin
+    columns). The engine's plan-time when-aware pruning drops a consumer whose
+    hard input producer is when-gated off; all three rules therefore declare
+    `optional = "any"` (run when at least one declared input exists, skip only
+    when none do), keeping them reachable under `skip_pangolin=true` and
+    per-sample zero-variant gates. `align_bowtie2*`
+    accepts a valid BAM with zero mapped reads as a legitimate per-sample
+    result (tool/BAM failures still fail); downstream `min_mapped_reads` gates
+    drop the sample. `build_snpeff_db_additional` resolves absolute `-config`/`-dataDir` paths
+    from the repo root (fixing the old `$PWD/../reference` path bug after
+    `cd .tmp/snpeff_additional`), dispatches `-gtf22` for GTF and `-gff3` for
+    GFF/GFF3, rejects other extensions, and stages/publishes the DB
+    atomically. `save_mpileup=true` now uses a real pipeline branch (a literal
+    `|` stored in a shell variable is not re-parsed as a pipe). The unused
+    `from matplotlib import table` import was dropped from
+    `make_variants_long_table.py` (pandas-only table script; pinned env still
+    carries matplotlib for upstream parity).
+15. **The upstream `multiqc_data/versions.yml` and `*_plots` outputs are not
     emitted — at parity, not a deviation.** Verified at the pinned 3.0.0 tag:
     the MULTIQC call receives no versions channel and the config has no
     software_versions dict; MultiQC 1.31's search pattern for the software
@@ -451,14 +617,67 @@ Resource labels map 1:1 to upstream `withLabel` profiles: `process_single`
 bash test/run.sh
 ```
 
-Runs `oxo-flow validate` + `lint` + `dry-run` against the default
-configuration (the repo's fixture samples; nothing is downloaded or
-executed), then flips `platform = "nanopore"` and asserts the nanopore rule
-set appears in the plan (and the illumina-only chains do not). Cheap offline
-source assertions additionally check that the README's network/Nextclade
-documentation matches the workflow, assembly scratch is per-run
-(`mktemp -d` + `EXIT` trap), in-place `gzip`/`pigz` calls pass `-f`, and no
-changed rule shell masks failures with `|| true`.
+Requires Python 3.11+ with `pandas`, `numpy`, `scipy` and `biopython` for the
+executed script/rule tests (CI installs them into a venv; set `PYTHON=...` to
+select an interpreter, e.g. the pinned `ivar_vcf` env on the bench host). The
+engine tests use `oxo-flow` on `PATH` or the binary named by `OXO`.
+
+The suite has five layers, all run by `test/run.sh`:
+
+1. **Engine-level (oxo-flow validate/lint/dry-run/debug)** — default plan and
+   a branch matrix (`skip_fastp=true`, `kraken2_variants_host_filter=true`,
+   both `kraken2_assembly_host_filter` values, `skip_kraken2=true`,
+   `threeprime_adapters=true`, `skip_noninternal_primers=true`,
+   `additional_annotation`, `skip_pangolin=true`, Freyja default/updated/
+   `skip_freyja`/`skip_freyja_boot` (Illumina and nanopore), nanopore
+   default/host-filter/skip-kraken2 and nanopore +
+   `assemblers=unicycler|minia`) asserting the expected `[run:]` rules and
+   `debug`-expanded inputs/paths. These execute the real engine and plan
+   logic; they do not run the tools.
+2. **Executed shell tests** (`test/test_rule_*.py`: annotation, consensus,
+   nanopore, routing, snpeff, variants; plus `test/test_harness.py`) — extract
+   the real rule shells from `main.oxoflow`, substitute engine placeholders in
+   an isolated temp workdir (including literal unexpanded glob inputs,
+   matching the engine; `test_harness.py` asserts the harness never expands
+   them in Python so reverting that fidelity fails the suite), stub only the
+   external binaries that the test is not exercising, and execute the shells
+   under bash. Covers real outputs/exit codes, rerun/stale-output cleanup,
+   failure injection (tool exits non-zero, partial Python output,
+   missing/empty outputs, malformed VCF/FASTQ), numeric long-table AF
+   assertions, zero-variant/mixed-cohort/`skip_pangolin=true` input handling,
+   stale per-sample files seeded in the actual variant/Pangolin directories
+   (sample subset, skip_pangolin, mixed, zero), `save_mpileup` tee,
+   `threeprime_adapters` flag selection, `skip_noninternal_primers`
+   passthrough, GFF3/GTF dispatch, reference-derived empty-VCF contigs,
+   nanopore kraken2 gzip output, the production multiqc shells (Illumina and
+   fresh-workdir nanopore declared-outputs only, missing optional flagstat
+   skip, real awk failure, low-mapped/zero-fastp custom TSVs, rerun/sample-
+   subset stale-scratch isolation, second-pass flags, and gawk when
+   available), and nanopore route/minion shells. These are executed for the
+   logic branches (including default-off branches) with boundary stubs.
+3. **Executed script tests** (`test/test_scripts.py`) — numeric fixtures for
+   `ivar_variants_to_vcf.py` (PASS-only mask, ALT_QUAL `bq` threshold and
+   non-numeric handling, merge-AF interval/distance cases) and
+   `make_variants_long_table.py` (AF rounding and AD/ivar query parsing).
+4. **Real-engine minimal execution tests** (`test/check_engine_runs.py`,
+   helpers in `test/engine_minimal.py`) — extract selected production rule
+   blocks from `main.oxoflow` into minimal env-less workflows and run them
+   through the real oxo-flow scheduler with boundary stubs on `PATH`. Exercises
+   literal-glob input substitution and runtime `when` gates for zero-variant,
+   mixed-cohort, `skip_pangolin=true` and sample-subset long-table/
+   additional-annotation runs for all three rules, seeding stale per-sample
+   files in the actual variant/Pangolin directories; real Freyja
+   demix/boot (both platforms, updated branch, low-mapped/low-read and
+   skip-flag false gates) with a boundary `freyja` stub; a parallel `-j 4`
+   flagstat dependency race with a deliberately slow producer;
+   `min_guppyplex_reads` propagation across all six downstream nanopore rules
+   (plus a `reads_count` strict-`>` control); and `align_bowtie2` accepting
+   valid zero-mapped BAMs while a real tool failure still fails and downstream
+   gates skip.
+5. **Static checks** (`test/test_static_workflow.py`) — README/doc assertions,
+   per-run scratch pattern, gzip `-f`, strict shells, no masked
+   placeholders/`|| true`, new-rule gates and explicit dependency edges, and
+   a config-key lint allowlisting only the documented `save_unaligned` no-op.
 
 ## License
 
