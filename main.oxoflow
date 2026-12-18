@@ -4839,6 +4839,7 @@ output = [
     "{config.out_dir}/multiqc/summary_variants_metrics_mqc.csv",
     "{config.out_dir}/multiqc/summary_assembly_metrics_mqc.csv",
 ]
+when = "config.platform != 'nanopore'"
 description = "Collate all reports with MultiQC (upstream MULTIQC + multiqc_to_custom_csv.py)"
 shell = """
 set -euo pipefail
@@ -4943,6 +4944,189 @@ rm -rf {output[1]}
 mv multiqc_data {output[1]}
 mv summary_variants_metrics_mqc.csv {output[2]}
 mv summary_assembly_metrics_mqc.csv {output[3]}
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/multiqc.yaml"
+
+[[rules]]
+name = "multiqc_nanopore"
+input = []
+expand_inputs = [
+    { pattern = "{config.out_dir}/fastqc/raw/{sample}_1_fastqc.zip", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/fastqc/raw/{sample}_2_fastqc.zip", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/fastqc/trim/{sample}_1_fastqc.zip", variables = { sample = "config.samples_list" } },
+    { pattern = "{config.out_dir}/fastqc/trim/{sample}_2_fastqc.zip", variables = { sample = "config.samples_list" } },
+    { pattern = "fastp/{sample}.fastp.json", variables = { sample = "config.samples_list" } },
+    { pattern = "kraken2/{sample}.kraken2.report.txt", variables = { sample = "config.samples_list" } },
+    { pattern = "variants/bowtie2/log/{sample}.bowtie2.log", variables = { sample = "config.samples_list" } },
+    { pattern = "variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat", variables = { sample = "config.samples_list" } },
+    { pattern = "variants/bowtie2/samtools_stats/{sample}.ivar_trim.sorted.bam.flagstat", variables = { sample = "config.samples_list" } },
+    # upstream mixes BAM_MARKDUPLICATES_PICARD.out.flagstat into ch_multiqc_files
+    { pattern = "variants/bowtie2/samtools_stats/{sample}.markduplicates.sorted.bam.flagstat", variables = { sample = "config.samples_list" } },
+    { pattern = "variants/bowtie2/picard_metrics/{sample}.CollectMultipleMetrics.alignment_summary_metrics", variables = { sample = "config.samples_list" } },
+    # mosdepth inputs mirror upstream ch_multiqc_files: the genome global.dist.txt
+    # (distribution plots) plus the amplicon all_samples coverage tsv (heatmap).
+    # The genome summary.txt is kept in addition (feeds the MultiQC mosdepth
+    # General Stats table); the inert genome coverage.tsv and the amplicon
+    # per-sample summary.txt are deliberately not fed.
+    { pattern = "variants/bowtie2/mosdepth/genome/{sample}.mosdepth.mosdepth.summary.txt", variables = { sample = "config.samples_list" } },
+    { pattern = "variants/bowtie2/mosdepth/genome/{sample}.mosdepth.mosdepth.global.dist.txt", variables = { sample = "config.samples_list" } },
+    { pattern = "variants/bowtie2/mosdepth/amplicon/all_samples.mosdepth.coverage.tsv", variables = {} },
+    { pattern = "variants/freyja/demix/{sample}.tsv", variables = { sample = "config.samples_list" } },
+    { pattern = "variants/freyja/bootstrap/{sample}.lineages.csv", variables = { sample = "config.samples_list" } },
+    { pattern = "variants/freyja/bootstrap/{sample}_summarized.csv", variables = { sample = "config.samples_list" } },
+    { pattern = "variants/ivar/{sample}.variant_counts_mqc.tsv", variables = { sample = "config.samples_list" } },
+    { pattern = "variants/ivar/{sample}.bcftools_stats.txt", variables = { sample = "config.samples_list" } },
+    { pattern = "variants/ivar/snpeff/bcftools_stats/{sample}.snpeff.bcftools_stats.txt", variables = { sample = "config.samples_list" } },
+    # snpeff -csvStats output; upstream mixes VARIANTS_IVAR.out.snpeff_csv into
+    # ch_multiqc_files so MultiQC renders the SnpEff section
+    { pattern = "variants/ivar/snpeff/{sample}.snpeff.csv", variables = { sample = "config.samples_list" } },
+    { pattern = "variants/ivar/consensus/bcftools/pangolin/{sample}.pangolin.csv", variables = { sample = "config.samples_list" } },
+    { pattern = "variants/ivar/consensus/bcftools/nextclade/{sample}.csv", variables = { sample = "config.samples_list" } },
+    { pattern = "variants/ivar/consensus/bcftools/nextclade/nextclade_clade_mqc.tsv", variables = {} },
+    { pattern = "assembly/cutadapt/log/{sample}.primer_trim.cutadapt.log", variables = { sample = "config.samples_list" } },
+    { pattern = "assembly/spades/rnaviral/quast.spades", variables = {} },
+    { pattern = "assembly/unicycler/quast.unicycler", variables = {} },
+    { pattern = "assembly/minia/quast.minia", variables = {} },
+    { pattern = "variants/ivar/consensus/bcftools/quast.consensus", variables = {} },
+    # --- nanopore-only inputs (upstream viralrecon.nf:905-1200 mixes) ---
+    # barcode_qc fail TSVs (upstream BARCODE_QC.fail_barcodes_no_sample_mqc.tsv etc.)
+    { pattern = "qc/fail_barcodes_no_sample_mqc.tsv", variables = {} },
+    { pattern = "qc/fail_no_barcode_samples_mqc.tsv", variables = {} },
+    { pattern = "qc/fail_barcode_count_samples_mqc.tsv", variables = {} },
+    { pattern = "qc/fail_guppyplex_count_samples_mqc.tsv", variables = {} },
+    # upstream mixes PYCOQC.out.json only when sequencing_summary is set; the
+    # port's pycoqc rule is skipped under the same condition and
+    # optional_inputs_missing tolerates the absent file
+    { pattern = "pycoqc/pycoqc.json", variables = {} },
+    # upstream mixes FILTER_BAM_SAMTOOLS.out.flagstat on the nanopore branch
+    { pattern = "variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat", variables = { sample = "config.samples_list" } },
+    # upstream mixes MOSDEPTH_GENOME.out.global_txt: mosdepth writes
+    # {prefix}.mosdepth.global.dist.txt (NOT .txt-less); genome summary.txt is
+    # inert to MultiQC here — median coverage comes from the heatmap tsv path
+    # via the amplicon all_samples mqc file and the global.dist distribution
+    { pattern = "variants/mosdepth/{sample}.reference.mosdepth.global.dist.txt", variables = { sample = "config.samples_list" } },
+    # upstream mixes MOSDEPTH_AMPPLICON.out.heatmap (all_samples_amplicon_coverage_mqc.tsv)
+    { pattern = "variants/mosdepth/all_samples_amplicon_coverage_mqc.tsv", variables = {} },
+    # upstream mixes ARTIC_MINION.out.json (optional emit, inert to MultiQC —
+    # not declared here)
+]
+output = [
+    "{config.out_dir}/multiqc/multiqc_report.html",
+    "{config.out_dir}/multiqc/multiqc_data",
+    # the bundled script defaults --out_prefix to "summary"
+    # (live: the csvs landed as summary_* and the declared
+    # prefix-less names never appeared)
+    "{config.out_dir}/multiqc/summary_variants_metrics_mqc.csv",
+]
+when = "config.platform == 'nanopore'"
+description = "Collate all reports (nanopore; upstream custom CSV emits only summary_variants_metrics_mqc.csv)"
+shell = """
+set -euo pipefail
+root="$PWD"
+# multiqc scratch is per-run: stale multiqc_work symlinks/TSVs and root
+# multiqc staging from an earlier run must never be consumed. The legacy
+# fixed multiqc_work dir is removed; current inputs live in a mktemp dir.
+rm -rf multiqc_work multiqc_data
+rm -f multiqc_report.html summary_variants_metrics_mqc.csv summary_assembly_metrics_mqc.csv
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/multiqc.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+mc_work="$tmp/multiqc_work"
+mkdir -p "$mc_work" {config.out_dir}/multiqc
+# upstream nanopore multiqc has no assembly-metrics summary; clear any stale
+# file from an older port run so only declared nanopore outputs remain
+rm -f {config.out_dir}/multiqc/summary_assembly_metrics_mqc.csv
+for f in {input}; do
+    # expand_inputs patterns for the other platform never materialise (the
+    # producing rules are platform-gated) and the engine stages missing
+    # non-optional inputs as-is — skip them here
+    [ -e "$f" ] || continue
+    ln -sf "$root/$f" "$mc_work/"
+done
+# The per-sample channel DROPS are ported as when-gates on the consuming
+# rules (reads_count, and engine 0.17.2 regex_extract for the flagstat
+# mapped count and the ivar bcftools-stats zero-record count); their
+# reporting half is
+# ported here: the FAIL_READS (workflows/viralrecon.nf:262-294) and
+# min_mapped_reads (viralrecon.nf:342-366) custom-content TSVs, created
+# only when samples fail, with the same headers/rows as upstream
+# (multiqcTsvFromList, lib/WorkflowCommons.groovy:51-61).
+reads_before=""
+for json in "$mc_work"/*.fastp.json; do
+    [ -f "$json" ] || continue
+    after=$(python -c "import json,sys;print(json.load(open(sys.argv[1]))['summary']['after_filtering']['total_reads'])" "$json")
+    if [ "$after" = "0" ]; then
+        before=$(python -c "import json,sys;print(json.load(open(sys.argv[1]))['summary']['before_filtering']['total_reads'])" "$json")
+        line=$(printf '%s	%s' "$(basename "$json" .fastp.json)" "$before")
+        reads_before="$reads_before$line
+"
+    fi
+done
+if [ -n "$reads_before" ]; then
+    printf 'Sample	Reads before trimming
+' > "$mc_work/fail_mapped_reads_mqc.tsv"
+    printf '%b' "$reads_before" >> "$mc_work/fail_mapped_reads_mqc.tsv"
+fi
+mapped_samples=""
+for flagstat in "$mc_work"/*.sorted.bam.flagstat; do
+    [ -f "$flagstat" ] || continue
+    case "$flagstat" in
+        # upstream gates on FASTQ_ALIGN_BOWTIE2.out.flagstat only, not the
+        # ivar_trim / markduplicates variants
+        *.ivar_trim.sorted.bam.flagstat|*.markduplicates.sorted.bam.flagstat) continue ;;
+    esac
+    n=$(awk '/ mapped [(]/ {print $1; exit}' "$flagstat")
+    if [ -n "$n" ] && [ "$n" -le "{config.min_mapped_reads}" ]; then
+        line=$(printf '%s	%s' "$(basename "$flagstat" .sorted.bam.flagstat)" "$n")
+        mapped_samples="$mapped_samples$line
+"
+    fi
+done
+if [ -n "$mapped_samples" ]; then
+    printf 'Sample	Mapped reads
+' > "$mc_work/fail_mapped_samples_mqc.tsv"
+    printf '%b' "$mapped_samples" >> "$mc_work/fail_mapped_samples_mqc.tsv"
+fi
+args=""
+if [ -n "{config.multiqc_title}" ]; then
+    args="--title \\"{config.multiqc_title}\\""
+fi
+# First pass: parse tool logs and dump module YAMLs
+multiqc \\
+    --force \\
+    $args \\
+    --config scripts/multiqc_config_nanopore.yml \\
+    "$mc_work/"
+# Parse YAML files dumped by MultiQC to obtain metrics
+python scripts/multiqc_to_custom_csv.py --platform nanopore
+# Manually remove files that we don't want in the report
+if grep -q ">skip_assembly<" multiqc_report.html; then
+    rm -f *assembly_metrics_mqc.csv
+fi
+if grep -q ">skip_variants<" multiqc_report.html; then
+    rm -f *variants_metrics_mqc.csv
+fi
+# upstream multiqc module: on nanopore the QUAST section would duplicate the
+# assembly module's report — remove it before the second pass
+rm -rf quast
+# Second pass: final report (upstream ext.args2)
+multiqc \\
+    --force \\
+    -e general_stats \\
+    --ignore *nextclade_clade_mqc.tsv \\
+    $args \\
+    --config scripts/multiqc_config_nanopore.yml \\
+    "$mc_work/"
+mv multiqc_report.html {output[0]}
+rm -rf {output[1]}
+mv multiqc_data {output[1]}
+mv summary_variants_metrics_mqc.csv {output[2]}
 """
 
 [rules.resources]

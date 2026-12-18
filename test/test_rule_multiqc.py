@@ -25,15 +25,24 @@ capture = os.environ.get("STUB_MULTIQC_CAPTURE")
 if capture and workdirs:
     wd = workdirs[-1]
     names = sorted(os.listdir(wd))
-    data = {
+    existing = {}
+    if os.path.exists(capture):
+        try:
+            existing = json.load(open(capture))
+        except Exception:
+            existing = {}
+    calls = existing.get("calls", [])
+    calls.append({"argv": sys.argv[1:]})
+    existing.update({
         "files": names,
         "tsvs": {
             n: open(os.path.join(wd, n)).read()
             for n in names
             if n.startswith("fail_mapped_") and n.endswith(".tsv")
         },
-    }
-    open(capture, "w").write(json.dumps(data))
+        "calls": calls,
+    })
+    open(capture, "w").write(json.dumps(existing))
 os.makedirs("multiqc_data", exist_ok=True)
 open("multiqc_report.html", "w").write("<html>report</html>\n")
 open("multiqc_data/multiqc_data.json", "w").write("{}\n")
@@ -42,8 +51,10 @@ open("multiqc_data/multiqc_data.json", "w").write("{}\n")
 PYTHON_WRAPPER = r'''
 import os, sys
 if len(sys.argv) > 1 and sys.argv[1] == "scripts/multiqc_to_custom_csv.py":
+    platform = sys.argv[sys.argv.index("--platform") + 1] if "--platform" in sys.argv else "illumina"
     open("summary_variants_metrics_mqc.csv", "w").write("Sample\n")
-    open("summary_assembly_metrics_mqc.csv", "w").write("Sample\n")
+    if platform == "illumina":
+        open("summary_assembly_metrics_mqc.csv", "w").write("Sample\n")
     sys.exit(0)
 os.execv(sys.executable, [sys.executable] + sys.argv[1:])
 '''
@@ -58,8 +69,8 @@ class MultiqcProductionShellTests(unittest.TestCase):
         scratch_tmp.mkdir()
         return wd, scratch_tmp
 
-    def _render(self, inputs, overrides=None):
-        rule = RULES["multiqc"]
+    def _render(self, inputs, overrides=None, rule_name="multiqc"):
+        rule = RULES[rule_name]
         cfg = dict(WORKFLOW["config"])
         cfg.update({
             "out_dir": "results",
@@ -87,8 +98,10 @@ class MultiqcProductionShellTests(unittest.TestCase):
         return shell, outputs
 
     def _run(self, wd, scratch_tmp, inputs, overrides=None, env_extra=None,
-             capture=None):
-        shell, outputs = self._render(inputs, overrides)
+             capture=None, rule_name="multiqc"):
+        if capture is not None and Path(capture).exists():
+            Path(capture).unlink()
+        shell, outputs = self._render(inputs, overrides, rule_name=rule_name)
         script = wd.root / "run_multiqc_production.sh"
         script.write_text(shell)
         env = wd.env.copy()
@@ -120,7 +133,9 @@ class MultiqcProductionShellTests(unittest.TestCase):
             self.assertEqual(proc.stderr.strip(), "")
             self.assertIn("set -euo pipefail", RULES["multiqc"]["shell"])
             self.assertTrue((wd.root / outputs[0]).exists())
-            self.assertEqual(snap, {"files": [], "tsvs": {}})
+            self.assertEqual(snap["files"], [])
+            self.assertEqual(snap["tsvs"], {})
+            self.assertEqual(len(snap["calls"]), 2)
             self.assertFalse(wd.exists("multiqc_work"))
             self.assertEqual(list(scratch_tmp.iterdir()), [])
 
@@ -172,6 +187,61 @@ class MultiqcProductionShellTests(unittest.TestCase):
             )
             for out in outputs:
                 self.assertTrue((wd.root / out).exists(), out)
+            self.assertEqual(len(snap["calls"]), 2)
+            self.assertNotIn("-e", snap["calls"][0]["argv"])
+            self.assertIn("-e", snap["calls"][1]["argv"])
+            self.assertIn("general_stats", snap["calls"][1]["argv"])
+            self.assertIn("--ignore", snap["calls"][1]["argv"])
+            for scratch in ("multiqc_report.html", "multiqc_data",
+                            "summary_variants_metrics_mqc.csv",
+                            "summary_assembly_metrics_mqc.csv"):
+                self.assertFalse(wd.exists(scratch), scratch)
+            self.assertEqual(list(scratch_tmp.iterdir()), [])
+
+    def test_fresh_workdir_nanopore_multiqc_only_declared_outputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wd, scratch_tmp = self._setup(tmp)
+            capture = Path(tmp) / "capture.json"
+            flagstat = "variants/bowtie2/samtools_stats/S1.sorted.bam.flagstat"
+            wd.write(flagstat, "0 + 0 mapped (0.00% : N/A)\n")
+            proc, outputs, snap = self._run(
+                wd, scratch_tmp, [flagstat],
+                overrides={"platform": "nanopore"}, capture=capture,
+                rule_name="multiqc_nanopore",
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(len(outputs), 3)
+            for out in outputs:
+                self.assertTrue((wd.root / out).exists(), out)
+            self.assertFalse(
+                (wd.root / "results/multiqc/summary_assembly_metrics_mqc.csv").exists()
+            )
+            self.assertFalse(wd.exists("summary_assembly_metrics_mqc.csv"))
+            self.assertEqual(
+                snap["tsvs"]["fail_mapped_samples_mqc.tsv"],
+                "Sample\tMapped reads\nS1\t0\n",
+            )
+            self.assertEqual(len(snap["calls"]), 2)
+            self.assertNotIn("-e", snap["calls"][0]["argv"])
+            self.assertIn("-e", snap["calls"][1]["argv"])
+            self.assertIn("scripts/multiqc_config_nanopore.yml",
+                          snap["calls"][1]["argv"])
+            for scratch in ("multiqc_report.html", "multiqc_data",
+                            "summary_variants_metrics_mqc.csv",
+                            "summary_assembly_metrics_mqc.csv"):
+                self.assertFalse(wd.exists(scratch), scratch)
+            self.assertEqual(list(scratch_tmp.iterdir()), [])
+
+            # stale old-port assembly summary is removed on rerun
+            wd.write("results/multiqc/summary_assembly_metrics_mqc.csv", "stale")
+            proc, outputs, snap = self._run(
+                wd, scratch_tmp, [], overrides={"platform": "nanopore"},
+                capture=capture, rule_name="multiqc_nanopore",
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertFalse(
+                (wd.root / "results/multiqc/summary_assembly_metrics_mqc.csv").exists()
+            )
             self.assertEqual(list(scratch_tmp.iterdir()), [])
 
     def test_rerun_sample_subset_and_removed_inputs_clear_stale_scratch(self):
@@ -205,6 +275,9 @@ class MultiqcProductionShellTests(unittest.TestCase):
             self.assertFalse(wd.exists("multiqc_work"))
             self.assertFalse(wd.exists("multiqc_data"))
             self.assertFalse(wd.exists("multiqc_report.html"))
+            self.assertFalse(wd.exists("summary_variants_metrics_mqc.csv"))
+            self.assertFalse(wd.exists("summary_assembly_metrics_mqc.csv"))
+            self.assertEqual(len(snap["calls"]), 2)
             self.assertEqual(list(scratch_tmp.iterdir()), [])
 
             # run 2: sample subset S1 only; S2 file remains on disk but must
@@ -229,7 +302,9 @@ class MultiqcProductionShellTests(unittest.TestCase):
                 wd, scratch_tmp, [], capture=capture
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertEqual(snap, {"files": [], "tsvs": {}})
+            self.assertEqual(snap["files"], [])
+            self.assertEqual(snap["tsvs"], {})
+            self.assertEqual(len(snap["calls"]), 2)
             self.assertFalse(wd.exists("multiqc_work"))
             self.assertTrue((wd.root / outputs[0]).exists())
             self.assertEqual(list(scratch_tmp.iterdir()), [])

@@ -180,7 +180,8 @@ results/
 ├── assembly/minia/                     contigs/unitigs/h5, blastn/, quast.minia/,
 │                                       abacas/, plasmidid/
 └── multiqc/                            multiqc_report.html, multiqc_data/,
-                                        variants_metrics_mqc.csv, assembly_metrics_mqc.csv
+                                        summary_variants_metrics_mqc.csv,
+                                        summary_assembly_metrics_mqc.csv (Illumina only)
 ```
 
 ## Source
@@ -267,8 +268,8 @@ to it in this port:
 | NEXTCLADE_DATASETGET | `get_nextclade_dataset` | default `nextclade dataset get --name sars-cov-2 --tag 2024-10-17--16-48-48Z --output-dir reference/nextclade_db` (v3pl tag of the MN908947.3 genome config); with `nextclade_dataset` set, copies that local dataset dir into `reference/nextclade_db` instead (offline/staged mode) |
 | BLAST_MAKEBLASTDB | `make_blast_db` | `-parse_seqids -dbtype nucl` |
 | SNPEFF_BUILD | `build_snpeff_db` | `-Xmx12g`, `-gff3`, genomes/genome symlinks, `snpeff.config` echo |
-| MULTIQC | `multiqc` | both passes kept (parse pass + `-e general_stats --ignore *nextclade_clade_mqc.tsv` final pass), `grep -q ">skip_assembly<"` / `>skip_variants<` / `platform=illumina` rm rules, `multiqc_config_illumina.yml`; inputs mirror upstream `ch_multiqc_files` — snpeff `-csvStats` per-sample csv added (SnpEff section), mosdepth fed as genome `global.dist.txt` (distribution plots) + amplicon `all_samples.mosdepth.coverage.tsv` (heatmap), with the genome `summary.txt` additionally kept for the General Stats table (the inert genome coverage.tsv and amplicon per-sample summary.txt are not fed); the runtime-filter reporting half is ported (fail_mapped_reads_mqc.tsv / fail_mapped_samples_mqc.tsv custom content, same headers/rows as upstream `multiqcTsvFromList`, written only when samples fail) |
-| multiqc_to_custom_csv.py | `multiqc` | merged, `--platform illumina` → `variants_metrics_mqc.csv` / `assembly_metrics_mqc.csv` |
+| MULTIQC | `multiqc` (Illumina) / `multiqc_nanopore` (nanopore) | both passes kept (parse pass + `-e general_stats --ignore *nextclade_clade_mqc.tsv` final pass), strict per-run scratch, `grep -q ">skip_assembly<"` / `>skip_variants<` / `platform=illumina` rm rules, `multiqc_config_illumina.yml`; inputs mirror upstream `ch_multiqc_files` — snpeff `-csvStats` per-sample csv added (SnpEff section), mosdepth fed as genome `global.dist.txt` (distribution plots) + amplicon `all_samples.mosdepth.coverage.tsv` (heatmap), with the genome `summary.txt` additionally kept for the General Stats table (the inert genome coverage.tsv and amplicon per-sample summary.txt are not fed); the runtime-filter reporting half is ported (fail_mapped_reads_mqc.tsv / fail_mapped_samples_mqc.tsv custom content, same headers/rows as upstream `multiqcTsvFromList`, written only when samples fail). Illumina declares report/data + variants + assembly summaries; nanopore (`multiqc_nanopore`) declares report/data + variants summary only, matching the upstream custom CSV script (no nanopore assembly summary) and clears any stale old-port assembly summary |
+| multiqc_to_custom_csv.py | `multiqc` / `multiqc_nanopore` | merged; `--platform illumina` → `variants` + `assembly` metrics CSVs; `--platform nanopore` → `variants` metrics CSV only (upstream behavior) |
 
 Ported branches (all gated off by default, mirroring the upstream
 `params` defaults; the default run is byte-for-byte the amplicon ivar path):
@@ -301,7 +302,7 @@ nanopore rule set (TDD branch-flip).
 | VCFLIB_VCFUNIQ | `vcfuniq_nanopore` | `vcfuniq` + `bgzip` + `tabix` (upstream vcflib module + merged TABIX_TABIX; strict shell, per-run scratch); envs/vcflib.yaml (1.0.14) — no bcftools steps (the env has vcflib + htslib only) |
 | VCF_BGZIP_TABIX_STATS | `bcftools_stats_nanopore` | merged bgzip + tabix + `bcftools stats` on the artic VCF |
 | SNPEFF_ANN / SNPSIFT / QUAST / PANGOLIN / NEXTCLADE / FREYJA_BOOT / PLOT_BASE_DENSITY | shared with the Illumina chain | same rules run on the artic consensus/VCF (no duplicates) |
-| MULTIQC (nanopore pass) | `multiqc` | `scripts/multiqc_config_nanopore.yml` — upstream `assets/multiqc_config_nanopore.yml` ported verbatim minus the kraken module (same exclusion as the illumina config); expand_inputs mixes the 4 barcode-qc fail TSVs, pycoqc.json, nanopore flagstats, mosdepth global.dist + amplicon heatmap; `rm -rf quast` before the second pass (upstream drops the QUAST section to avoid duplicating the assembly report) |
+| MULTIQC (nanopore pass) | `multiqc_nanopore` | `scripts/multiqc_config_nanopore.yml` — upstream `assets/multiqc_config_nanopore.yml` ported verbatim minus the kraken module (same exclusion as the illumina config); expand_inputs mixes the 4 barcode-qc fail TSVs, pycoqc.json, nanopore flagstats, mosdepth global.dist + amplicon heatmap; outputs report/data + `summary_variants_metrics_mqc.csv` only (upstream custom CSV emits no nanopore assembly summary; stale old-port assembly summary cleared); `rm -rf quast` before the second pass (upstream drops the QUAST section to avoid duplicating the assembly report) |
 
 - `variant_caller='bcftools'` — VARIANTS_BCFTOOLS (`call_variants_bcftools`,
   `norm_vcf_bcftools`), BCFTOOLS_FILTER (`consensus_filter_bcftools`) and the
@@ -537,7 +538,11 @@ approximation; none silently change results:
     `sorted.bam.flagstat` carry explicit `bam_sort_index` dependencies where
     they lack an input edge (`norm_vcf_bcftools`, `snpeff_ann`,
     Pangolin/Nextclade/base density). The nanopore mosdepth rules honour
-    `skip_mosdepth`. Assembly rules (`assemble_unicycler`,
+    `skip_mosdepth`. Nanopore reporting uses a separate `multiqc_nanopore`
+    rule declaring only report/data + `summary_variants_metrics_mqc.csv`,
+    matching upstream (`multiqc_to_custom_csv.py --platform nanopore` emits no
+    de novo assembly summary); any stale old-port
+    `summary_assembly_metrics_mqc.csv` is removed. Assembly rules (`assemble_unicycler`,
     `assemble_minia`, their QC chains and plasmidid) now carry the same
     `platform != 'nanopore'` gate as the spades family;
     `call_variants_bcftools*` and `variants_long_table_bcftools` are likewise
@@ -644,11 +649,12 @@ The suite has five layers, all run by `test/run.sh`:
    (sample subset, skip_pangolin, mixed, zero), `save_mpileup` tee,
    `threeprime_adapters` flag selection, `skip_noninternal_primers`
    passthrough, GFF3/GTF dispatch, reference-derived empty-VCF contigs,
-   nanopore kraken2 gzip output, the production multiqc shell (missing
-   optional flagstat skip, real awk failure, low-mapped/zero-fastp custom
-   TSVs, rerun/sample-subset stale-scratch isolation, and gawk when available),
-   and nanopore route/minion shells. These are executed for the logic branches
-   (including default-off branches) with boundary stubs.
+   nanopore kraken2 gzip output, the production multiqc shells (Illumina and
+   fresh-workdir nanopore declared-outputs only, missing optional flagstat
+   skip, real awk failure, low-mapped/zero-fastp custom TSVs, rerun/sample-
+   subset stale-scratch isolation, second-pass flags, and gawk when
+   available), and nanopore route/minion shells. These are executed for the
+   logic branches (including default-off branches) with boundary stubs.
 3. **Executed script tests** (`test/test_scripts.py`) — numeric fixtures for
    `ivar_variants_to_vcf.py` (PASS-only mask, ALT_QUAL `bq` threshold and
    non-numeric handling, merge-AF interval/distance cases) and

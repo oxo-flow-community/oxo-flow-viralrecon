@@ -74,6 +74,8 @@ assert_plan "$p" freyja_update skip
 assert_plan "$p" prepare_primer_fasta run
 assert_plan "$p" cutadapt run
 assert_plan "$p" variants_long_table run
+assert_plan "$p" multiqc run
+assert_plan "$p" multiqc_nanopore skip
 assert_plan "$p" call_variants_ivar run
 assert_plan "$p" consensus_call run
 assert_plan "$p" fastp_passthrough skip
@@ -187,6 +189,8 @@ for rule in barcode_qc_manifest artic_guppyplex kraken2_nanopore nanopore_varian
 done
 assert_plan "$p" freyja_demix_updated skip
 assert_plan "$p" freyja_boot_updated skip
+assert_plan "$p" multiqc_nanopore run
+assert_plan "$p" multiqc skip
 assert_plan "$p" nanopore_variants_reads_kraken2 skip
 for rule in fastp fastp_passthrough align_bowtie2 align_bowtie2_hostfiltered assembly_fastq assembly_kraken2_reads prepare_primer_fasta cutadapt assemble_spades assemble_unicycler assemble_minia plasmidid bandage_unicycler call_variants_bcftools call_variants_bcftools_wgs variants_long_table_bcftools; do
     assert_plan "$p" "$rule" skip

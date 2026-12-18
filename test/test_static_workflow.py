@@ -28,7 +28,7 @@ STRICT_RULES = [
     "build_snpeff_db_additional", "additional_annotation",
     "prepare_primer_fasta", "cutadapt", "collapse_primers",
     "kraken2_nanopore", "artic_minion", "vcfuniq_nanopore",
-    "filter_bam_samtools_nanopore", "multiqc",
+    "filter_bam_samtools_nanopore", "multiqc", "multiqc_nanopore",
 ]
 
 REGEX_EXTRACT_RE = re.compile(
@@ -320,25 +320,45 @@ class WorkflowStructureTests(unittest.TestCase):
         # bodies: BusyBox awk rejects it and GNU gawk treats it as a metachar.
         for name, rule in RULES.items():
             self.assertNotIn("\\x28", rule.get("shell", ""), name)
-        mq = RULES["multiqc"]["shell"]
-        self.assertIn("mapped [(]", mq)
-        self.assertNotIn("mapped \\x28", mq)
-        self.assertIn("set -euo pipefail", mq)
-        self.assertIn('[ -f "$flagstat" ] || continue', mq)
-        self.assertNotIn('[ -n "{config.multiqc_title}" ] &&', mq)
+        for name in ("multiqc", "multiqc_nanopore"):
+            mq = RULES[name]["shell"]
+            self.assertIn("mapped [(]", mq, name)
+            self.assertNotIn("mapped \\x28", mq, name)
+            self.assertIn("set -euo pipefail", mq, name)
+            self.assertIn('[ -f "$flagstat" ] || continue', mq, name)
+            self.assertNotIn('[ -n "{config.multiqc_title}" ] &&', mq, name)
 
     def test_multiqc_per_run_scratch_cleanup(self):
-        mq = RULES["multiqc"]["shell"]
-        self.assertIn('mktemp -d "${TMPDIR:-/tmp}/multiqc.XXXXXX"', mq)
-        self.assertIn("trap 'rm -rf \"$tmp\"' EXIT", mq)
-        self.assertIn('mc_work="$tmp/multiqc_work"', mq)
-        self.assertIn("rm -rf multiqc_work multiqc_data", mq)
-        self.assertIn('for json in "$mc_work"/*.fastp.json', mq)
-        self.assertIn('for flagstat in "$mc_work"/*.sorted.bam.flagstat', mq)
-        self.assertIn('"$mc_work/fail_mapped_samples_mqc.tsv"', mq)
-        self.assertNotIn("mkdir -p multiqc_work", mq)
-        self.assertNotIn("multiqc_work/*.fastp.json", mq)
-        self.assertNotIn("multiqc_work/*.sorted.bam.flagstat", mq)
+        for name in ("multiqc", "multiqc_nanopore"):
+            mq = RULES[name]["shell"]
+            self.assertIn('mktemp -d "${TMPDIR:-/tmp}/multiqc.XXXXXX"', mq, name)
+            self.assertIn("trap 'rm -rf \"$tmp\"' EXIT", mq, name)
+            self.assertIn('mc_work="$tmp/multiqc_work"', mq, name)
+            self.assertIn("rm -rf multiqc_work multiqc_data", mq, name)
+            self.assertIn('for json in "$mc_work"/*.fastp.json', mq, name)
+            self.assertIn('for flagstat in "$mc_work"/*.sorted.bam.flagstat', mq, name)
+            self.assertIn('"$mc_work/fail_mapped_samples_mqc.tsv"', mq, name)
+            self.assertNotIn("mkdir -p multiqc_work", mq, name)
+            self.assertNotIn("multiqc_work/*.fastp.json", mq, name)
+            self.assertNotIn("multiqc_work/*.sorted.bam.flagstat", mq, name)
+        self.assertEqual(RULES["multiqc"]["when"], "config.platform != 'nanopore'")
+        self.assertEqual(RULES["multiqc_nanopore"]["when"],
+                         "config.platform == 'nanopore'")
+        self.assertEqual(len(RULES["multiqc"]["output"]), 4)
+        self.assertEqual(len(RULES["multiqc_nanopore"]["output"]), 3)
+        self.assertNotIn(
+            "summary_assembly_metrics_mqc.csv",
+            "\n".join(RULES["multiqc_nanopore"]["output"]),
+        )
+        mqnp = RULES["multiqc_nanopore"]["shell"]
+        self.assertNotIn("mv summary_assembly_metrics_mqc.csv", mqnp)
+        self.assertIn("--platform nanopore", mqnp)
+        self.assertIn("scripts/multiqc_config_nanopore.yml", mqnp)
+        np_block = (REPO / "scripts/multiqc_to_custom_csv.py").read_text().split(
+            'elif args.PLATFORM == "nanopore":', 1
+        )[1].split("else:", 1)[0]
+        self.assertIn("_variants_metrics_mqc.csv", np_block)
+        self.assertNotIn("_assembly_metrics_mqc.csv", np_block)
 
 
 if __name__ == "__main__":
