@@ -305,6 +305,84 @@ sys.exit(1)
             env_extra=env,
         )
 
+    def _run_both_long_tables(self, config=None):
+        results = []
+        for rule, bcftools_mode in (
+            ("variants_long_table", False),
+            ("variants_long_table_bcftools", True),
+        ):
+            env = self._setup()
+            if bcftools_mode:
+                env["STUB_BCFTOOLS_MODE"] = "1"
+            proc, _, outputs = self.assert_run_ok(
+                rule, config=config, env_extra=env
+            )
+            results.append((rule, env, outputs))
+        return results
+
+    def test_stale_per_sample_files_filtered_by_selected_samples(self):
+        # _setup writes S1 and S2 VCF/SnpSift/Pangolin in the real dirs.
+        for rule, env, outputs in self._run_both_long_tables(
+            config={"samples_list": "S1"}
+        ):
+            rows = self._rows(self.wd.root / outputs[0])
+            self.assertEqual([r["SAMPLE"] for r in rows], ["S1"], rule)
+            # stale non-selected files are ignored, not destructively deleted
+            self.assertTrue(
+                self.wd.exists("variants/ivar/S2.sorted.vcf.gz"), rule
+            )
+
+    def test_stale_pangolin_excluded_when_skip_pangolin(self):
+        for rule, env, outputs in self._run_both_long_tables(
+            config={"skip_pangolin": True}
+        ):
+            rows = self._rows(self.wd.root / outputs[0])
+            self.assertEqual([r["SAMPLE"] for r in rows], ["S1", "S2"], rule)
+            self.assertNotIn("LINEAGE", rows[0], rule)
+            # stale Pangolin files were present and left untouched on disk
+            self.assertTrue(
+                self.wd.exists(
+                    "variants/ivar/consensus/bcftools/pangolin/S1.pangolin.csv"
+                ), rule,
+            )
+
+    def test_empty_sample_selection_ignores_stale_files(self):
+        for rule, bcftools_mode in (
+            ("variants_long_table", False),
+            ("variants_long_table_bcftools", True),
+        ):
+            env = self._setup()
+            self.wd.set_python()
+            if bcftools_mode:
+                env["STUB_BCFTOOLS_MODE"] = "1"
+            proc, _, outputs = self.assert_run_ok(
+                rule, config={"samples_list": ""}, env_extra=env
+            )
+            self.assertEqual(self.wd.read(outputs[0]), "SAMPLE\n", rule)
+
+    def test_stale_annotations_ignored_for_mixed_and_zero(self):
+        for rule, bcftools_mode in (
+            ("variants_long_table", False),
+            ("variants_long_table_bcftools", True),
+        ):
+            env = self._setup()
+            self.wd.set_python()
+            env["STUB_ZERO_SAMPLES"] = "S2"
+            if bcftools_mode:
+                env["STUB_BCFTOOLS_MODE"] = "1"
+            # stale S2 SnpSift/Pangolin from _setup stay in the real dirs
+            proc, _, outputs = self.assert_run_ok(rule, env_extra=env)
+            rows = self._rows(self.wd.root / outputs[0])
+            self.assertEqual([r["SAMPLE"] for r in rows], ["S1"], rule)
+
+            env = self._setup()
+            env["STUB_QUERY_MODE"] = "zero"
+            if bcftools_mode:
+                env["STUB_BCFTOOLS_MODE"] = "1"
+            self.wd.set_python(f"#!{PY}\nimport sys\nsys.exit(1)\n")
+            proc, _, outputs = self.assert_run_ok(rule, env_extra=env)
+            self.assertEqual(self.wd.read(outputs[0]), "SAMPLE\n", rule)
+
 
 class AdditionalAnnotationTests(RuleShellTestBase):
     def _setup(self, platform="illumina"):
@@ -441,6 +519,81 @@ class AdditionalAnnotationTests(RuleShellTestBase):
         )
         self.assertEqual(self.wd.read(outputs[0]), "SAMPLE\n")
         self.assertTrue((self.wd.root / "variants/ivar").is_dir())
+
+    def test_stale_per_sample_files_subset_skip_and_mixed(self):
+        # subset by samples_list: stale S2 VCF/Pangolin stay on disk but are
+        # excluded; S1 retains LINEAGE
+        env = self._setup()
+        proc, _, outputs = self.assert_run_ok(
+            "additional_annotation",
+            config={
+                "additional_annotation": "reference/genome.gff",
+                "samples_list": "S1",
+            },
+            env_extra=env,
+        )
+        rows = self._rows(self.wd.root / outputs[0])
+        self.assertEqual([r["SAMPLE"] for r in rows], ["S1"])
+        self.assertEqual(rows[0]["LINEAGE"], "B.1")
+        self.assertTrue(self.wd.exists("variants/ivar/S2.sorted.vcf.gz"))
+
+        # skip_pangolin=true excludes stale pangolin S1/S2 files
+        env = self._setup()
+        proc, _, outputs = self.assert_run_ok(
+            "additional_annotation",
+            config={
+                "additional_annotation": "reference/genome.gff",
+                "skip_pangolin": True,
+            },
+            env_extra=env,
+        )
+        rows = self._rows(self.wd.root / outputs[0])
+        self.assertEqual([r["SAMPLE"] for r in rows], ["S1", "S2"])
+        self.assertNotIn("LINEAGE", rows[0])
+        self.assertTrue(
+            self.wd.exists(
+                "variants/ivar/consensus/bcftools/pangolin/S1.pangolin.csv"
+            )
+        )
+
+        # mixed cohort: stale S2 pangolin remains while S2 query is zero
+        env = self._setup()
+        env["STUB_ZERO_SAMPLES"] = "S2"
+        proc, _, outputs = self.assert_run_ok(
+            "additional_annotation",
+            config={"additional_annotation": "reference/genome.gff"},
+            env_extra=env,
+        )
+        rows = self._rows(self.wd.root / outputs[0])
+        self.assertEqual([r["SAMPLE"] for r in rows], ["S1"])
+
+        # zero-variant cohort with stale pangolin files: placeholder only
+        env = self._setup()
+        env["STUB_QUERY_MODE"] = "zero"
+        self.wd.set_python(f"#!{PY}\nimport sys\nsys.exit(1)\n")
+        proc, _, outputs = self.assert_run_ok(
+            "additional_annotation",
+            config={"additional_annotation": "reference/genome.gff"},
+            env_extra=env,
+        )
+        self.assertEqual(self.wd.read(outputs[0]), "SAMPLE\n")
+
+    def test_empty_sample_selection_ignores_stale_files(self):
+        env = self._setup()
+        proc, _, outputs = self.assert_run_ok(
+            "additional_annotation",
+            config={
+                "additional_annotation": "reference/genome.gff",
+                "samples_list": "",
+            },
+            env_extra=env,
+        )
+        self.assertEqual(self.wd.read(outputs[0]), "SAMPLE\n")
+        self.assertTrue(
+            self.wd.exists(
+                "variants/ivar/consensus/bcftools/pangolin/S1.pangolin.csv"
+            )
+        )
 
     def test_tool_and_python_failures_clear_output(self):
         env = self._setup()

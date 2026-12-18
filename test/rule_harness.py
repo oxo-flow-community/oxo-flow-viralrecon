@@ -70,6 +70,13 @@ class RuleWorkdir:
                output_override=None, extra_subs=None):
         rule = RULES[rule_name]
         cfg = dict(WORKFLOW["config"])
+        # The engine injects config.samples_list (comma-joined, selected
+        # samples) even when [config] does not declare it.
+        default_samples = ",".join(
+            s for group in WORKFLOW.get("sample_groups", [])
+            for s in group.get("samples", [])
+        )
+        cfg.setdefault("samples_list", default_samples)
         cfg.update(config or {})
         subs = {"sample": sample, "threads": "2", "effective_memory_mb": "1024"}
         subs.update(extra_subs or {})

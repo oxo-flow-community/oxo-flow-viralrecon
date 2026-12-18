@@ -124,12 +124,23 @@ class WorkflowStructureTests(unittest.TestCase):
                      "additional_annotation"):
             self.assertEqual(RULES[rule].get("optional"), "any", rule)
             shell = RULES[rule]["shell"]
-            self.assertIn("shopt -s nullglob", shell, rule)
+            self.assertIn("config.samples_list", shell, rule)
+            self.assertIn("sample_allowed()", shell, rule)
+            self.assertIn("for_samples()", shell, rule)
             self.assertIn("has_glob()", shell, rule)
             self.assertIn("mkdir -p variants/ivar", shell, rule)
             self.assertIn('rm -f "$q"', shell, rule)
             self.assertIn("[ ! -f \"$vcf\" ]", shell, rule)
             self.assertNotIn('[ -f "$vcf" ] || exit 1', shell, rule)
+            # no shared-directory globbing from literal input slots; derive
+            # exact canonical paths from the selected sample list
+            self.assertIn('variants/ivar/${s}.sorted.vcf.gz', shell, rule)
+            self.assertIn('variants/ivar/consensus/bcftools/pangolin/${s}.pangolin.csv',
+                          shell, rule)
+            self.assertIn("config.skip_pangolin", shell, rule)
+            for forbidden in ("for vcf in {input[0]}", "for txt in {input[1]}",
+                              "for csv in {input[2]}", "for csv in {input[4]}"):
+                self.assertNotIn(forbidden, shell, rule)
         for rule in ("align_bowtie2", "align_bowtie2_hostfiltered"):
             shell = RULES[rule]["shell"]
             self.assertIn("samtools view -H", shell, rule)
@@ -238,6 +249,7 @@ class WorkflowStructureTests(unittest.TestCase):
             "skip_noninternal_primers", "min_guppyplex_reads",
             "0.4 < af < 0.6", "gtf22", "pigz", "save_unaligned",
             "not ported as gates", "carries local fixes for inherited",
+            "config.samples_list", "stale per-sample files",
         ):
             self.assertIn(needle, README, needle)
 

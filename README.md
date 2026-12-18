@@ -545,17 +545,24 @@ approximation; none silently change results:
     declared outputs before `mv` into place. Long-table placeholders are
     written only after verifying zero data rows across every current
     `bcftools query -H` table; Python/tool failures propagate as rule failures.
-    Pattern inputs arrive as literal glob words (the engine does not expand
-    them): the three long-table shells enable `nullglob`, create
-    `variants/ivar`, fail explicit non-glob missing paths, derive per-sample
-    query rows, and prune zero-variant samples plus their SnpSift/Pangolin
-    annotation files so zero-variant, mixed-cohort and `skip_pangolin=true`
-    runs all succeed without stale cross-sample entries. The engine's
-    plan-time when-aware pruning drops a consumer whose hard input producer is
-    when-gated off; all three rules therefore declare `optional = "any"` (run
-    when at least one declared input exists, skip only when none do), keeping
-    them reachable under `skip_pangolin=true` and per-sample zero-variant
-    gates. `align_bowtie2*`
+    Pattern inputs may arrive as literal glob words (the engine does not
+    expand them), but the three long-table shells never glob the shared variant
+    directories. They derive exact canonical per-sample paths from the
+    engine-injected `config.samples_list` (and filter explicit-path inputs by
+    the same allowed sample set), guard `config.skip_pangolin` so stale
+    Pangolin tables are never staged, create `variants/ivar`, fail explicit
+    non-glob missing paths, count query rows per sample, and prune zero-row
+    samples plus their SnpSift/Pangolin annotations. Pre-existing stale
+    per-sample files for unselected samples, zero-variant samples or
+    `skip_pangolin=true` runs therefore cannot leak into output; stale files
+    are left untouched on disk. Empty-sample/zero-data runs emit the
+    header-only `SAMPLE` placeholder (`additional_annotation` emits it even
+    when only its reference inputs exist, and never retains stale Pangolin
+    columns). The engine's plan-time when-aware pruning drops a consumer whose
+    hard input producer is when-gated off; all three rules therefore declare
+    `optional = "any"` (run when at least one declared input exists, skip only
+    when none do), keeping them reachable under `skip_pangolin=true` and
+    per-sample zero-variant gates. `align_bowtie2*`
     accepts a valid BAM with zero mapped reads as a legitimate per-sample
     result (tool/BAM failures still fail); downstream `min_mapped_reads` gates
     drop the sample. `build_snpeff_db_additional` resolves absolute `-config`/`-dataDir` paths
@@ -604,19 +611,23 @@ The suite has five layers, all run by `test/run.sh`:
    rules and `debug`-expanded inputs/paths. These execute the real engine and
    plan logic; they do not run the tools.
 2. **Executed shell tests** (`test/test_rule_*.py`: annotation, consensus,
-   nanopore, routing, snpeff, variants) — extract the real rule shells from
-   `main.oxoflow`, substitute engine placeholders in an isolated temp workdir
-   (including literal unexpanded glob inputs, matching the engine), stub only
-   the external binaries that the test is not exercising, and execute the
-   shells under bash. Covers real outputs/exit codes, rerun/stale-output
-   cleanup, failure injection (tool exits non-zero, partial Python output,
+   nanopore, routing, snpeff, variants; plus `test/test_harness.py`) — extract
+   the real rule shells from `main.oxoflow`, substitute engine placeholders in
+   an isolated temp workdir (including literal unexpanded glob inputs,
+   matching the engine; `test_harness.py` asserts the harness never expands
+   them in Python so reverting that fidelity fails the suite), stub only the
+   external binaries that the test is not exercising, and execute the shells
+   under bash. Covers real outputs/exit codes, rerun/stale-output cleanup,
+   failure injection (tool exits non-zero, partial Python output,
    missing/empty outputs, malformed VCF/FASTQ), numeric long-table AF
    assertions, zero-variant/mixed-cohort/`skip_pangolin=true` input handling,
-   `save_mpileup` tee, `threeprime_adapters` flag selection,
-   `skip_noninternal_primers` passthrough, GFF3/GTF dispatch,
-   reference-derived empty-VCF contigs, nanopore kraken2 gzip output, and
-   nanopore route/minion shells. These are executed for the logic branches
-   (including default-off branches) with boundary stubs.
+   stale per-sample files seeded in the actual variant/Pangolin directories
+   (sample subset, skip_pangolin, mixed, zero), `save_mpileup` tee,
+   `threeprime_adapters` flag selection, `skip_noninternal_primers`
+   passthrough, GFF3/GTF dispatch, reference-derived empty-VCF contigs,
+   nanopore kraken2 gzip output, and nanopore route/minion shells. These are
+   executed for the logic branches (including default-off branches) with
+   boundary stubs.
 3. **Executed script tests** (`test/test_scripts.py`) — numeric fixtures for
    `ivar_variants_to_vcf.py` (PASS-only mask, ALT_QUAL `bq` threshold and
    non-numeric handling, merge-AF interval/distance cases) and
@@ -626,12 +637,14 @@ The suite has five layers, all run by `test/run.sh`:
    blocks from `main.oxoflow` into minimal env-less workflows and run them
    through the real oxo-flow scheduler with boundary stubs on `PATH`. Exercises
    literal-glob input substitution and runtime `when` gates for zero-variant,
-   mixed-cohort and `skip_pangolin=true` long-table/additional-annotation
-   runs, a parallel `-j 4` flagstat dependency race with a deliberately slow
-   producer, `min_guppyplex_reads` propagation across all six downstream
-   nanopore rules (plus a `reads_count` strict-`>` control), and
-   `align_bowtie2` accepting valid zero-mapped BAMs while a real tool failure
-   still fails and downstream gates skip.
+   mixed-cohort, `skip_pangolin=true` and sample-subset long-table/
+   additional-annotation runs for all three rules, seeding stale per-sample
+   files in the actual variant/Pangolin directories; a parallel `-j 4`
+   flagstat dependency race with a deliberately slow producer;
+   `min_guppyplex_reads` propagation across all six downstream nanopore rules
+   (plus a `reads_count` strict-`>` control); and `align_bowtie2` accepting
+   valid zero-mapped BAMs while a real tool failure still fails and downstream
+   gates skip.
 5. **Static checks** (`test/test_static_workflow.py`) — README/doc assertions,
    per-run scratch pattern, gzip `-f`, strict shells, no masked
    placeholders/`|| true`, new-rule gates and explicit dependency edges, and

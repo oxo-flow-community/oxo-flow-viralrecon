@@ -277,44 +277,66 @@ def setup_pangolin(run, samples=("S1", "S2")):
 
 def scenario_long_table_zero_mixed_skip(tmp):
     tmp = Path(tmp) / "long"
-    # zero-variant cohort: unmatched literal globs, no Python invocation
+    # zero-variant cohort: stale per-sample files in the real variant dirs
+    # must not leak; no Python invocation on the verified-zero path
     run = MinimalRun(Path(tmp) / "zero")
     run.write_stub("bcftools", QUERY_STUB, python=True)
     run.env["STUB_QUERY_MODE"] = "zero"
     setup_vcfs(run)
+    setup_snpsift(run)
+    setup_pangolin(run)
     run.set_python("#!/bin/sh\nexit 77\n")
     wf = run.workflow(["variants_long_table", "variants_long_table_bcftools"])
     run_ok(run, wf, samples="first:2")
     assert run.read("variants/ivar/variants_long_table.csv") == "SAMPLE\n", "zero placeholder"
-    print("PASS engine long-table zero-variant literal globs")
+    assert run.exists("variants/ivar/snpeff/S1.snpsift.txt")
+    print("PASS engine long-table zero-variant with stale per-sample files")
 
-    # mixed cohort: S2 has zero variants, producers skipped for S2
+    # mixed cohort: S2 has zero variants, S2 stale annotations stay on disk
     run = MinimalRun(Path(tmp) / "mixed")
     run.write_stub("bcftools", QUERY_STUB, python=True)
     run.env["STUB_ZERO_SAMPLES"] = "S2"
     setup_vcfs(run)
-    setup_snpsift(run, ("S1",))
-    setup_pangolin(run, ("S1",))
+    setup_snpsift(run)
+    setup_pangolin(run)
     wf = run.workflow(["variants_long_table", "variants_long_table_bcftools"])
     run_ok(run, wf, samples="first:2")
     rows = rows_of(run.path("variants/ivar/variants_long_table.csv"))
     assert [r["SAMPLE"] for r in rows] == ["S1"], rows
     assert abs(float(rows[0]["AF"]) - 0.4) < 1e-9, rows[0]
     assert rows[0]["LINEAGE"] == "B.1" and rows[0]["GENE"] == "GENE1", rows[0]
-    print("PASS engine long-table mixed cohort pruning")
+    assert run.exists("variants/ivar/snpeff/S2.snpsift.txt")
+    print("PASS engine long-table mixed cohort pruning (stale S2)")
 
-    # skip_pangolin=true: pangolin producer skipped, unmatched glob tolerated
+    # skip_pangolin=true: stale pangolin CSV files in the real dir must be
+    # ignored even when an extra gated pangolin producer is present
     run = MinimalRun(Path(tmp) / "skip")
     run.write_stub("bcftools", QUERY_STUB, python=True)
     setup_vcfs(run)
     setup_snpsift(run)
+    setup_pangolin(run)
     wf = run.workflow(["variants_long_table", "variants_long_table_bcftools"],
                         extra_rules=PANGOLIN_STUB_RULE)
     run_ok(run, wf, "--arg", "skip_pangolin=true", samples="first:2")
     rows = rows_of(run.path("variants/ivar/variants_long_table.csv"))
     assert [r["SAMPLE"] for r in rows] == ["S1", "S2"], rows
     assert "LINEAGE" not in rows[0], rows[0]
-    print("PASS engine long-table skip_pangolin=true")
+    assert run.exists("variants/ivar/consensus/bcftools/pangolin/S1.pangolin.csv")
+    print("PASS engine long-table skip_pangolin=true ignores stale pangolin")
+
+    # sample subset: stale S2 files in real dirs must be excluded
+    run = MinimalRun(Path(tmp) / "subset")
+    run.write_stub("bcftools", QUERY_STUB, python=True)
+    setup_vcfs(run)
+    setup_snpsift(run)
+    setup_pangolin(run)
+    wf = run.workflow(["variants_long_table", "variants_long_table_bcftools"])
+    run_ok(run, wf, samples="first:1")
+    rows = rows_of(run.path("variants/ivar/variants_long_table.csv"))
+    assert [r["SAMPLE"] for r in rows] == ["S1"], rows
+    assert rows[0]["LINEAGE"] == "B.1" and rows[0]["GENE"] == "GENE1", rows[0]
+    assert run.exists("variants/ivar/S2.sorted.vcf.gz")
+    print("PASS engine long-table sample subset ignores stale S2 files")
 
     run = MinimalRun(Path(tmp) / "nopangolin_flag_off")
     run.write_stub("bcftools", QUERY_STUB, python=True)
@@ -333,31 +355,34 @@ def scenario_long_table_zero_mixed_skip(tmp):
     run.env["STUB_QUERY_MODE"] = "zero"
     run.env["STUB_BCFTOOLS_MODE"] = "1"
     setup_vcfs(run)
+    setup_snpsift(run)
+    setup_pangolin(run)
     run.set_python("#!/bin/sh\nexit 77\n")
     wf = run.workflow(["variants_long_table", "variants_long_table_bcftools"])
     run_ok(run, wf, "--arg", "variant_caller=bcftools", samples="first:2")
     assert run.read("variants/ivar/variants_long_table.csv") == "SAMPLE\n"
-    print("PASS engine bcftools long-table zero-variant placeholder")
+    print("PASS engine bcftools long-table zero-variant with stale files")
 
     run = MinimalRun(Path(tmp) / "bcftools_mixed")
     run.write_stub("bcftools", QUERY_STUB, python=True)
     run.env["STUB_ZERO_SAMPLES"] = "S2"
     run.env["STUB_BCFTOOLS_MODE"] = "1"
     setup_vcfs(run)
-    setup_snpsift(run, ("S1",))
-    setup_pangolin(run, ("S1",))
+    setup_snpsift(run)
+    setup_pangolin(run)
     wf = run.workflow(["variants_long_table", "variants_long_table_bcftools"])
     run_ok(run, wf, "--arg", "variant_caller=bcftools", samples="first:2")
     rows = rows_of(run.path("variants/ivar/variants_long_table.csv"))
     assert [r["SAMPLE"] for r in rows] == ["S1"], rows
     assert abs(float(rows[0]["AF"]) - 0.4) < 1e-9 and rows[0]["CALLER"] == "bcftools", rows[0]
-    print("PASS engine bcftools long-table mixed cohort pruning")
+    print("PASS engine bcftools long-table mixed cohort with stale S2")
 
     run = MinimalRun(Path(tmp) / "bcftools_skip_pangolin")
     run.write_stub("bcftools", QUERY_STUB, python=True)
     run.env["STUB_BCFTOOLS_MODE"] = "1"
     setup_vcfs(run)
     setup_snpsift(run)
+    setup_pangolin(run)
     wf = run.workflow(["variants_long_table", "variants_long_table_bcftools"],
                       extra_rules=PANGOLIN_STUB_RULE)
     run_ok(run, wf, "--arg", "variant_caller=bcftools", "--arg", "skip_pangolin=true",
@@ -365,7 +390,21 @@ def scenario_long_table_zero_mixed_skip(tmp):
     rows = rows_of(run.path("variants/ivar/variants_long_table.csv"))
     assert [r["SAMPLE"] for r in rows] == ["S1", "S2"], rows
     assert "LINEAGE" not in rows[0] and rows[0]["CALLER"] == "bcftools", rows[0]
-    print("PASS engine bcftools long-table skip_pangolin=true")
+    print("PASS engine bcftools long-table skip_pangolin=true stale pangolin")
+
+    run = MinimalRun(Path(tmp) / "bcftools_subset")
+    run.write_stub("bcftools", QUERY_STUB, python=True)
+    run.env["STUB_BCFTOOLS_MODE"] = "1"
+    setup_vcfs(run)
+    setup_snpsift(run)
+    setup_pangolin(run)
+    wf = run.workflow(["variants_long_table", "variants_long_table_bcftools"])
+    run_ok(run, wf, "--arg", "variant_caller=bcftools", samples="first:1")
+    rows = rows_of(run.path("variants/ivar/variants_long_table.csv"))
+    assert [r["SAMPLE"] for r in rows] == ["S1"], rows
+    assert rows[0]["CALLER"] == "bcftools" and rows[0]["LINEAGE"] == "B.1", rows[0]
+    assert run.exists("variants/ivar/S2.sorted.vcf.gz")
+    print("PASS engine bcftools long-table sample subset ignores stale S2")
 
 
 def setup_additional(run):
@@ -383,11 +422,11 @@ def setup_additional(run):
 
 def scenario_additional_annotation(tmp):
     tmp = Path(tmp) / "add"
-    # mixed cohort: S2 zero query rows -> pruned consistently with VCF set
+    # mixed cohort: S2 zero query rows; stale S2 pangolin remains on disk
     run = MinimalRun(Path(tmp) / "mixed")
     setup_additional(run)
     run.env["STUB_ZERO_SAMPLES"] = "S2"
-    setup_pangolin(run, ("S1",))
+    setup_pangolin(run)
     wf = run.workflow(["additional_annotation"])
     run_ok(run, wf, "--arg", "additional_annotation=reference/genome.gff",
            "--arg", "skip_pangolin=false", samples="first:2")
@@ -395,28 +434,45 @@ def scenario_additional_annotation(tmp):
     assert [r["SAMPLE"] for r in rows] == ["S1"], rows
     assert abs(float(rows[0]["AF"]) - 0.4) < 1e-9, rows[0]
     assert rows[0]["LINEAGE"] == "B.1" and rows[0]["GENE"] == "GENE1", rows[0]
-    print("PASS engine additional_annotation mixed cohort")
+    assert run.exists("variants/ivar/consensus/bcftools/pangolin/S2.pangolin.csv")
+    print("PASS engine additional_annotation mixed cohort with stale S2")
 
-    # zero-variant cohort: unmatched pangolin glob, placeholder, no Python
+    # zero-variant cohort: stale per-sample files in real dirs, placeholder
     run = MinimalRun(Path(tmp) / "zero")
     setup_additional(run)
+    setup_pangolin(run)
     run.env["STUB_QUERY_MODE"] = "zero"
     run.set_python("#!/bin/sh\nexit 77\n")
     wf = run.workflow(["additional_annotation"])
     run_ok(run, wf, "--arg", "additional_annotation=reference/genome.gff", samples="first:2")
     assert run.read("variants/ivar/additional_variants_long_table.csv") == "SAMPLE\n"
-    print("PASS engine additional_annotation zero-variant placeholder")
+    assert run.exists("variants/ivar/consensus/bcftools/pangolin/S1.pangolin.csv")
+    print("PASS engine additional_annotation zero-variant with stale files")
 
-    # skip_pangolin=true without pangolin dir (unmatched literal glob)
+    # skip_pangolin=true: stale pangolin files must be excluded
     run = MinimalRun(Path(tmp) / "skip")
     setup_additional(run)
+    setup_pangolin(run)
     wf = run.workflow(["additional_annotation"])
     run_ok(run, wf, "--arg", "additional_annotation=reference/genome.gff",
            "--arg", "skip_pangolin=true", samples="first:2")
     rows = rows_of(run.path("variants/ivar/additional_variants_long_table.csv"))
     assert [r["SAMPLE"] for r in rows] == ["S1", "S2"], rows
     assert "LINEAGE" not in rows[0], rows[0]
-    print("PASS engine additional_annotation skip_pangolin=true")
+    assert run.exists("variants/ivar/consensus/bcftools/pangolin/S1.pangolin.csv")
+    print("PASS engine additional_annotation skip_pangolin=true stale pangolin")
+
+    # sample subset: stale S2 VCF/pangolin files must be excluded
+    run = MinimalRun(Path(tmp) / "subset")
+    setup_additional(run)
+    setup_pangolin(run)
+    wf = run.workflow(["additional_annotation"])
+    run_ok(run, wf, "--arg", "additional_annotation=reference/genome.gff", samples="first:1")
+    rows = rows_of(run.path("variants/ivar/additional_variants_long_table.csv"))
+    assert [r["SAMPLE"] for r in rows] == ["S1"], rows
+    assert rows[0]["LINEAGE"] == "B.1" and rows[0]["GENE"] == "GENE1", rows[0]
+    assert run.exists("variants/ivar/S2.sorted.vcf.gz")
+    print("PASS engine additional_annotation sample subset ignores stale S2")
 
     # nanopore branch: AD query format + artic_minion caller
     run = MinimalRun(Path(tmp) / "nanopore")
