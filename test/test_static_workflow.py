@@ -28,7 +28,7 @@ STRICT_RULES = [
     "build_snpeff_db_additional", "additional_annotation",
     "prepare_primer_fasta", "cutadapt", "collapse_primers",
     "kraken2_nanopore", "artic_minion", "vcfuniq_nanopore",
-    "filter_bam_samtools_nanopore",
+    "filter_bam_samtools_nanopore", "multiqc",
 ]
 
 REGEX_EXTRACT_RE = re.compile(
@@ -323,6 +323,9 @@ class WorkflowStructureTests(unittest.TestCase):
         mq = RULES["multiqc"]["shell"]
         self.assertIn("mapped [(]", mq)
         self.assertNotIn("mapped \\x28", mq)
+        self.assertIn("set -euo pipefail", mq)
+        self.assertIn('[ -f "$flagstat" ] || continue', mq)
+        self.assertNotIn('[ -n "{config.multiqc_title}" ] &&', mq)
 
 
 if __name__ == "__main__":

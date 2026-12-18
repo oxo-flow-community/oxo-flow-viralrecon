@@ -547,10 +547,14 @@ approximation; none silently change results:
     `norm_vcf_bcftools`, `consensus_filter*`, `consensus_call*`,
     `consensus_ivar*`, `variants_long_table*`, `additional_annotation`,
     `build_snpeff_db_additional`, `prepare_primer_fasta`, `cutadapt`,
-    `collapse_primers`, `vcfuniq_nanopore`, `filter_bam_samtools_nanopore` and
-    the read-routing rules use `set -euo pipefail`, clear/avoid stale declared
-    outputs, run tool scratch in `mktemp -d` (EXIT-trapped), and validate
-    declared outputs before `mv` into place. Long-table placeholders are
+    `collapse_primers`, `vcfuniq_nanopore`, `filter_bam_samtools_nanopore`,
+    `multiqc` and the read-routing rules use `set -euo pipefail`, clear/avoid
+    stale declared outputs, run tool scratch in `mktemp -d` (EXIT-trapped), and
+    validate declared outputs before `mv` into place. In `multiqc`, genuinely
+    absent optional inputs are skipped explicitly (`[ -e "$f" ] || continue`
+    for staged inputs, `[ -f "$flagstat" ] || continue` for the flagstat loop),
+    while an `awk`/tool failure fails the rule instead of silently omitting
+    `fail_mapped_samples_mqc.tsv`; its awk probe uses portable `[(]`. Long-table placeholders are
     written only after verifying zero data rows across every current
     `bcftools query -H` table; Python/tool failures propagate as rule failures.
     Pattern inputs may arrive as literal glob words (the engine does not
@@ -635,10 +639,11 @@ The suite has five layers, all run by `test/run.sh`:
    (sample subset, skip_pangolin, mixed, zero), `save_mpileup` tee,
    `threeprime_adapters` flag selection, `skip_noninternal_primers`
    passthrough, GFF3/GTF dispatch, reference-derived empty-VCF contigs,
-   nanopore kraken2 gzip output, multiqc fail-mapped `awk` extraction (real
-   system awk plus gawk/BusyBox when available), and nanopore route/minion
-   shells. These are executed for the logic branches (including default-off
-   branches) with boundary stubs.
+   nanopore kraken2 gzip output, the production multiqc shell (missing
+   optional flagstat skip, real awk failure, low-mapped/zero-fastp custom
+   TSVs, and gawk when available), and nanopore route/minion shells. These are
+   executed for the logic branches (including default-off branches) with
+   boundary stubs.
 3. **Executed script tests** (`test/test_scripts.py`) — numeric fixtures for
    `ivar_variants_to_vcf.py` (PASS-only mask, ALT_QUAL `bq` threshold and
    non-numeric handling, merge-AF interval/distance cases) and

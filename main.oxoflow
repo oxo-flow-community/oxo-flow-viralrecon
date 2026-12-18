@@ -4841,6 +4841,7 @@ output = [
 ]
 description = "Collate all reports with MultiQC (upstream MULTIQC + multiqc_to_custom_csv.py)"
 shell = """
+set -euo pipefail
 mkdir -p multiqc_work {config.out_dir}/multiqc
 for f in {input}; do
     # expand_inputs patterns for the other platform never materialise (the
@@ -4873,6 +4874,7 @@ if [ -n "$reads_before" ]; then
 fi
 mapped_samples=""
 for flagstat in multiqc_work/*.sorted.bam.flagstat; do
+    [ -f "$flagstat" ] || continue
     case "$flagstat" in
         # upstream gates on FASTQ_ALIGN_BOWTIE2.out.flagstat only, not the
         # ivar_trim / markduplicates variants
@@ -4889,7 +4891,9 @@ if [ -n "$mapped_samples" ]; then
     printf '%b' "$mapped_samples" >> multiqc_work/fail_mapped_samples_mqc.tsv
 fi
 args=""
-[ -n "{config.multiqc_title}" ] && args="--title \\"{config.multiqc_title}\\""
+if [ -n "{config.multiqc_title}" ]; then
+    args="--title \\"{config.multiqc_title}\\""
+fi
 # First pass: parse tool logs and dump module YAMLs
 multiqc \\
     --force \\
