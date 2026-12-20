@@ -217,7 +217,7 @@ to it in this port:
 | PICARD_COLLECTMULTIPLEMETRICS | `picard_metrics` | `-Xmx4800M` (= 6 GB task × 0.8), LENIENT, `--TMP_DIR tmp`; strict shell, per-run scratch, all 5 metric files validated before publish (aggregate PDF intentionally not declared) |
 | MOSDEPTH_AMPLICON | `mosdepth_amplicon` | `--fast-mode --use-median --thresholds 0,1,10,50,100,500 --by collapsed.bed` |
 | MOSDEPTH_GENOME | `mosdepth_genome` | `--fast-mode --by 200` |
-| PLOT_MOSDEPTH_REGIONS (×2) | `plot_mosdepth_genome` / `plot_mosdepth_amplicon` | glob-gather over `*.regions.bed.gz`, `all_samples.mosdepth.*` outputs filtered to selected samples passing the `min_mapped_reads` flagstat gate (stale/unselected beds cannot leak); strict set -euo pipefail, Rscript in per-run scratch, per-sample coverage TSV/PDF validated for every bed; the multi-sample heatmap is required only when upstream `plot_mosdepth_regions.r` emits it (5-column named amplicon regions with >1 sample; genome `--by 200` regions are 4-column and yield no heatmap), and no-heatmap shapes / empty upstream channels (all samples filtered by `min_mapped_reads`) emit explicit non-data sentinels (`NO_INPUTS.txt`) only after real R success; R failures propagate |
+| PLOT_MOSDEPTH_REGIONS (×2) | `plot_mosdepth_genome` / `plot_mosdepth_amplicon` | glob-gather over production `*.mosdepth.regions.bed.gz` (`{sample}.mosdepth.regions.bed.gz`, R `--input_suffix .mosdepth.regions.bed.gz` so labels are `{sample}`, not `{sample}.mosdepth`) filtered to selected samples passing the `min_mapped_reads` flagstat gate (`sorted.bam.flagstat`; unselected/stale/gate-failed beds dropped, missing evidence is a gate drop); strict set -euo pipefail, Rscript in per-run scratch, per-sample coverage TSV/PDF validated for every bed; the multi-sample heatmap is required only when upstream `plot_mosdepth_regions.r` emits it (5-column named amplicon regions with >1 sample; genome `--by 200` regions are 4-column and yield no heatmap), and no-heatmap shapes / empty upstream channels (all samples filtered by `min_mapped_reads`) emit explicit non-data sentinels (`NO_INPUTS.txt`) only after real R success; R failures propagate |
 | FREYJA_VARIANTS | `freyja_variants` | `--ref --variants --depths` |
 | FREYJA_DEMIX | `freyja_demix` | `--output --barcodes --meta`, `--depthcutoff` when non-zero; zero-variant guard counts PASS from the real iVar/Freyja column 14 (`PVAL` is column 13) |
 | FREYJA_BOOT | `freyja_boot` | `--nt --nb {freyja_repeats} --boxplot pdf`, Freyja 2.0.1 boot files `{sample}.boot_lineages.csv` / `{sample}.boot_summarized.csv` moved to `{sample}.lineages.csv` / `{sample}_summarized.csv` |
@@ -300,7 +300,7 @@ nanopore rule set (TDD branch-flip).
 | FILTER_BAM_SAMTOOLS (nanopore) | `filter_bam_samtools_nanopore` | merged: `samtools view -b -F 4` → index → stats/flagstat/idxstats (strict shell, per-run scratch, output validation) |
 | MOSDEPTH_GENOME (nanopore) | `mosdepth_genome_nanopore` | `--fast-mode --by 200`; validates and publishes `{sample}.reference.mosdepth.global.dist.txt`, `.summary.txt`, `.per-base.bed.gz`, `.regions.bed.gz` |
 | MOSDEPTH_AMPLICON (nanopore) | `mosdepth_amplicon_nanopore` | `--fast-mode --use-median --thresholds 0,1,10,50,100,500 --by collapsed.bed`; validates global/summary/per-base/regions/thresholds outputs |
-| PLOT_MOSDEPTH_REGIONS_GENOME / _AMPLICON (nanopore) | `plot_mosdepth_genome_nanopore` / `plot_mosdepth_amplicon_nanopore` | aggregate R plot rules over nanopore regions beds, gated on `!skip_mosdepth` only (upstream does not gate nanopore mosdepth/plots on `skip_variants`); publish `variants/mosdepth/{genome,amplicon}` dirs (per-sample coverage TSV/PDF validated for every bed) and the flat `all_samples_amplicon_coverage_mqc.tsv` heatmap input for MultiQC. Real 4-column genome regions never produce an upstream heatmap (explicit sentinel); 5-column amplicon multi-sample cohorts require the heatmap; empty channels emit `NO_INPUTS.txt` + a header-only MultiQC sentinel |
+| PLOT_MOSDEPTH_REGIONS_GENOME / _AMPLICON (nanopore) | `plot_mosdepth_genome_nanopore` / `plot_mosdepth_amplicon_nanopore` | aggregate R plot rules over nanopore regions beds (`{sample}.reference.regions.bed.gz` / `{sample}.amplicon.regions.bed.gz`), gated on `!skip_mosdepth` only (upstream does not gate nanopore mosdepth/plots on `skip_variants`); beds are filtered to selected samples passing `min_guppyplex_reads` (fastq record count) and `min_mapped_reads` (`mapped.sorted.bam.flagstat`), dropping stale/unselected/gate-failed beds; publish `variants/mosdepth/{genome,amplicon}` dirs (per-sample coverage TSV/PDF validated for every bed) and the flat `all_samples_amplicon_coverage_mqc.tsv` heatmap input for MultiQC. Real 4-column genome regions never produce an upstream heatmap (explicit sentinel); 5-column amplicon multi-sample cohorts require the heatmap; empty channels emit `NO_INPUTS.txt` + a header-only MultiQC sentinel |
 | FREYJA_VARIANTS (nanopore) | `freyja_variants_nanopore` | same `freyja variants --ref --variants --depths` shell on the primertrimmed BAM (upstream FREYJA_VARIANTS) |
 | VCFLIB_VCFUNIQ | `vcfuniq_nanopore` | `vcfuniq` + `bgzip` + `tabix` (upstream vcflib module + merged TABIX_TABIX; strict shell, per-run scratch); envs/vcflib.yaml (1.0.14) — no bcftools steps (the env has vcflib + htslib only) |
 | VCF_BGZIP_TABIX_STATS | `bcftools_stats_nanopore` | merged bgzip + tabix + `bcftools stats` on the artic VCF |
@@ -631,10 +631,16 @@ approximation; none silently change results:
     the 6-column multi-sample case, and after real R success write explicit
     non-data sentinels for no-heatmap shapes or an empty upstream channel
     (all samples filtered by `min_mapped_reads`, mirroring the empty-channel
-    skip). The Illumina plot shells also filter the glob to the current
-    `config.samples_list` and require the sample's `min_mapped_reads` flagstat
-    gate to pass, so stale beds from filtered/unselected samples cannot leak
-    on rerun. Also corrected the nanopore MultiQC input paths
+    skip). All four plot shells filter the glob to the current
+    `config.samples_list` and their producer gates, so stale/unselected/
+    gate-failed beds cannot leak on rerun: Illumina checks the
+    `sorted.bam.flagstat` `min_mapped_reads` gate and matches the production
+    `{sample}.mosdepth.regions.bed.gz` name (extracting `{sample}` and passing
+    `--input_suffix .mosdepth.regions.bed.gz` so R labels samples `S1`, not
+    `S1.mosdepth`); nanopore checks `mapped.sorted.bam.flagstat`
+    `min_mapped_reads` plus the fastq `min_guppyplex_reads` record count.
+    Missing evidence is a gate drop, matching the upstream channel semantics.
+    Also corrected the nanopore MultiQC input paths
     (`kraken2/{sample}.report.txt`,
     `variants/bcftools_stats/{sample}.bcftools.stats.txt`). All 104 shells
     now use strict mode; rules previously masking failures or retaining stale
@@ -708,13 +714,14 @@ The suite has five layers, all run by `test/run.sh`:
    nanopore mosdepth output flags/validation, plot-mosdepth 4-column genome
    vs 5-column amplicon output contracts (faithful R stub; heatmap only when
    upstream emits it; per-sample validation; all-samples-filtered zero-input
-   sentinels; stale/unselected/gate-failed bed filtering; old
-   unconditional-heatmap mutation tests) plus an optional
-   real-Rscript contract test of `scripts/plot_mosdepth_regions.r` when R and
-   its packages are installed, nextclade replacement, and strict staging/
-   rerun/failure tests for BAM/Picard/QUAST/BLAST/plasmidID (with a plasmidID
-   nesting mutation). These are executed for the
-   logic branches (including default-off branches) with boundary stubs.
+   sentinels; production `{sample}.mosdepth.regions.bed.gz` naming/suffix
+   mutation tests; Illumina and nanopore stale/unselected/gate-failed bed
+   filtering) plus optional real-Rscript contract and production-named shell
+   tests of `scripts/plot_mosdepth_regions.r` when R and its packages are
+   installed, nextclade replacement, and strict staging/rerun/failure tests
+   for BAM/Picard/QUAST/BLAST/plasmidID (with a plasmidID nesting mutation).
+   These are executed for the logic branches (including default-off branches)
+   with boundary stubs.
 3. **Executed script tests** (`test/test_scripts.py`) — numeric fixtures for
    `ivar_variants_to_vcf.py` (PASS-only mask, ALT_QUAL `bq` threshold and
    non-numeric handling, merge-AF interval/distance cases) and
@@ -734,9 +741,13 @@ The suite has five layers, all run by `test/run.sh`:
    `min_guppyplex_reads` propagation across all six downstream nanopore rules
    (plus a `reads_count` strict-`>` control); nanopore mosdepth
    genome/amplicon flag/output and 4-column genome / 5-column amplicon plot
-   scenarios (including !skip_mosdepth-only gating and Rscript failure); an
-   all-samples-filtered `min_mapped_reads` scenario proving both Illumina plot
-   rules emit sentinels instead of failing and nanopore sentinel parity; and
+   scenarios (production `{sample}.mosdepth.regions.bed.gz` Illumina beds
+   asserting Rscript ran + real rows published, 4-column/5-column nanopore
+   output contracts, selected-sample and min_mapped/min_guppyplex gate
+   filtering, `!skip_mosdepth`-only gating and Rscript failure); all-samples-
+   filtered `min_mapped_reads` scenarios with stale production beds proving
+   both Illumina plot rules and both nanopore plot rules drop stale beds,
+   never invoke Rscript and emit sentinels instead of failing; and
    `align_bowtie2` accepting valid zero-mapped BAMs while a real tool failure
    still fails and downstream gates skip.
 5. **Static and policy checks** (`test/test_static_workflow.py`,

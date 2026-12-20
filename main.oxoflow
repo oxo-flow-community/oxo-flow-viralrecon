@@ -1499,24 +1499,27 @@ out_hpdf="$outdir/all_samples.mosdepth.heatmap.pdf"
 rm -f "$out_cov" "$out_htsv" "$out_hpdf" "$outdir/NO_INPUTS.txt"
 mkdir -p "$outdir"
 shopt -s nullglob
-all_beds=(variants/bowtie2/mosdepth/genome/*.regions.bed.gz)
+all_beds=(variants/bowtie2/mosdepth/genome/*.mosdepth.regions.bed.gz)
 shopt -u nullglob
-# Mirror the upstream channel: consume only regions from currently selected
-# samples that passed the min_mapped_reads flagstat gate (stale beds from an
-# earlier run or unselected samples must not leak into the plot).
+# Production mosdepth outputs are SAMPLE.mosdepth.regions.bed.gz (prefix
+# SAMPLE.mosdepth). Mirror the upstream channel: consume only regions from
+# currently selected samples that passed the min_mapped_reads flagstat gate;
+# unselected/stale/gate-failed beds are dropped like the upstream channel.
 samples_csv=$(printf '%s' "{config.samples_list}" | tr -d '[:space:]')
 beds=()
 if [ "${#all_beds[@]}" -gt 0 ]; then
     for bed in "${all_beds[@]}"; do
-        samp=$(basename "$bed" .regions.bed.gz)
+        samp=$(basename "$bed" .mosdepth.regions.bed.gz)
         case ",${samples_csv}," in
             *",${samp},"*) ;;
             *) continue ;;
         esac
         flagstat="variants/bowtie2/samtools_stats/${samp}.sorted.bam.flagstat"
-        [ -f "$flagstat" ] || { echo "plot_mosdepth_genome: missing flagstat for $samp" 1>&2; exit 1; }
+        [ -f "$flagstat" ] || continue
         mapped=$(awk '/ mapped [(]/ {print $1; exit}' "$flagstat")
-        [ -n "$mapped" ] || { echo "plot_mosdepth_genome: cannot read mapped reads from $flagstat" 1>&2; exit 1; }
+        case "$mapped" in
+            ''|*[!0-9]*) continue ;;
+        esac
         if [ "$mapped" -gt "{config.min_mapped_reads}" ]; then
             beds+=("$bed")
         fi
@@ -1558,14 +1561,14 @@ Rscript "$wd/scripts/plot_mosdepth_regions.r" \\
     --input_files "$input_csv" \\
     --output_dir "$tmp" \\
     --output_suffix mosdepth_genome \\
-    --input_suffix .regions.bed.gz
+    --input_suffix .mosdepth.regions.bed.gz
 cov="$tmp/all_samples.mosdepth_genome.coverage.tsv"
 htsv="$tmp/all_samples.mosdepth_genome.heatmap.tsv"
 hpdf="$tmp/all_samples.mosdepth_genome.heatmap.pdf"
 [ -s "$cov" ] || { echo "plot_mosdepth_genome: Rscript produced no coverage TSV" 1>&2; exit 1; }
 [ "$(wc -l < "$cov")" -ge 2 ] || { echo "plot_mosdepth_genome: coverage TSV has no data rows" 1>&2; exit 1; }
 for bed in "${beds[@]}"; do
-    samp=$(basename "$bed" .regions.bed.gz)
+    samp=$(basename "$bed" .mosdepth.regions.bed.gz)
     [ -s "$tmp/${samp}.mosdepth_genome.coverage.tsv" ] || { echo "plot_mosdepth_genome: missing per-sample coverage TSV for $samp" 1>&2; exit 1; }
     [ -s "$tmp/${samp}.mosdepth_genome.coverage.pdf" ] || { echo "plot_mosdepth_genome: missing per-sample coverage PDF for $samp" 1>&2; exit 1; }
 done
@@ -1649,24 +1652,27 @@ out_hpdf="$outdir/all_samples.mosdepth.heatmap.pdf"
 rm -f "$out_cov" "$out_htsv" "$out_hpdf" "$outdir/NO_INPUTS.txt"
 mkdir -p "$outdir"
 shopt -s nullglob
-all_beds=(variants/bowtie2/mosdepth/amplicon/*.regions.bed.gz)
+all_beds=(variants/bowtie2/mosdepth/amplicon/*.mosdepth.regions.bed.gz)
 shopt -u nullglob
-# Mirror the upstream channel: consume only regions from currently selected
-# samples that passed the min_mapped_reads flagstat gate (stale beds from an
-# earlier run or unselected samples must not leak into the plot).
+# Production mosdepth outputs are SAMPLE.mosdepth.regions.bed.gz (prefix
+# SAMPLE.mosdepth). Mirror the upstream channel: consume only regions from
+# currently selected samples that passed the min_mapped_reads flagstat gate;
+# unselected/stale/gate-failed beds are dropped like the upstream channel.
 samples_csv=$(printf '%s' "{config.samples_list}" | tr -d '[:space:]')
 beds=()
 if [ "${#all_beds[@]}" -gt 0 ]; then
     for bed in "${all_beds[@]}"; do
-        samp=$(basename "$bed" .regions.bed.gz)
+        samp=$(basename "$bed" .mosdepth.regions.bed.gz)
         case ",${samples_csv}," in
             *",${samp},"*) ;;
             *) continue ;;
         esac
         flagstat="variants/bowtie2/samtools_stats/${samp}.sorted.bam.flagstat"
-        [ -f "$flagstat" ] || { echo "plot_mosdepth_amplicon: missing flagstat for $samp" 1>&2; exit 1; }
+        [ -f "$flagstat" ] || continue
         mapped=$(awk '/ mapped [(]/ {print $1; exit}' "$flagstat")
-        [ -n "$mapped" ] || { echo "plot_mosdepth_amplicon: cannot read mapped reads from $flagstat" 1>&2; exit 1; }
+        case "$mapped" in
+            ''|*[!0-9]*) continue ;;
+        esac
         if [ "$mapped" -gt "{config.min_mapped_reads}" ]; then
             beds+=("$bed")
         fi
@@ -1707,14 +1713,14 @@ Rscript "$wd/scripts/plot_mosdepth_regions.r" \\
     --input_files "$input_csv" \\
     --output_dir "$tmp" \\
     --output_suffix mosdepth_amplicon \\
-    --input_suffix .regions.bed.gz
+    --input_suffix .mosdepth.regions.bed.gz
 cov="$tmp/all_samples.mosdepth_amplicon.coverage.tsv"
 htsv="$tmp/all_samples.mosdepth_amplicon.heatmap.tsv"
 hpdf="$tmp/all_samples.mosdepth_amplicon.heatmap.pdf"
 [ -s "$cov" ] || { echo "plot_mosdepth_amplicon: Rscript produced no coverage TSV" 1>&2; exit 1; }
 [ "$(wc -l < "$cov")" -ge 2 ] || { echo "plot_mosdepth_amplicon: coverage TSV has no data rows" 1>&2; exit 1; }
 for bed in "${beds[@]}"; do
-    samp=$(basename "$bed" .regions.bed.gz)
+    samp=$(basename "$bed" .mosdepth.regions.bed.gz)
     [ -s "$tmp/${samp}.mosdepth_amplicon.coverage.tsv" ] || { echo "plot_mosdepth_amplicon: missing per-sample coverage TSV for $samp" 1>&2; exit 1; }
     [ -s "$tmp/${samp}.mosdepth_amplicon.coverage.pdf" ] || { echo "plot_mosdepth_amplicon: missing per-sample coverage PDF for $samp" 1>&2; exit 1; }
 done
@@ -5196,8 +5202,36 @@ wd=$(pwd)
 outdir="$wd/{output[0]}"
 rm -rf "$outdir"
 shopt -s nullglob
-beds=(variants/mosdepth/*.reference.regions.bed.gz)
+all_beds=(variants/mosdepth/*.reference.regions.bed.gz)
 shopt -u nullglob
+# Mirror the upstream nanopore channel: consume only regions from currently
+# selected samples that pass min_mapped_reads (filtered primertrimmed BAM
+# flagstat) and min_guppyplex_reads (fastq record count); stale/unselected/
+# gate-failed beds are dropped instead of bypassing the empty-channel path.
+samples_csv=$(printf '%s' "{config.samples_list}" | tr -d '[:space:]')
+beds=()
+if [ "${#all_beds[@]}" -gt 0 ]; then
+    for bed in "${all_beds[@]}"; do
+        samp=$(basename "$bed" .reference.regions.bed.gz)
+        case ",${samples_csv}," in
+            *",${samp},"*) ;;
+            *) continue ;;
+        esac
+        flagstat="variants/bowtie2/samtools_stats/${samp}.mapped.sorted.bam.flagstat"
+        [ -f "$flagstat" ] || continue
+        mapped=$(awk '/ mapped [(]/ {print $1; exit}' "$flagstat")
+        case "$mapped" in
+            ''|*[!0-9]*) continue ;;
+        esac
+        [ "$mapped" -gt "{config.min_mapped_reads}" ] || continue
+        fastq="fastq/${samp}.fastq.gz"
+        [ -f "$fastq" ] || continue
+        reads=$(gzip -cd "$fastq" | awk 'END {print int(NR / 4)}')
+        if [ "$reads" -gt "{config.min_guppyplex_reads}" ]; then
+            beds+=("$bed")
+        fi
+    done
+fi
 if [ "${#beds[@]}" -eq 0 ]; then
     echo "plot_mosdepth_genome_nanopore: no reference regions inputs; upstream channel would be empty" 1>&2
     mkdir -p "$outdir"
@@ -5284,8 +5318,36 @@ mqc="$wd/{output[0]}"
 rm -rf "$outdir"
 rm -f "$mqc"
 shopt -s nullglob
-beds=(variants/mosdepth/*.amplicon.regions.bed.gz)
+all_beds=(variants/mosdepth/*.amplicon.regions.bed.gz)
 shopt -u nullglob
+# Mirror the upstream nanopore channel: consume only regions from currently
+# selected samples that pass min_mapped_reads (filtered primertrimmed BAM
+# flagstat) and min_guppyplex_reads (fastq record count); stale/unselected/
+# gate-failed beds are dropped instead of bypassing the empty-channel path.
+samples_csv=$(printf '%s' "{config.samples_list}" | tr -d '[:space:]')
+beds=()
+if [ "${#all_beds[@]}" -gt 0 ]; then
+    for bed in "${all_beds[@]}"; do
+        samp=$(basename "$bed" .amplicon.regions.bed.gz)
+        case ",${samples_csv}," in
+            *",${samp},"*) ;;
+            *) continue ;;
+        esac
+        flagstat="variants/bowtie2/samtools_stats/${samp}.mapped.sorted.bam.flagstat"
+        [ -f "$flagstat" ] || continue
+        mapped=$(awk '/ mapped [(]/ {print $1; exit}' "$flagstat")
+        case "$mapped" in
+            ''|*[!0-9]*) continue ;;
+        esac
+        [ "$mapped" -gt "{config.min_mapped_reads}" ] || continue
+        fastq="fastq/${samp}.fastq.gz"
+        [ -f "$fastq" ] || continue
+        reads=$(gzip -cd "$fastq" | awk 'END {print int(NR / 4)}')
+        if [ "$reads" -gt "{config.min_guppyplex_reads}" ]; then
+            beds+=("$bed")
+        fi
+    done
+fi
 if [ "${#beds[@]}" -eq 0 ]; then
     echo "plot_mosdepth_amplicon_nanopore: no amplicon regions inputs; upstream channel would be empty" 1>&2
     mkdir -p "$outdir"

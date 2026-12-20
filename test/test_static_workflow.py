@@ -346,8 +346,23 @@ class WorkflowStructureTests(unittest.TestCase):
             self.assertIn('[ "$eff_ncol" -eq 5 ]', RULES[name]["shell"])
             self.assertIn("cannot determine regions columns", RULES[name]["shell"])
             self.assertIn("NO_INPUTS.txt", RULES[name]["shell"])
+            # selected-sample + nanopore gate filtering (stale beds dropped)
+            self.assertIn("samples_csv", RULES[name]["shell"])
+            self.assertNotIn("{sample}", RULES[name]["shell"])
+            self.assertIn(".mapped.sorted.bam.flagstat", RULES[name]["shell"])
+            self.assertIn("fastq/${samp}.fastq.gz", RULES[name]["shell"])
+            self.assertIn("config.min_mapped_reads", RULES[name]["shell"])
+            self.assertIn("config.min_guppyplex_reads", RULES[name]["shell"])
         for name in ("plot_mosdepth_genome", "plot_mosdepth_amplicon"):
             shell = RULES[name]["shell"]
+            # production mosdepth beds are {sample}.mosdepth.regions.bed.gz
+            self.assertIn("*.mosdepth.regions.bed.gz", shell)
+            self.assertIn('samp=$(basename "$bed" .mosdepth.regions.bed.gz)', shell)
+            self.assertIn("--input_suffix .mosdepth.regions.bed.gz", shell)
+            self.assertNotIn('samp=$(basename "$bed" .regions.bed.gz)', shell)
+            self.assertIn(".sorted.bam.flagstat", shell)
+            self.assertIn("samples_csv", shell)
+            self.assertNotIn("{sample}", shell)
             # heatmap only when upstream R would emit it (5-column named
             # multi-sample regions), never for 4-column genome regions
             self.assertIn('[ "$eff_ncol" -eq 5 ]', shell)
