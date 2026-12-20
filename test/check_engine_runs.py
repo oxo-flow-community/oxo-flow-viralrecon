@@ -29,6 +29,15 @@ def fastq_gz(path, n_reads):
             fh.write(f"@r{i}\nACGTACGT\n+\nIIIIIIII\n")
 
 
+GENOME_BED_TEXT = "chr1\t1\t200\t5\nchr1\t201\t400\t7\n"
+AMPLICON_BED_TEXT = "chr1\t1\t10\tamp1\t5\nchr1\t11\t20\tamp2\t7\n"
+
+
+def write_gz(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(gzip.compress(text.encode()))
+
+
 def show_failure(proc, label, root):
     print(f"FAIL {label}: rc={proc.returncode}", file=sys.stderr)
     for rel in sorted(Path(root, ".oxo-flow").glob("**/*.log"))[:8]:
@@ -215,9 +224,13 @@ os.makedirs(os.path.dirname(prefix), exist_ok=True)
 open(prefix + ".mosdepth.global.dist.txt", "w").write("0\t100\t1\n")
 open(prefix + ".mosdepth.summary.txt", "w").write("chrom\tlength\tbases\tmean\tmin\tmax\n")
 open(prefix + ".per-base.bed.gz", "wb").write(gzip.compress(b"chr1\t1\t10\t5\n"))
-open(prefix + ".regions.bed.gz", "wb").write(gzip.compress(b"chr1\t1\t10\tamp1\t5\n"))
+by = args[args.index("--by") + 1] if "--by" in args else None
+# mosdepth --by <window> writes 4-column regions (chrom start end mean);
+# --by <bed with names> writes 5-column regions (chrom start end name mean).
+region_line = b"chr1\t1\t10\t5\n" if (by and by.isdigit()) else b"chr1\t1\t10\tamp1\t5\n"
+open(prefix + ".regions.bed.gz", "wb").write(gzip.compress(region_line))
 if "--thresholds" in args:
-    open(prefix + ".thresholds.bed.gz", "wb").write(gzip.compress(b"chr1\t1\t10\tamp1\t5\n"))
+    open(prefix + ".thresholds.bed.gz", "wb").write(gzip.compress(region_line))
 """
 
 MARKER_STUB = r"""
@@ -294,7 +307,7 @@ if os.environ.get("STUB_MOSDEPTH_EMPTY") == "1":
 """
 
 NANOPORE_PLOT_STUB = r"""
-import os, sys
+import gzip, math, os, sys
 args = sys.argv[1:]
 def opt(name):
     return args[args.index(name) + 1] if name in args else None
@@ -305,23 +318,57 @@ outdir = opt("--output_dir")
 suffix = opt("--output_suffix")
 in_suffix = opt("--input_suffix") or ".regions.bed.gz"
 os.makedirs(outdir, exist_ok=True)
+
+def read_rows(path):
+    if open(path, "rb").read(2) == b"\x1f\x8b":
+        with gzip.open(path, "rt") as fh:
+            return [line.rstrip("\n").split("\t") for line in fh if line.strip()]
+    with open(path) as fh:
+        return [line.rstrip("\n").split("\t") for line in fh if line.strip()]
+
+first_rows = read_rows(files[0]) if files else []
+nf = len(first_rows[0]) if first_rows else 0
+# Upstream plot_mosdepth_regions.r: read.delim(...)[, -6] then cbind(sample).
+eff = nf - 1 if nf >= 6 else nf
+amplicon_shape = (eff + 1 == 6)
+header = (["chrom", "start", "end", "region", "coverage", "sample"]
+          if amplicon_shape else ["chrom", "start", "end", "coverage", "sample"])
 samples = []
+per_sample = {}
 for path in files:
     base = os.path.basename(path)
     sample = base[:-len(in_suffix)] if base.endswith(in_suffix) else base
     samples.append(sample)
-    rows = ["chrom\tstart\tend\tregion\tcoverage\tsample\n"]
-    rows.append(f"chr1\t1\t10\tamp1\t5\t{sample}\n")
-    rows.append(f"chr1\t11\t20\tamp2\t7\t{sample}\n")
-    open(os.path.join(outdir, f"{sample}.{suffix}.coverage.tsv"), "w").writelines(rows)
-    open(os.path.join(outdir, f"{sample}.{suffix}.coverage.pdf"), "w").write("%PDF-1.4\n")
-agg = ["chrom\tstart\tend\tregion\tcoverage\tsample\n"]
-for sample in samples:
-    agg.append(f"chr1\t1\t10\tamp1\t5\t{sample}\n")
-open(os.path.join(outdir, f"all_samples.{suffix}.coverage.tsv"), "w").writelines(agg)
-if len(files) > 1:
+    rows = read_rows(path)
+    out_rows = []
+    for cols in rows:
+        if amplicon_shape:
+            chrom, start, end, region, cov = (cols + ["", "", "", "", ""])[:5]
+            out_rows.append([chrom, start, end, region, cov, sample])
+        else:
+            chrom, start, end, cov = (cols + ["", "", "", ""])[:4]
+            out_rows.append([chrom, start, end, cov, sample])
+    per_sample[sample] = out_rows
+    open(os.path.join(outdir, f"{sample}.{suffix}.coverage.tsv"), "w").write(
+        "\t".join(header) + "\n" + "".join("\t".join(r) + "\n" for r in out_rows))
+    if os.environ.get("STUB_RSCRIPT_OMIT_PDF") != sample:
+        open(os.path.join(outdir, f"{sample}.{suffix}.coverage.pdf"), "w").write("%PDF-1.4\n")
+agg_rows = [row for sample in samples for row in per_sample[sample]]
+open(os.path.join(outdir, f"all_samples.{suffix}.coverage.tsv"), "w").write(
+    "\t".join(header) + "\n" + "".join("\t".join(r) + "\n" for r in agg_rows))
+if (amplicon_shape and len(files) > 1
+        and os.environ.get("STUB_RSCRIPT_OMIT_HEATMAP") != "1"):
+    regions = []
+    for cols in first_rows:
+        if cols[3] not in regions:
+            regions.append(cols[3])
+    lines = ["sample\t" + "\t".join(regions)]
+    for sample in samples:
+        vals = {row[3]: float(row[4]) for row in per_sample[sample]}
+        lines.append(sample + "\t" + "\t".join(
+            "%.6g" % (math.log10(vals.get(r, 0.0) + 1.0)) for r in regions))
     open(os.path.join(outdir, f"all_samples.{suffix}.heatmap.tsv"), "w").write(
-        "sample\tamp1\tamp2\n" + "".join(f"{s}\t0.778151\t0.90309\n" for s in samples))
+        "\n".join(lines) + "\n")
     open(os.path.join(outdir, f"all_samples.{suffix}.heatmap.pdf"), "w").write("%PDF-1.4\n")
 """
 
@@ -860,53 +907,133 @@ def scenario_nanopore_mosdepth_outputs(tmp):
 
 
 def scenario_nanopore_plot_outputs(tmp):
-    def make_run(name, suffix):
+    def make_run(name, suffix, rows):
         run = MinimalRun(Path(tmp) / name)
         run.write_stub("Rscript", NANOPORE_PLOT_STUB, python=True)
         for s in ("S1", "S2"):
-            run.write(f"variants/mosdepth/{s}.{suffix}.regions.bed.gz",
-                      "chr1\t1\t10\tamp1\t5\n")
+            write_gz(run.path(f"variants/mosdepth/{s}.{suffix}.regions.bed.gz"), rows)
         return run
 
     args = ("--arg", "platform=nanopore", "--arg", "skip_variants=false",
             "--arg", "skip_mosdepth=false")
 
-    run = make_run("np_plot_genome", "reference")
+    # Real mosdepth --by 200 genome regions are 4-column; upstream R emits
+    # per-sample coverage only, no heatmap, for any cohort size.
+    run = make_run("np_plot_genome", "reference", GENOME_BED_TEXT)
     wf = run.workflow(["plot_mosdepth_genome_nanopore"])
-    run_ok(run, wf, *args, samples="first:1")
+    run_ok(run, wf, *args, samples="first:2")
     for rel in (
         "variants/mosdepth/genome/all_samples.reference.coverage.tsv",
         "variants/mosdepth/genome/all_samples.reference.heatmap.tsv",
         "variants/mosdepth/genome/all_samples.reference.heatmap.pdf",
         "variants/mosdepth/genome/S1.reference.coverage.tsv",
+        "variants/mosdepth/genome/S1.reference.coverage.pdf",
+        "variants/mosdepth/genome/S2.reference.coverage.tsv",
         "variants/mosdepth/genome/S2.reference.coverage.pdf",
     ):
         assert run.exists(rel) and run.path(rel).stat().st_size > 0, rel
-    print("PASS engine nanopore genome plot outputs validated")
+    cov = run.read("variants/mosdepth/genome/all_samples.reference.coverage.tsv")
+    assert cov.startswith("chrom\tstart\tend\tcoverage\tsample\n"), cov
+    assert run.read(
+        "variants/mosdepth/genome/all_samples.reference.heatmap.tsv") == "sample\tnote\n"
+    print("PASS engine nanopore genome plot 4-column no-heatmap contract")
 
-    run2 = make_run("np_plot_amplicon", "amplicon")
+    # Upstream nanopore plots gate on !skip_mosdepth only (skip_variants does
+    # not skip them; the nanopore mosdepth producers are not skip_variants-gated).
+    run_sv = make_run("np_plot_skip_variants", "reference", GENOME_BED_TEXT)
+    wf_sv = run_sv.workflow(["plot_mosdepth_genome_nanopore"])
+    run_ok(run_sv, wf_sv, "--arg", "platform=nanopore", "--arg", "skip_variants=true",
+           "--arg", "skip_mosdepth=false", samples="first:2")
+    assert run_sv.exists("variants/mosdepth/genome/all_samples.reference.coverage.tsv")
+    run_skip = make_run("np_plot_skip_mosdepth", "reference", GENOME_BED_TEXT)
+    wf_skip = run_skip.workflow(["plot_mosdepth_genome_nanopore"])
+    run_ok(run_skip, wf_skip, "--arg", "platform=nanopore",
+           "--arg", "skip_mosdepth=true", samples="first:2")
+    assert not run_skip.exists("variants/mosdepth/genome")
+    print("PASS engine nanopore plot gating matches upstream (!skip_mosdepth only)")
+
+    run2 = make_run("np_plot_amplicon", "amplicon", AMPLICON_BED_TEXT)
     wf2 = run2.workflow(["plot_mosdepth_amplicon_nanopore"])
-    run_ok(run2, wf2, *args, samples="first:1")
+    run_ok(run2, wf2, *args, samples="first:2")
     for rel in (
         "variants/mosdepth/all_samples_amplicon_coverage_mqc.tsv",
         "variants/mosdepth/amplicon/all_samples.amplicon.coverage.tsv",
         "variants/mosdepth/amplicon/all_samples.amplicon.heatmap.tsv",
         "variants/mosdepth/amplicon/all_samples.amplicon.heatmap.pdf",
         "variants/mosdepth/amplicon/S1.amplicon.coverage.tsv",
+        "variants/mosdepth/amplicon/S1.amplicon.coverage.pdf",
+        "variants/mosdepth/amplicon/S2.amplicon.coverage.tsv",
         "variants/mosdepth/amplicon/S2.amplicon.coverage.pdf",
     ):
         assert run2.exists(rel) and run2.path(rel).stat().st_size > 0, rel
     assert "sample\tamp1\tamp2" in run2.read(
         "variants/mosdepth/all_samples_amplicon_coverage_mqc.tsv")
-    print("PASS engine nanopore amplicon plot outputs validated")
+    print("PASS engine nanopore amplicon 5-column plot outputs validated")
 
-    run3 = make_run("np_plot_fail", "amplicon")
+    run3 = make_run("np_plot_fail", "amplicon", AMPLICON_BED_TEXT)
     run3.env["STUB_RSCRIPT_FAIL"] = "1"
     wf3 = run3.workflow(["plot_mosdepth_amplicon_nanopore"])
-    run_fail(run3, wf3, *args, samples="first:1")
+    run_fail(run3, wf3, *args, samples="first:2")
     assert not run3.exists("variants/mosdepth/amplicon")
     assert not run3.exists("variants/mosdepth/all_samples_amplicon_coverage_mqc.tsv")
     print("PASS engine nanopore plot rejects Rscript failure")
+
+
+def scenario_plot_all_filtered(tmp):
+    """All samples fail min_mapped_reads: mosdepth rules are skipped by their
+    runtime gates, but the statically-gated plot rules still run and must emit
+    the upstream empty-channel sentinels instead of failing."""
+    for name, mosdepth_rule, plot_rule, subdir in (
+        ("ill_genome_all_filtered", "mosdepth_genome", "plot_mosdepth_genome", "genome"),
+        ("ill_amplicon_all_filtered", "mosdepth_amplicon", "plot_mosdepth_amplicon", "amplicon"),
+    ):
+        run = MinimalRun(Path(tmp) / name)
+        for s in ("S1", "S2"):
+            run.write(f"variants/bowtie2/{s}.ivar_trim.sorted.bam", "BAM\n")
+            run.write(f"variants/bowtie2/samtools_stats/{s}.sorted.bam.flagstat",
+                      "0 + 0 mapped (0.00% : N/A)\n")
+        run.write("reference/primers.collapsed.bed", "chr1\t1\t10\tamp1\n")
+        wf = run.workflow([mosdepth_rule, plot_rule])
+        run_ok(run, wf, "--arg", "min_mapped_reads=1000", samples="first:2")
+        outdir = f"variants/bowtie2/mosdepth/{subdir}"
+        for rel in (
+            f"{outdir}/all_samples.mosdepth.coverage.tsv",
+            f"{outdir}/all_samples.mosdepth.heatmap.tsv",
+            f"{outdir}/all_samples.mosdepth.heatmap.pdf",
+            f"{outdir}/NO_INPUTS.txt",
+        ):
+            assert run.exists(rel) and run.path(rel).stat().st_size > 0, rel
+        assert run.read(f"{outdir}/all_samples.mosdepth.heatmap.tsv") == "sample\tnote\n"
+        assert not run.exists(f"{outdir}/S1.mosdepth.mosdepth.regions.bed.gz")
+        assert not run.exists(f"{outdir}/S2.mosdepth.mosdepth.regions.bed.gz")
+        print(f"PASS engine {name}: all-filtered mosdepth skipped, plot sentinel emitted")
+
+    for name, suffix, mosdepth_rule, plot_rule in (
+        ("np_genome_all_filtered", "reference", "mosdepth_genome_nanopore",
+         "plot_mosdepth_genome_nanopore"),
+        ("np_amplicon_all_filtered", "amplicon", "mosdepth_amplicon_nanopore",
+         "plot_mosdepth_amplicon_nanopore"),
+    ):
+        run = MinimalRun(Path(tmp) / name)
+        for s in ("S1", "S2"):
+            run.write(f"variants/artic_minion/{s}.primertrimmed.rg.sorted.bam", "BAM\n")
+            run.write(f"variants/artic_minion/{s}.primertrimmed.rg.sorted.bam.bai", "BAI\n")
+            fastq_gz(run.path(f"fastq/{s}.fastq.gz"), 20)
+            run.write(f"variants/bowtie2/samtools_stats/{s}.mapped.sorted.bam.flagstat",
+                      "0 + 0 mapped (0.00% : N/A)\n")
+        run.write("reference/primers.collapsed.bed", "chr1\t1\t10\tamp1\n")
+        wf = run.workflow([mosdepth_rule, plot_rule])
+        run_ok(run, wf, "--arg", "platform=nanopore", "--arg", "min_guppyplex_reads=5",
+               "--arg", "min_mapped_reads=1", samples="first:2")
+        if suffix == "reference":
+            assert run.exists("variants/mosdepth/genome/NO_INPUTS.txt")
+        else:
+            assert run.exists("variants/mosdepth/amplicon/NO_INPUTS.txt")
+            assert run.read(
+                "variants/mosdepth/all_samples_amplicon_coverage_mqc.tsv") == "sample\n"
+        assert not run.exists(f"variants/mosdepth/S1.{suffix}.mosdepth.summary.txt")
+        assert not run.exists(f"variants/mosdepth/S2.{suffix}.mosdepth.summary.txt")
+        print(f"PASS engine {name}: nanopore all-filtered sentinel parity")
 
 
 def main():
@@ -918,7 +1045,8 @@ def main():
                  scenario_align_zero_mapped,
                  scenario_freyja_gates,
                  scenario_nanopore_mosdepth_outputs,
-                 scenario_nanopore_plot_outputs]
+                 scenario_nanopore_plot_outputs,
+                 scenario_plot_all_filtered]
     with tempfile.TemporaryDirectory(prefix="vr-engine-tests-") as tmp:
         for fn in scenarios:
             fn(tmp)

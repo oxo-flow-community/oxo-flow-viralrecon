@@ -340,6 +340,21 @@ class WorkflowStructureTests(unittest.TestCase):
             self.assertIn(name, RULES)
             self.assertIn("plot_mosdepth_regions.r", RULES[name]["shell"])
             self.assertNotIn("|| :", RULES[name]["shell"])
+            # upstream gates nanopore mosdepth plots on !skip_mosdepth only
+            self.assertEqual(RULES[name]["when"],
+                             "config.platform == 'nanopore' && !config.skip_mosdepth")
+            self.assertIn('[ "$eff_ncol" -eq 5 ]', RULES[name]["shell"])
+            self.assertIn("cannot determine regions columns", RULES[name]["shell"])
+            self.assertIn("NO_INPUTS.txt", RULES[name]["shell"])
+        for name in ("plot_mosdepth_genome", "plot_mosdepth_amplicon"):
+            shell = RULES[name]["shell"]
+            # heatmap only when upstream R would emit it (5-column named
+            # multi-sample regions), never for 4-column genome regions
+            self.assertIn('[ "$eff_ncol" -eq 5 ]', shell)
+            self.assertNotIn('if [ "${#beds[@]}" -gt 1 ]; then', shell)
+            # empty upstream channel (all samples filtered) emits sentinels
+            self.assertIn("NO_INPUTS.txt", shell)
+            self.assertIn("upstream plot channel empty", shell)
         self.assertIn("variants/mosdepth/all_samples_amplicon_coverage_mqc.tsv",
                       RULES["plot_mosdepth_amplicon_nanopore"]["output"])
         np_multi = RULES["multiqc_nanopore"]["expand_inputs"]

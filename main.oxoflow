@@ -1496,12 +1496,60 @@ outdir="$wd/variants/bowtie2/mosdepth/genome"
 out_cov="$outdir/all_samples.mosdepth.coverage.tsv"
 out_htsv="$outdir/all_samples.mosdepth.heatmap.tsv"
 out_hpdf="$outdir/all_samples.mosdepth.heatmap.pdf"
-rm -f "$out_cov" "$out_htsv" "$out_hpdf"
+rm -f "$out_cov" "$out_htsv" "$out_hpdf" "$outdir/NO_INPUTS.txt"
 mkdir -p "$outdir"
 shopt -s nullglob
-beds=(variants/bowtie2/mosdepth/genome/*.regions.bed.gz)
+all_beds=(variants/bowtie2/mosdepth/genome/*.regions.bed.gz)
 shopt -u nullglob
-[ "${#beds[@]}" -gt 0 ] || { echo "plot_mosdepth_genome: no regions.bed.gz inputs" 1>&2; exit 1; }
+# Mirror the upstream channel: consume only regions from currently selected
+# samples that passed the min_mapped_reads flagstat gate (stale beds from an
+# earlier run or unselected samples must not leak into the plot).
+samples_csv=$(printf '%s' "{config.samples_list}" | tr -d '[:space:]')
+beds=()
+if [ "${#all_beds[@]}" -gt 0 ]; then
+    for bed in "${all_beds[@]}"; do
+        samp=$(basename "$bed" .regions.bed.gz)
+        case ",${samples_csv}," in
+            *",${samp},"*) ;;
+            *) continue ;;
+        esac
+        flagstat="variants/bowtie2/samtools_stats/${samp}.sorted.bam.flagstat"
+        [ -f "$flagstat" ] || { echo "plot_mosdepth_genome: missing flagstat for $samp" 1>&2; exit 1; }
+        mapped=$(awk '/ mapped [(]/ {print $1; exit}' "$flagstat")
+        [ -n "$mapped" ] || { echo "plot_mosdepth_genome: cannot read mapped reads from $flagstat" 1>&2; exit 1; }
+        if [ "$mapped" -gt "{config.min_mapped_reads}" ]; then
+            beds+=("$bed")
+        fi
+    done
+fi
+if [ "${#beds[@]}" -eq 0 ]; then
+    # Upstream only launches PLOT_MOSDEPTH_REGIONS when mosdepth produced
+    # regions (e.g. every sample failed min_mapped_reads -> empty channel).
+    # Keep the declared outputs as explicit non-data placeholders.
+    echo "plot_mosdepth_genome: no regions.bed.gz inputs; upstream plot channel empty" 1>&2
+    printf 'chrom\tstart\tend\tcoverage\tsample\n' > "$out_cov"
+    printf 'sample\tnote\n' > "$out_htsv"
+    printf '%%PDF-1.4\n%% no regions.bed.gz inputs: upstream plot channel empty\n' > "$out_hpdf"
+    printf 'no input regions\n' > "$outdir/NO_INPUTS.txt"
+    exit 0
+fi
+# Upstream plot_mosdepth_regions.r emits the heatmap only when
+# ncol(dat) == 6 (raw regions width after dropping column 6, plus the
+# sample column) and length(inputs) > 1. mosdepth --by 200 writes
+# 4-column genome regions (chrom start end mean) -> 5 combined columns
+# -> no heatmap for any cohort size; 5-column named regions (amplicon)
+# -> 6 combined columns -> heatmap for multi-sample cohorts.
+raw_ncol=$(set +o pipefail; gzip -cd "${beds[0]}" | awk -F'\\t' 'NF {print NF; exit}')
+[ -n "$raw_ncol" ] || { echo "plot_mosdepth: cannot determine regions columns from ${beds[0]}" 1>&2; exit 1; }
+if [ "$raw_ncol" -eq 6 ]; then
+    eff_ncol=5
+else
+    eff_ncol=$raw_ncol
+fi
+want_heatmap=0
+if [ "${#beds[@]}" -gt 1 ] && [ "$eff_ncol" -eq 5 ]; then
+    want_heatmap=1
+fi
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/oxo-vr-plot-mosdepth-genome.XXXXXX")
 cleanup_scratch() { rm -rf -- "$tmp"; }
 trap cleanup_scratch EXIT
@@ -1521,18 +1569,20 @@ for bed in "${beds[@]}"; do
     [ -s "$tmp/${samp}.mosdepth_genome.coverage.tsv" ] || { echo "plot_mosdepth_genome: missing per-sample coverage TSV for $samp" 1>&2; exit 1; }
     [ -s "$tmp/${samp}.mosdepth_genome.coverage.pdf" ] || { echo "plot_mosdepth_genome: missing per-sample coverage PDF for $samp" 1>&2; exit 1; }
 done
-if [ "${#beds[@]}" -gt 1 ]; then
+if [ "$want_heatmap" -eq 1 ]; then
     [ -s "$htsv" ] || { echo "plot_mosdepth_genome: multi-sample heatmap TSV missing" 1>&2; exit 1; }
     [ -s "$hpdf" ] || { echo "plot_mosdepth_genome: multi-sample heatmap PDF missing" 1>&2; exit 1; }
 else
-    # Upstream PLOT_MOSDEPTH_REGIONS only emits heatmap outputs for >1
-    # samples. R succeeded above; keep a clearly marked non-empty sentinel
-    # for the single-sample case rather than masking tool failures.
+    # Upstream emits no heatmap for single-sample cohorts or 4-column
+    # genome regions (ncol(dat) != 6). R succeeded above; keep clearly
+    # marked non-data sentinels for the declared output paths.
     if [ ! -s "$htsv" ]; then
         printf 'sample\tnote\n' > "$htsv"
-        printf '%%PDF-1.4\n%% single-sample cohort: no multi-sample heatmap\n' > "$hpdf"
     fi
-    [ -s "$htsv" ] && [ -s "$hpdf" ] || { echo "plot_mosdepth_genome: incomplete single-sample heatmap outputs" 1>&2; exit 1; }
+    if [ ! -s "$hpdf" ]; then
+        printf '%%PDF-1.4\n%% no upstream multi-sample heatmap (single-sample cohort or 4-column genome regions)\n' > "$hpdf"
+    fi
+    [ -s "$htsv" ] && [ -s "$hpdf" ] || { echo "plot_mosdepth_genome: incomplete heatmap sentinel outputs" 1>&2; exit 1; }
 fi
 mv "$cov" "$out_cov"
 mv "$htsv" "$out_htsv"
@@ -1596,12 +1646,59 @@ outdir="$wd/variants/bowtie2/mosdepth/amplicon"
 out_cov="$outdir/all_samples.mosdepth.coverage.tsv"
 out_htsv="$outdir/all_samples.mosdepth.heatmap.tsv"
 out_hpdf="$outdir/all_samples.mosdepth.heatmap.pdf"
-rm -f "$out_cov" "$out_htsv" "$out_hpdf"
+rm -f "$out_cov" "$out_htsv" "$out_hpdf" "$outdir/NO_INPUTS.txt"
 mkdir -p "$outdir"
 shopt -s nullglob
-beds=(variants/bowtie2/mosdepth/amplicon/*.regions.bed.gz)
+all_beds=(variants/bowtie2/mosdepth/amplicon/*.regions.bed.gz)
 shopt -u nullglob
-[ "${#beds[@]}" -gt 0 ] || { echo "plot_mosdepth_amplicon: no regions.bed.gz inputs" 1>&2; exit 1; }
+# Mirror the upstream channel: consume only regions from currently selected
+# samples that passed the min_mapped_reads flagstat gate (stale beds from an
+# earlier run or unselected samples must not leak into the plot).
+samples_csv=$(printf '%s' "{config.samples_list}" | tr -d '[:space:]')
+beds=()
+if [ "${#all_beds[@]}" -gt 0 ]; then
+    for bed in "${all_beds[@]}"; do
+        samp=$(basename "$bed" .regions.bed.gz)
+        case ",${samples_csv}," in
+            *",${samp},"*) ;;
+            *) continue ;;
+        esac
+        flagstat="variants/bowtie2/samtools_stats/${samp}.sorted.bam.flagstat"
+        [ -f "$flagstat" ] || { echo "plot_mosdepth_amplicon: missing flagstat for $samp" 1>&2; exit 1; }
+        mapped=$(awk '/ mapped [(]/ {print $1; exit}' "$flagstat")
+        [ -n "$mapped" ] || { echo "plot_mosdepth_amplicon: cannot read mapped reads from $flagstat" 1>&2; exit 1; }
+        if [ "$mapped" -gt "{config.min_mapped_reads}" ]; then
+            beds+=("$bed")
+        fi
+    done
+fi
+if [ "${#beds[@]}" -eq 0 ]; then
+    # Upstream only launches PLOT_MOSDEPTH_REGIONS when MOSDEPTH_AMPLICON
+    # produced regions (e.g. every sample failed min_mapped_reads -> empty
+    # channel). Keep the declared outputs as explicit non-data placeholders.
+    echo "plot_mosdepth_amplicon: no regions.bed.gz inputs; upstream plot channel empty" 1>&2
+    printf 'chrom\tstart\tend\tregion\tcoverage\tsample\n' > "$out_cov"
+    printf 'sample\tnote\n' > "$out_htsv"
+    printf '%%PDF-1.4\n%% no regions.bed.gz inputs: upstream plot channel empty\n' > "$out_hpdf"
+    printf 'no input regions\n' > "$outdir/NO_INPUTS.txt"
+    exit 0
+fi
+# Upstream plot_mosdepth_regions.r emits the heatmap only when
+# ncol(dat) == 6 (raw regions width after dropping column 6, plus the
+# sample column) and length(inputs) > 1: 5-column named amplicon
+# regions -> heatmap for multi-sample cohorts; 4-column genome regions
+# -> never (the genome rule shares this contract).
+raw_ncol=$(set +o pipefail; gzip -cd "${beds[0]}" | awk -F'\\t' 'NF {print NF; exit}')
+[ -n "$raw_ncol" ] || { echo "plot_mosdepth: cannot determine regions columns from ${beds[0]}" 1>&2; exit 1; }
+if [ "$raw_ncol" -eq 6 ]; then
+    eff_ncol=5
+else
+    eff_ncol=$raw_ncol
+fi
+want_heatmap=0
+if [ "${#beds[@]}" -gt 1 ] && [ "$eff_ncol" -eq 5 ]; then
+    want_heatmap=1
+fi
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/oxo-vr-plot-mosdepth-amplicon.XXXXXX")
 cleanup_scratch() { rm -rf -- "$tmp"; }
 trap cleanup_scratch EXIT
@@ -1621,18 +1718,20 @@ for bed in "${beds[@]}"; do
     [ -s "$tmp/${samp}.mosdepth_amplicon.coverage.tsv" ] || { echo "plot_mosdepth_amplicon: missing per-sample coverage TSV for $samp" 1>&2; exit 1; }
     [ -s "$tmp/${samp}.mosdepth_amplicon.coverage.pdf" ] || { echo "plot_mosdepth_amplicon: missing per-sample coverage PDF for $samp" 1>&2; exit 1; }
 done
-if [ "${#beds[@]}" -gt 1 ]; then
+if [ "$want_heatmap" -eq 1 ]; then
     [ -s "$htsv" ] || { echo "plot_mosdepth_amplicon: multi-sample heatmap TSV missing" 1>&2; exit 1; }
     [ -s "$hpdf" ] || { echo "plot_mosdepth_amplicon: multi-sample heatmap PDF missing" 1>&2; exit 1; }
 else
-    # Upstream PLOT_MOSDEPTH_REGIONS only emits heatmap outputs for >1
-    # samples. R succeeded above; keep a clearly marked non-empty sentinel
-    # for the single-sample case rather than masking tool failures.
+    # Upstream emits no heatmap for single-sample cohorts or non-amplicon
+    # (4-column) regions. R succeeded above; keep clearly marked non-data
+    # sentinels for the declared output paths.
     if [ ! -s "$htsv" ]; then
         printf 'sample\tnote\n' > "$htsv"
-        printf '%%PDF-1.4\n%% single-sample cohort: no multi-sample heatmap\n' > "$hpdf"
     fi
-    [ -s "$htsv" ] && [ -s "$hpdf" ] || { echo "plot_mosdepth_amplicon: incomplete single-sample heatmap outputs" 1>&2; exit 1; }
+    if [ ! -s "$hpdf" ]; then
+        printf '%%PDF-1.4\n%% no upstream multi-sample heatmap (single-sample cohort or non-amplicon regions)\n' > "$hpdf"
+    fi
+    [ -s "$htsv" ] && [ -s "$hpdf" ] || { echo "plot_mosdepth_amplicon: incomplete heatmap sentinel outputs" 1>&2; exit 1; }
 fi
 mv "$cov" "$out_cov"
 mv "$htsv" "$out_htsv"
@@ -5089,7 +5188,7 @@ name = "plot_mosdepth_genome_nanopore"
 input = ["variants/mosdepth/*.reference.regions.bed.gz", "scripts/plot_mosdepth_regions.r"]
 output = ["variants/mosdepth/genome"]
 description = "Coverage plots across nanopore samples (upstream PLOT_MOSDEPTH_REGIONS_GENOME)"
-when = "config.platform == 'nanopore' && !config.skip_variants && !config.skip_mosdepth"
+when = "config.platform == 'nanopore' && !config.skip_mosdepth"
 depends_on = ["mosdepth_genome_nanopore"]
 shell = """
 set -euo pipefail
@@ -5105,6 +5204,22 @@ if [ "${#beds[@]}" -eq 0 ]; then
     printf 'no input regions\n' > "$outdir/NO_INPUTS.txt"
     exit 0
 fi
+# Upstream plot_mosdepth_regions.r emits the heatmap only when
+# ncol(dat) == 6 (raw regions width after dropping column 6, plus the
+# sample column) and length(inputs) > 1. mosdepth --by 200 genome
+# regions are 4-column -> 5 combined -> no heatmap for any cohort size;
+# 5-column named regions -> 6 combined -> heatmap for multi-sample.
+raw_ncol=$(set +o pipefail; gzip -cd "${beds[0]}" | awk -F'\\t' 'NF {print NF; exit}')
+[ -n "$raw_ncol" ] || { echo "plot_mosdepth: cannot determine regions columns from ${beds[0]}" 1>&2; exit 1; }
+if [ "$raw_ncol" -eq 6 ]; then
+    eff_ncol=5
+else
+    eff_ncol=$raw_ncol
+fi
+want_heatmap=0
+if [ "${#beds[@]}" -gt 1 ] && [ "$eff_ncol" -eq 5 ]; then
+    want_heatmap=1
+fi
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/oxo-vr-plot-mosdepth-genome-nanopore.XXXXXX")
 cleanup_scratch() { rm -rf -- "$tmp"; }
 trap cleanup_scratch EXIT
@@ -5115,6 +5230,8 @@ Rscript "$wd/scripts/plot_mosdepth_regions.r" \\
     --output_suffix reference \\
     --input_suffix .reference.regions.bed.gz
 cov="$tmp/all_samples.reference.coverage.tsv"
+htsv="$tmp/all_samples.reference.heatmap.tsv"
+hpdf="$tmp/all_samples.reference.heatmap.pdf"
 [ -s "$cov" ] || { echo "plot_mosdepth_genome_nanopore: Rscript produced no coverage TSV" 1>&2; exit 1; }
 [ "$(wc -l < "$cov")" -ge 2 ] || { echo "plot_mosdepth_genome_nanopore: coverage TSV has no data rows" 1>&2; exit 1; }
 for bed in "${beds[@]}"; do
@@ -5122,9 +5239,20 @@ for bed in "${beds[@]}"; do
     [ -s "$tmp/${samp}.reference.coverage.tsv" ] || { echo "plot_mosdepth_genome_nanopore: missing per-sample coverage TSV for $samp" 1>&2; exit 1; }
     [ -s "$tmp/${samp}.reference.coverage.pdf" ] || { echo "plot_mosdepth_genome_nanopore: missing per-sample coverage PDF for $samp" 1>&2; exit 1; }
 done
-if [ "${#beds[@]}" -gt 1 ]; then
-    [ -s "$tmp/all_samples.reference.heatmap.tsv" ] || { echo "plot_mosdepth_genome_nanopore: multi-sample heatmap TSV missing" 1>&2; exit 1; }
-    [ -s "$tmp/all_samples.reference.heatmap.pdf" ] || { echo "plot_mosdepth_genome_nanopore: multi-sample heatmap PDF missing" 1>&2; exit 1; }
+if [ "$want_heatmap" -eq 1 ]; then
+    [ -s "$htsv" ] || { echo "plot_mosdepth_genome_nanopore: multi-sample heatmap TSV missing" 1>&2; exit 1; }
+    [ -s "$hpdf" ] || { echo "plot_mosdepth_genome_nanopore: multi-sample heatmap PDF missing" 1>&2; exit 1; }
+else
+    # Upstream emits no heatmap for single-sample cohorts or 4-column
+    # genome regions (ncol(dat) != 6). R succeeded above; keep clearly
+    # marked non-data sentinels for the declared heatmap outputs.
+    if [ ! -s "$htsv" ]; then
+        printf 'sample\tnote\n' > "$htsv"
+    fi
+    if [ ! -s "$hpdf" ]; then
+        printf '%%PDF-1.4\n%% no upstream multi-sample heatmap (single-sample cohort or 4-column genome regions)\n' > "$hpdf"
+    fi
+    [ -s "$htsv" ] && [ -s "$hpdf" ] || { echo "plot_mosdepth_genome_nanopore: incomplete heatmap sentinel outputs" 1>&2; exit 1; }
 fi
 mkdir -p "$outdir"
 cp -a "$tmp/." "$outdir/"
@@ -5146,7 +5274,7 @@ output = [
     "variants/mosdepth/amplicon",
 ]
 description = "Amplicon coverage plots across nanopore samples (upstream PLOT_MOSDEPTH_REGIONS_AMPLICON)"
-when = "config.platform == 'nanopore' && !config.skip_variants && !config.skip_mosdepth"
+when = "config.platform == 'nanopore' && !config.skip_mosdepth"
 depends_on = ["mosdepth_amplicon_nanopore"]
 shell = """
 set -euo pipefail
@@ -5166,6 +5294,22 @@ if [ "${#beds[@]}" -eq 0 ]; then
     printf 'sample\n' > "$mqc"
     exit 0
 fi
+# Upstream plot_mosdepth_regions.r emits the heatmap only when
+# ncol(dat) == 6 (raw regions width after dropping column 6, plus the
+# sample column) and length(inputs) > 1: 5-column named amplicon
+# regions -> heatmap for multi-sample cohorts; 4-column genome regions
+# -> never (the genome rule shares this contract).
+raw_ncol=$(set +o pipefail; gzip -cd "${beds[0]}" | awk -F'\\t' 'NF {print NF; exit}')
+[ -n "$raw_ncol" ] || { echo "plot_mosdepth: cannot determine regions columns from ${beds[0]}" 1>&2; exit 1; }
+if [ "$raw_ncol" -eq 6 ]; then
+    eff_ncol=5
+else
+    eff_ncol=$raw_ncol
+fi
+want_heatmap=0
+if [ "${#beds[@]}" -gt 1 ] && [ "$eff_ncol" -eq 5 ]; then
+    want_heatmap=1
+fi
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/oxo-vr-plot-mosdepth-amplicon-nanopore.XXXXXX")
 cleanup_scratch() { rm -rf -- "$tmp"; }
 trap cleanup_scratch EXIT
@@ -5177,6 +5321,7 @@ Rscript "$wd/scripts/plot_mosdepth_regions.r" \\
     --input_suffix .amplicon.regions.bed.gz
 cov="$tmp/all_samples.amplicon.coverage.tsv"
 htsv="$tmp/all_samples.amplicon.heatmap.tsv"
+hpdf="$tmp/all_samples.amplicon.heatmap.pdf"
 [ -s "$cov" ] || { echo "plot_mosdepth_amplicon_nanopore: Rscript produced no coverage TSV" 1>&2; exit 1; }
 [ "$(wc -l < "$cov")" -ge 2 ] || { echo "plot_mosdepth_amplicon_nanopore: coverage TSV has no data rows" 1>&2; exit 1; }
 for bed in "${beds[@]}"; do
@@ -5184,20 +5329,34 @@ for bed in "${beds[@]}"; do
     [ -s "$tmp/${samp}.amplicon.coverage.tsv" ] || { echo "plot_mosdepth_amplicon_nanopore: missing per-sample coverage TSV for $samp" 1>&2; exit 1; }
     [ -s "$tmp/${samp}.amplicon.coverage.pdf" ] || { echo "plot_mosdepth_amplicon_nanopore: missing per-sample coverage PDF for $samp" 1>&2; exit 1; }
 done
-if [ "${#beds[@]}" -gt 1 ]; then
+if [ "$want_heatmap" -eq 1 ]; then
     [ -s "$htsv" ] || { echo "plot_mosdepth_amplicon_nanopore: multi-sample heatmap TSV missing" 1>&2; exit 1; }
-    [ -s "$tmp/all_samples.amplicon.heatmap.pdf" ] || { echo "plot_mosdepth_amplicon_nanopore: multi-sample heatmap PDF missing" 1>&2; exit 1; }
+    [ -s "$hpdf" ] || { echo "plot_mosdepth_amplicon_nanopore: multi-sample heatmap PDF missing" 1>&2; exit 1; }
     cp "$htsv" "$mqc"
 else
-    # single-sample cohort: upstream emits no heatmap; derive the same wide
-    # matrix for the MultiQC custom-content input from the sample's coverage,
-    # using the plot script's log10(coverage+1) transform.
-    samp=$(basename "${beds[0]}" .amplicon.regions.bed.gz)
-    awk -F'\\t' -v s="$samp" 'NR > 1 {if (!($4 in seen)) {regions[++n]=$4; seen[$4]=1} vals[$4]=$5}
+    if [ "${#beds[@]}" -eq 1 ] && [ "$eff_ncol" -eq 5 ]; then
+        # single-sample cohort: upstream emits no heatmap; derive the same
+        # wide matrix for the MultiQC custom-content input from the sample's
+        # coverage, using the plot script's log10(coverage+1) transform.
+        samp=$(basename "${beds[0]}" .amplicon.regions.bed.gz)
+        awk -F'\\t' -v s="$samp" 'NR > 1 {if (!($4 in seen)) {regions[++n]=$4; seen[$4]=1} vals[$4]=$5}
 END {printf "sample"; for (i=1;i<=n;i++) printf "\\t%s", regions[i]; printf "\\n%s", s;
      for (i=1;i<=n;i++) printf "\\t%.6g", log(vals[regions[i]]+1)/log(10); printf "\\n"}' \\
-        "$tmp/${samp}.amplicon.coverage.tsv" > "$mqc"
-    [ -s "$mqc" ] || { echo "plot_mosdepth_amplicon_nanopore: failed to build single-sample heatmap TSV" 1>&2; exit 1; }
+            "$tmp/${samp}.amplicon.coverage.tsv" > "$mqc"
+    else
+        # non-heatmap input shape (e.g. 4-column regions): upstream emits no
+        # heatmap; keep a header-only MultiQC placeholder.
+        printf 'sample\n' > "$mqc"
+    fi
+    [ -s "$mqc" ] || { echo "plot_mosdepth_amplicon_nanopore: failed to build MultiQC amplicon heatmap TSV" 1>&2; exit 1; }
+    # clearly marked non-data sentinels for the declared heatmap outputs
+    if [ ! -s "$htsv" ]; then
+        printf 'sample\tnote\n' > "$htsv"
+    fi
+    if [ ! -s "$hpdf" ]; then
+        printf '%%PDF-1.4\n%% no upstream heatmap (single-sample cohort or non-amplicon regions)\n' > "$hpdf"
+    fi
+    [ -s "$htsv" ] && [ -s "$hpdf" ] || { echo "plot_mosdepth_amplicon_nanopore: incomplete heatmap sentinel outputs" 1>&2; exit 1; }
 fi
 [ -s "$mqc" ] || { echo "plot_mosdepth_amplicon_nanopore: empty MultiQC amplicon heatmap TSV" 1>&2; exit 1; }
 mkdir -p "$outdir" "$(dirname "$mqc")"

@@ -1,6 +1,7 @@
 """Executed G2 scientific-audit regression tests (stubs/units, offline)."""
 import gzip
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -63,19 +64,23 @@ if "--thresholds" in args:
     files.append(prefix + ".thresholds.bed.gz")
 omit = os.environ.get("STUB_MOSDEPTH_OMIT", "")
 empty = os.environ.get("STUB_MOSDEPTH_EMPTY") == "1"
+by = args[args.index("--by") + 1] if "--by" in args else None
+# mosdepth --by <window> writes 4-column regions (chrom start end mean);
+# --by <bed with names> writes 5-column regions (chrom start end name mean).
+region_line = b"chr1\t1\t10\t5\n" if (by and by.isdigit()) else b"chr1\t1\t10\tamp1\t5\n"
 for path in files:
     if os.path.basename(path) == omit:
         continue
     if empty:
         open(path, "w").close()
     elif path.endswith(".gz"):
-        open(path, "wb").write(gzip.compress(b"chr1\t1\t10\tamp1\t5\n"))
+        open(path, "wb").write(gzip.compress(region_line))
     else:
         open(path, "w").write("x\n")
 """
 
 RSCRIPT_STUB = r"""
-import gzip, os, sys
+import gzip, math, os, sys
 args = sys.argv[1:]
 def opt(name):
     return args[args.index(name) + 1] if name in args else None
@@ -93,23 +98,61 @@ os.makedirs(outdir, exist_ok=True)
 if mode == "empty":
     open(os.path.join(outdir, "all_samples." + suffix + ".coverage.tsv"), "w").close()
     sys.exit(0)
+
+def read_rows(path):
+    if open(path, "rb").read(2) == b"\x1f\x8b":
+        with gzip.open(path, "rt") as fh:
+            return [line.rstrip("\n").split("\t") for line in fh if line.strip()]
+    with open(path) as fh:
+        return [line.rstrip("\n").split("\t") for line in fh if line.strip()]
+
+def width_after_drop6(rows):
+    # Upstream plot_mosdepth_regions.r: read.delim(...)[, -6] then cbind(sample).
+    nf = len(rows[0]) if rows else 0
+    return nf - 1 if nf >= 6 else nf
+
+first_rows = read_rows(files[0]) if files else []
+eff = width_after_drop6(first_rows)
+# Upstream ncol(dat)==6 happens for 5-column named (amplicon) regions;
+# 4-column mosdepth --by 200 genome regions stay at 5 combined columns.
+amplicon_shape = (eff + 1 == 6)
+header = (["chrom", "start", "end", "region", "coverage", "sample"]
+          if amplicon_shape else ["chrom", "start", "end", "coverage", "sample"])
 samples = []
+per_sample = {}
 for path in files:
     base_name = os.path.basename(path)
     sample = base_name[:-len(in_suffix)] if base_name.endswith(in_suffix) else base_name
     samples.append(sample)
-    rows = ["chrom\tstart\tend\tregion\tcoverage\tsample\n"]
-    rows.append("chr1\t1\t10\tamp1\t5\t" + sample + "\n")
-    rows.append("chr1\t11\t20\tamp2\t7\t" + sample + "\n")
-    open(os.path.join(outdir, sample + "." + suffix + ".coverage.tsv"), "w").writelines(rows)
-    open(os.path.join(outdir, sample + "." + suffix + ".coverage.pdf"), "w").write("%PDF-1.4\n")
-agg = ["chrom\tstart\tend\tregion\tcoverage\tsample\n"]
-for sample in samples:
-    agg.append("chr1\t1\t10\tamp1\t5\t" + sample + "\n")
-open(os.path.join(outdir, "all_samples." + suffix + ".coverage.tsv"), "w").writelines(agg)
-if len(files) > 1:
+    rows = read_rows(path)
+    out_rows = []
+    for cols in rows:
+        if amplicon_shape:
+            chrom, start, end, region, cov = (cols + ["", "", "", "", ""])[:5]
+            out_rows.append([chrom, start, end, region, cov, sample])
+        else:
+            chrom, start, end, cov = (cols + ["", "", "", ""])[:4]
+            out_rows.append([chrom, start, end, cov, sample])
+    per_sample[sample] = out_rows
+    open(os.path.join(outdir, sample + "." + suffix + ".coverage.tsv"), "w").write(
+        "\t".join(header) + "\n" + "".join("\t".join(r) + "\n" for r in out_rows))
+    if os.environ.get("STUB_RSCRIPT_OMIT_PDF") != sample:
+        open(os.path.join(outdir, sample + "." + suffix + ".coverage.pdf"), "w").write("%PDF-1.4\n")
+agg_rows = [row for sample in samples for row in per_sample[sample]]
+open(os.path.join(outdir, "all_samples." + suffix + ".coverage.tsv"), "w").write(
+    "\t".join(header) + "\n" + "".join("\t".join(r) + "\n" for r in agg_rows))
+if amplicon_shape and len(files) > 1 and os.environ.get("STUB_RSCRIPT_OMIT_HEATMAP") != "1":
+    regions = []
+    for cols in first_rows:
+        if cols[3] not in regions:
+            regions.append(cols[3])
+    lines = ["sample\t" + "\t".join(regions)]
+    for sample in samples:
+        vals = {row[3]: float(row[4]) for row in per_sample[sample]}
+        lines.append(sample + "\t" + "\t".join(
+            "%.6g" % (math.log10(vals.get(r, 0.0) + 1.0)) for r in regions))
     open(os.path.join(outdir, "all_samples." + suffix + ".heatmap.tsv"), "w").write(
-        "sample\tamp1\tamp2\n" + "".join(s + "\t5\t7\n" for s in samples))
+        "\n".join(lines) + "\n")
     open(os.path.join(outdir, "all_samples." + suffix + ".heatmap.pdf"), "w").write("%PDF-1.4\n")
 if mode == "fail_after_coverage":
     sys.exit(4)
@@ -286,61 +329,204 @@ class NanoporeMosdepthAuditTests(G2Base):
         self.assertIn("--fast-mode --by 200", (self.markers / "mosdepth").read_text())
 
 
-class MosdepthPlotAuditTests(G2Base):
-    def _seed_beds(self, wd, subdir, suffix, samples=("S1", "S2")):
-        for sample in samples:
-            wd.write(f"variants/bowtie2/mosdepth/{subdir}/{sample}.regions.bed.gz",
-                     "chr1\t1\t10\tamp1\t5\n")
+GENOME_BED_ROWS = "chr1\t1\t200\t5\nchr1\t201\t400\t7\n"
+AMPLICON_BED_ROWS = "chr1\t1\t10\tamp1\t5\nchr1\t11\t20\tamp2\t7\n"
 
-    def test_illumina_plots_require_real_outputs(self):
-        for rule, subdir, suffix in (
-            ("plot_mosdepth_genome", "genome", "mosdepth_genome"),
-            ("plot_mosdepth_amplicon", "amplicon", "mosdepth_amplicon"),
-        ):
+
+def write_gz(root, rel, text):
+    p = Path(root) / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(gzip.compress(text.encode()))
+    return p
+
+
+class MosdepthPlotAuditTests(G2Base):
+    def _seed_beds(self, wd, subdir, samples=("S1", "S2"), rows=None, mapped=5000):
+        if rows is None:
+            rows = AMPLICON_BED_ROWS if subdir == "amplicon" else GENOME_BED_ROWS
+        for sample in samples:
+            write_gz(wd.root, f"variants/bowtie2/mosdepth/{subdir}/{sample}.regions.bed.gz", rows)
+            wd.write(f"variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat",
+                     f"{mapped} + 0 mapped (100.00% : N/A)\n")
+
+    def _seed_np_beds(self, wd, suffix, samples=("S1", "S2"), rows=None):
+        if rows is None:
+            rows = AMPLICON_BED_ROWS if suffix == "amplicon" else GENOME_BED_ROWS
+        for sample in samples:
+            write_gz(wd.root, f"variants/mosdepth/{sample}.{suffix}.regions.bed.gz", rows)
+
+    def _assert_outputs_nonempty(self, wd, outputs):
+        for out in outputs:
+            p = wd.root / out
+            self.assertTrue(p.exists(), out)
+            if p.is_file():
+                self.assertGreater(p.stat().st_size, 0, out)
+            else:
+                self.assertTrue(any(p.rglob("*")), out)
+
+    def test_illumina_genome_multisample_4col_no_heatmap_sentinel(self):
+        wd = self.new_wd(("Rscript", RSCRIPT_STUB))
+        self._seed_beds(wd, "genome")
+        proc, _, outputs = wd.run_rule("plot_mosdepth_genome")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self._assert_outputs_nonempty(wd, outputs)
+        cov = wd.read(outputs[0])
+        self.assertTrue(cov.startswith("chrom\tstart\tend\tcoverage\tsample\n"), cov)
+        self.assertIn("chr1\t1\t200\t5\tS1", cov)
+        self.assertIn("chr1\t201\t400\t7\tS2", cov)
+        self.assertEqual(wd.read(outputs[1]), "sample\tnote\n")
+        self.assertIn("no upstream multi-sample heatmap", wd.read(outputs[2]))
+        self.assertFalse(wd.exists("variants/bowtie2/mosdepth/genome/NO_INPUTS.txt"))
+
+    def test_illumina_amplicon_multisample_5col_requires_heatmap(self):
+        wd = self.new_wd(("Rscript", RSCRIPT_STUB))
+        self._seed_beds(wd, "amplicon")
+        proc, _, outputs = wd.run_rule("plot_mosdepth_amplicon")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self._assert_outputs_nonempty(wd, outputs)
+        self.assertTrue(wd.read(outputs[0]).startswith(
+            "chrom\tstart\tend\tregion\tcoverage\tsample\n"))
+        ht = wd.read(outputs[1])
+        self.assertIn("sample\tamp1\tamp2", ht)
+        self.assertIn("S1\t0.778151\t0.90309", ht)
+        # an eligible multi-sample amplicon cohort must fail if R omitted the heatmap
+        wd.env["STUB_RSCRIPT_OMIT_HEATMAP"] = "1"
+        proc, _, outputs = wd.run_rule("plot_mosdepth_amplicon")
+        self.assertNotEqual(proc.returncode, 0)
+        for out in outputs:
+            self.assertFalse(wd.exists(out), out)
+
+    def test_illumina_fail_and_empty_outputs_fail_closed(self):
+        for rule, subdir in (("plot_mosdepth_genome", "genome"),
+                             ("plot_mosdepth_amplicon", "amplicon")):
             with self.subTest(rule=rule):
                 wd = self.new_wd(("Rscript", RSCRIPT_STUB))
-                self._seed_beds(wd, subdir, suffix)
-                proc, _, outputs = wd.run_rule(rule)
-                self.assertEqual(proc.returncode, 0, proc.stderr)
-                for out in outputs:
-                    self.assertTrue((wd.root / out).exists(), out)
-                # failure must not leave stale declared outputs
+                self._seed_beds(wd, subdir)
                 wd.env["STUB_RSCRIPT_MODE"] = "fail"
                 proc, _, outputs = wd.run_rule(rule)
                 self.assertNotEqual(proc.returncode, 0)
                 for out in outputs:
-                    self.assertFalse((wd.root / out).exists(), out)
-                # zero-byte R output must also fail closed
+                    self.assertFalse(wd.exists(out), out)
                 wd2 = self.new_wd(("Rscript", RSCRIPT_STUB))
-                self._seed_beds(wd2, subdir, suffix)
+                self._seed_beds(wd2, subdir)
                 wd2.env["STUB_RSCRIPT_MODE"] = "empty"
                 proc, _, outputs = wd2.run_rule(rule)
                 self.assertNotEqual(proc.returncode, 0)
                 for out in outputs:
-                    self.assertFalse((wd2.root / out).exists(), out)
+                    self.assertFalse(wd2.exists(out), out)
 
-    def test_single_sample_plot_keeps_sentinel_only_after_success(self):
+    def test_genome_still_validates_per_sample_outputs(self):
         wd = self.new_wd(("Rscript", RSCRIPT_STUB))
-        self._seed_beds(wd, "amplicon", "mosdepth_amplicon", samples=("S1",))
+        self._seed_beds(wd, "genome")
+        wd.env["STUB_RSCRIPT_OMIT_PDF"] = "S2"
+        proc, _, outputs = wd.run_rule("plot_mosdepth_genome")
+        self.assertNotEqual(proc.returncode, 0)
+        for out in outputs:
+            self.assertFalse(wd.exists(out), out)
+
+    def test_illumina_plot_filters_unselected_and_gate_failed_samples(self):
+        # S2 fails min_mapped_reads: its stale bed must not enter the plot.
+        wd = self.new_wd(("Rscript", RSCRIPT_STUB))
+        self._seed_beds(wd, "genome", samples=("S1",), mapped=5000)
+        self._seed_beds(wd, "genome", samples=("S2",), mapped=0)
+        proc, _, outputs = wd.run_rule("plot_mosdepth_genome")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        cov = wd.read(outputs[0])
+        self.assertIn("\tS1\n", cov)
+        self.assertNotIn("\tS2\n", cov)
+        self.assertEqual(wd.read(outputs[1]), "sample\tnote\n")
+        # Sample subset: an unselected S2 bed must not leak even if it passed.
+        wd2 = self.new_wd(("Rscript", RSCRIPT_STUB))
+        self._seed_beds(wd2, "amplicon")
+        proc, _, outputs = wd2.run_rule(
+            "plot_mosdepth_amplicon", config={"samples_list": "S1"})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        cov2 = wd2.read(outputs[0])
+        self.assertIn("\tS1\n", cov2)
+        self.assertNotIn("\tS2\n", cov2)
+        self.assertEqual(wd2.read(outputs[1]), "sample\tnote\n")
+        # A stale bed without its evidence flagstat fails closed.
+        wd3 = self.new_wd(("Rscript", RSCRIPT_STUB))
+        write_gz(wd3.root, "variants/bowtie2/mosdepth/genome/S1.regions.bed.gz",
+                 GENOME_BED_ROWS)
+        proc, _, outputs = wd3.run_rule("plot_mosdepth_genome")
+        self.assertNotEqual(proc.returncode, 0)
+        for out in outputs:
+            self.assertFalse(wd3.exists(out), out)
+
+    def test_genome_old_unconditional_heatmap_mutation_fails(self):
+        for rule, kind in (("plot_mosdepth_genome", "illumina"),
+                           ("plot_mosdepth_genome_nanopore", "nanopore")):
+            with self.subTest(rule=rule):
+                wd = self.new_wd(("Rscript", RSCRIPT_STUB))
+                if kind == "illumina":
+                    self._seed_beds(wd, "genome")
+                else:
+                    self._seed_np_beds(wd, "reference")
+                shell, _, outputs, _ = wd.expand(rule)
+                old = '[ "${#beds[@]}" -gt 1 ] && [ "$eff_ncol" -eq 5 ]'
+                mut = shell.replace(old, '[ "${#beds[@]}" -gt 1 ]', 1)
+                self.assertNotEqual(mut, shell)
+                proc = run_custom_shell(wd, mut)
+                self.assertNotEqual(
+                    proc.returncode, 0,
+                    "old unconditional multi-sample heatmap logic accepted 4-column genome input")
+                for out in outputs:
+                    self.assertFalse(wd.exists(out), out)
+
+    def test_illumina_zero_input_sentinel(self):
+        for rule, subdir, cov_header in (
+            ("plot_mosdepth_genome", "genome",
+             "chrom\tstart\tend\tcoverage\tsample\n"),
+            ("plot_mosdepth_amplicon", "amplicon",
+             "chrom\tstart\tend\tregion\tcoverage\tsample\n"),
+        ):
+            with self.subTest(rule=rule):
+                wd = self.new_wd(("Rscript", RSCRIPT_STUB))
+                markers = wd.root / "markers"
+                markers.mkdir()
+                wd.env["STUB_MARKER_DIR"] = str(markers)
+                # stale real outputs from an earlier run must be replaced
+                for name in ("all_samples.mosdepth.coverage.tsv",
+                             "all_samples.mosdepth.heatmap.tsv",
+                             "all_samples.mosdepth.heatmap.pdf"):
+                    wd.write(f"variants/bowtie2/mosdepth/{subdir}/{name}", "STALE")
+                proc, _, outputs = wd.run_rule(rule)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                for out in outputs:
+                    self.assertTrue(wd.exists(out), out)
+                    self.assertGreater(wd.path(out).stat().st_size, 0, out)
+                self.assertEqual(wd.read(outputs[0]), cov_header)
+                self.assertEqual(wd.read(outputs[1]), "sample\tnote\n")
+                self.assertIn("upstream plot channel empty", wd.read(outputs[2]))
+                self.assertTrue(wd.exists(
+                    f"variants/bowtie2/mosdepth/{subdir}/NO_INPUTS.txt"))
+                self.assertFalse((markers / "rscript").exists(),
+                                 "Rscript must not run on an empty upstream channel")
+
+    def test_single_sample_amplicon_plot_keeps_sentinel_after_success(self):
+        wd = self.new_wd(("Rscript", RSCRIPT_STUB))
+        self._seed_beds(wd, "amplicon", samples=("S1",))
         proc, _, outputs = wd.run_rule("plot_mosdepth_amplicon")
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        for out in outputs:
-            self.assertTrue((wd.root / out).exists(), out)
-            self.assertGreater((wd.root / out).stat().st_size, 0)
+        self._assert_outputs_nonempty(wd, outputs)
+        self.assertEqual(wd.read(outputs[1]), "sample\tnote\n")
+        self.assertIn("chrom\tstart\tend\tregion\tcoverage\tsample",
+                      wd.read(outputs[0]))
 
     def test_nanopore_amplicon_plot_outputs_and_failure(self):
         wd = self.new_wd(("Rscript", RSCRIPT_STUB))
-        for s in ("S1", "S2"):
-            wd.write(f"variants/mosdepth/{s}.amplicon.regions.bed.gz", "chr1\t1\t10\tamp1\t5\n")
+        self._seed_np_beds(wd, "amplicon")
         wd.write("variants/mosdepth/all_samples_amplicon_coverage_mqc.tsv", "STALE")
         wd.write("variants/mosdepth/amplicon/stale.txt", "STALE")
         proc, _, outputs = wd.run_rule("plot_mosdepth_amplicon_nanopore")
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertTrue(wd.exists(outputs[0]))
+        self._assert_outputs_nonempty(wd, outputs)
         self.assertIn("sample\tamp1\tamp2", wd.read(outputs[0]))
         for name in ("all_samples.amplicon.coverage.tsv", "all_samples.amplicon.heatmap.tsv",
                      "all_samples.amplicon.heatmap.pdf", "S1.amplicon.coverage.tsv",
-                     "S2.amplicon.coverage.tsv", "S1.amplicon.coverage.pdf"):
+                     "S2.amplicon.coverage.tsv", "S1.amplicon.coverage.pdf",
+                     "S2.amplicon.coverage.pdf"):
             self.assertTrue(wd.exists("variants/mosdepth/amplicon/" + name), name)
         self.assertFalse(wd.exists("variants/mosdepth/amplicon/stale.txt"))
         wd.env["STUB_RSCRIPT_MODE"] = "fail"
@@ -349,9 +535,18 @@ class MosdepthPlotAuditTests(G2Base):
         self.assertFalse(wd.exists(outputs[0]))
         self.assertFalse(wd.exists(outputs[1]))
 
+    def test_nanopore_amplicon_multisample_missing_heatmap_fails(self):
+        wd = self.new_wd(("Rscript", RSCRIPT_STUB))
+        self._seed_np_beds(wd, "amplicon")
+        wd.env["STUB_RSCRIPT_OMIT_HEATMAP"] = "1"
+        proc, _, outputs = wd.run_rule("plot_mosdepth_amplicon_nanopore")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertFalse(wd.exists(outputs[0]))
+        self.assertFalse(wd.exists(outputs[1]))
+
     def test_nanopore_single_sample_amplicon_matrix(self):
         wd = self.new_wd(("Rscript", RSCRIPT_STUB))
-        wd.write("variants/mosdepth/S1.amplicon.regions.bed.gz", "chr1\t1\t10\tamp1\t5\n")
+        self._seed_np_beds(wd, "amplicon", samples=("S1",))
         proc, _, outputs = wd.run_rule("plot_mosdepth_amplicon_nanopore")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("sample\tamp1\tamp2", wd.read(outputs[0]))
@@ -359,15 +554,146 @@ class MosdepthPlotAuditTests(G2Base):
         self.assertEqual(row[0], "S1")
         self.assertAlmostEqual(float(row[1]), 0.778151, places=5)
         self.assertAlmostEqual(float(row[2]), 0.903090, places=5)
+        self.assertTrue(wd.exists(outputs[1] + "/all_samples.amplicon.heatmap.tsv"))
 
-    def test_nanopore_genome_plot_outputs(self):
+    def test_nanopore_genome_multisample_4col_no_heatmap_sentinel(self):
         wd = self.new_wd(("Rscript", RSCRIPT_STUB))
-        for s in ("S1", "S2"):
-            wd.write(f"variants/mosdepth/{s}.reference.regions.bed.gz", "chr1\t1\t10\tamp1\t5\n")
+        self._seed_np_beds(wd, "reference")
         proc, _, outputs = wd.run_rule("plot_mosdepth_genome_nanopore")
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertTrue(wd.exists(outputs[0] + "/all_samples.reference.coverage.tsv"))
-        self.assertTrue(wd.exists(outputs[0] + "/all_samples.reference.heatmap.tsv"))
+        outdir = outputs[0]
+        cov = wd.read(outdir + "/all_samples.reference.coverage.tsv")
+        self.assertTrue(cov.startswith("chrom\tstart\tend\tcoverage\tsample\n"), cov)
+        self.assertIn("chr1\t1\t200\t5\tS1", cov)
+        for s in ("S1", "S2"):
+            for name in (f"{s}.reference.coverage.tsv", f"{s}.reference.coverage.pdf"):
+                self.assertTrue(wd.exists(outdir + "/" + name), name)
+        self.assertEqual(wd.read(outdir + "/all_samples.reference.heatmap.tsv"),
+                         "sample\tnote\n")
+        self.assertIn("no upstream multi-sample heatmap",
+                      wd.read(outdir + "/all_samples.reference.heatmap.pdf"))
+        # per-sample output validation still applies when no heatmap is expected
+        wd2 = self.new_wd(("Rscript", RSCRIPT_STUB))
+        self._seed_np_beds(wd2, "reference")
+        wd2.env["STUB_RSCRIPT_OMIT_PDF"] = "S2"
+        proc, _, outputs = wd2.run_rule("plot_mosdepth_genome_nanopore")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertFalse(wd2.exists(outputs[0]))
+
+    def test_nanopore_genome_5col_multisample_heatmap_contract(self):
+        wd = self.new_wd(("Rscript", RSCRIPT_STUB))
+        self._seed_np_beds(wd, "reference", rows=AMPLICON_BED_ROWS)
+        proc, _, outputs = wd.run_rule("plot_mosdepth_genome_nanopore")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("sample\tamp1\tamp2",
+                      wd.read(outputs[0] + "/all_samples.reference.heatmap.tsv"))
+        wd2 = self.new_wd(("Rscript", RSCRIPT_STUB))
+        self._seed_np_beds(wd2, "reference", rows=AMPLICON_BED_ROWS)
+        wd2.env["STUB_RSCRIPT_OMIT_HEATMAP"] = "1"
+        proc, _, outputs = wd2.run_rule("plot_mosdepth_genome_nanopore")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertFalse(wd2.exists(outputs[0]))
+
+    def test_nanopore_zero_input_sentinel(self):
+        wd = self.new_wd(("Rscript", RSCRIPT_STUB))
+        markers = wd.root / "markers"
+        markers.mkdir()
+        wd.env["STUB_MARKER_DIR"] = str(markers)
+        proc, _, outputs = wd.run_rule("plot_mosdepth_genome_nanopore")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(wd.exists(outputs[0] + "/NO_INPUTS.txt"))
+        wd2 = self.new_wd(("Rscript", RSCRIPT_STUB))
+        markers2 = wd2.root / "markers"
+        markers2.mkdir()
+        wd2.env["STUB_MARKER_DIR"] = str(markers2)
+        proc, _, outputs = wd2.run_rule("plot_mosdepth_amplicon_nanopore")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(wd2.exists(outputs[0]))
+        self.assertEqual(wd2.read(outputs[0]), "sample\n")
+        self.assertTrue(wd2.exists(outputs[1] + "/NO_INPUTS.txt"))
+        self.assertFalse((markers / "rscript").exists())
+        self.assertFalse((markers2 / "rscript").exists())
+
+
+REAL_R_PACKAGES = ("optparse", "ggplot2", "scales", "ComplexHeatmap", "viridis", "tidyverse")
+
+
+def _real_r_available():
+    if not shutil.which("Rscript"):
+        return False
+    pkgs = ",".join(f'"{p}"' for p in REAL_R_PACKAGES)
+    expr = (f"quit(status=if (all(sapply(c({pkgs}), requireNamespace, "
+            f"quietly=TRUE))) 0 else 1)")
+    try:
+        proc = subprocess.run(["Rscript", "-e", expr], capture_output=True, text=True,
+                              timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return proc.returncode == 0
+
+
+@unittest.skipUnless(_real_r_available(),
+                     "Rscript with upstream plot_mosdepth_regions.r dependencies unavailable")
+class RealRscriptPlotContractTests(unittest.TestCase):
+    SCRIPT = str(Path(__file__).resolve().parent.parent / "scripts" / "plot_mosdepth_regions.r")
+
+    def _run(self, rows_by_sample, in_suffix, out_suffix):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        root = Path(td.name)
+        inform = root / "in"
+        inform.mkdir()
+        files = []
+        for sample, rows in rows_by_sample.items():
+            p = inform / f"{sample}{in_suffix}"
+            p.write_bytes(gzip.compress(rows.encode()))
+            files.append(str(p))
+        outdir = root / "out"
+        proc = subprocess.run(
+            ["Rscript", self.SCRIPT,
+             "--input_files", ",".join(files),
+             "--output_dir", str(outdir),
+             "--output_suffix", out_suffix,
+             "--input_suffix", in_suffix],
+            cwd=str(root), capture_output=True, text=True, timeout=300,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr[-3000:])
+        return outdir
+
+    def test_real_script_genome_4col_never_emits_heatmap(self):
+        out = self._run({"S1": GENOME_BED_ROWS, "S2": GENOME_BED_ROWS},
+                        ".regions.bed.gz", "mosdepth_genome")
+        self.assertTrue((out / "all_samples.mosdepth_genome.coverage.tsv").is_file())
+        self.assertFalse((out / "all_samples.mosdepth_genome.heatmap.tsv").exists())
+        self.assertFalse((out / "all_samples.mosdepth_genome.heatmap.pdf").exists())
+        self.assertIn("chrom\tstart\tend\tcoverage\tsample",
+                      (out / "all_samples.mosdepth_genome.coverage.tsv").read_text())
+        for s in ("S1", "S2"):
+            self.assertGreater(
+                (out / f"{s}.mosdepth_genome.coverage.pdf").stat().st_size, 0)
+            self.assertTrue((out / f"{s}.mosdepth_genome.coverage.tsv").is_file())
+
+    def test_real_script_amplicon_5col_multisample_emits_heatmap(self):
+        rows = {"S1": AMPLICON_BED_ROWS,
+                "S2": "chr1\t1\t10\tamp1\t6\nchr1\t11\t20\tamp2\t8\n"}
+        out = self._run(rows, ".regions.bed.gz", "mosdepth_amplicon")
+        ht = out / "all_samples.mosdepth_amplicon.heatmap.tsv"
+        self.assertTrue(ht.is_file())
+        self.assertIn("sample\tamp1\tamp2", ht.read_text())
+        self.assertGreater(
+            (out / "all_samples.mosdepth_amplicon.heatmap.pdf").stat().st_size, 0)
+        self.assertTrue((out / "all_samples.mosdepth_amplicon.coverage.tsv").is_file())
+        for s in ("S1", "S2"):
+            self.assertGreater(
+                (out / f"{s}.mosdepth_amplicon.coverage.pdf").stat().st_size, 0)
+
+    def test_real_script_single_sample_amplicon_has_no_heatmap(self):
+        out = self._run({"S1": AMPLICON_BED_ROWS}, ".regions.bed.gz",
+                        "mosdepth_amplicon")
+        self.assertFalse((out / "all_samples.mosdepth_amplicon.heatmap.tsv").exists())
+        self.assertTrue((out / "all_samples.mosdepth_amplicon.coverage.tsv").is_file())
+        self.assertGreater(
+            (out / "S1.mosdepth_amplicon.coverage.pdf").stat().st_size, 0)
 
 
 class NextcladeAuditTests(G2Base):

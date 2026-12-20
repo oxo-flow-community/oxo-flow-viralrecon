@@ -73,6 +73,10 @@ assert_plan "$p" freyja_boot_updated skip
 assert_plan "$p" freyja_update skip
 assert_plan "$p" prepare_primer_fasta run
 assert_plan "$p" cutadapt run
+assert_plan "$p" mosdepth_genome run
+assert_plan "$p" plot_mosdepth_genome run
+assert_plan "$p" mosdepth_amplicon run
+assert_plan "$p" plot_mosdepth_amplicon run
 assert_plan "$p" variants_long_table run
 assert_plan "$p" multiqc run
 assert_plan "$p" multiqc_nanopore skip
@@ -221,6 +225,21 @@ assert_plan "$p" mosdepth_genome_nanopore skip
 assert_plan "$p" mosdepth_amplicon_nanopore skip
 assert_plan "$p" plot_mosdepth_genome_nanopore skip
 assert_plan "$p" plot_mosdepth_amplicon_nanopore skip
+# Upstream gates the nanopore mosdepth chain on !skip_mosdepth only; with
+# skip_variants=true and skip_mosdepth=false both mosdepth and plots still run.
+p=$(plan np_skipvars_only --arg platform=nanopore --arg skip_variants=true)
+for rule in mosdepth_genome_nanopore mosdepth_amplicon_nanopore plot_mosdepth_genome_nanopore plot_mosdepth_amplicon_nanopore; do
+    assert_plan "$p" "$rule" run
+done
+# Illumina gates the mosdepth chain on !skip_variants && !skip_mosdepth.
+p=$(plan ill_skip_variants --arg skip_variants=true)
+for rule in mosdepth_genome mosdepth_amplicon plot_mosdepth_genome plot_mosdepth_amplicon; do
+    assert_plan "$p" "$rule" skip
+done
+p=$(plan ill_skip_mosdepth --arg skip_mosdepth=true)
+for rule in mosdepth_genome mosdepth_amplicon plot_mosdepth_genome plot_mosdepth_amplicon; do
+    assert_plan "$p" "$rule" skip
+done
 
 echo "==> plan: variant/consensus caller branches"
 p=$(plan bcftools --arg variant_caller=bcftools)
