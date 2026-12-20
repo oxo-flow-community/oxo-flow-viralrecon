@@ -184,7 +184,7 @@ assert_plan "$p" freyja_boot_updated skip
 
 echo "==> plan: nanopore default"
 p=$(plan np --arg platform=nanopore)
-for rule in barcode_qc_manifest artic_guppyplex kraken2_nanopore nanopore_variants_reads_raw artic_minion vcfuniq_nanopore filter_bam_samtools_nanopore mosdepth_genome_nanopore mosdepth_amplicon_nanopore freyja_variants_nanopore freyja_demix freyja_boot nanoplot collapse_primers; do
+for rule in barcode_qc_manifest artic_guppyplex kraken2_nanopore nanopore_variants_reads_raw artic_minion vcfuniq_nanopore filter_bam_samtools_nanopore mosdepth_genome_nanopore mosdepth_amplicon_nanopore plot_mosdepth_genome_nanopore plot_mosdepth_amplicon_nanopore freyja_variants_nanopore freyja_demix freyja_boot nanoplot collapse_primers; do
     assert_plan "$p" "$rule" run
 done
 assert_plan "$p" freyja_demix_updated skip
@@ -218,6 +218,9 @@ p=$(plan np_skipvars --arg platform=nanopore --arg skip_variants=true --arg skip
 assert_plan "$p" artic_minion run
 assert_plan "$p" collapse_primers skip
 assert_plan "$p" mosdepth_genome_nanopore skip
+assert_plan "$p" mosdepth_amplicon_nanopore skip
+assert_plan "$p" plot_mosdepth_genome_nanopore skip
+assert_plan "$p" plot_mosdepth_amplicon_nanopore skip
 
 echo "==> plan: variant/consensus caller branches"
 p=$(plan bcftools --arg variant_caller=bcftools)

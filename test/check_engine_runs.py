@@ -151,6 +151,7 @@ if args[0] == "quickcheck":
 if args[0] == "view":
     if "-b" in args and "-F" in args:
         time.sleep(float(os.environ.get("STUB_VIEW_SLEEP", "0")))
+        sys.stdin.buffer.read()
         out = opt("-o")
         open(out, "w").write("BAM\n")
         sys.exit(0)
@@ -195,7 +196,7 @@ print("r1\t99\tchr1\t1\t60\t8M\t=\t1\t8\tACGTACGT\tIIIIIIII")
 """
 
 MOSDEPTH_STUB = r"""
-import os, sys
+import gzip, os, sys
 args = sys.argv[1:]
 marker = os.environ.get("STUB_MARKER_DIR")
 if marker:
@@ -213,6 +214,10 @@ prefix = args[-2]
 os.makedirs(os.path.dirname(prefix), exist_ok=True)
 open(prefix + ".mosdepth.global.dist.txt", "w").write("0\t100\t1\n")
 open(prefix + ".mosdepth.summary.txt", "w").write("chrom\tlength\tbases\tmean\tmin\tmax\n")
+open(prefix + ".per-base.bed.gz", "wb").write(gzip.compress(b"chr1\t1\t10\t5\n"))
+open(prefix + ".regions.bed.gz", "wb").write(gzip.compress(b"chr1\t1\t10\tamp1\t5\n"))
+if "--thresholds" in args:
+    open(prefix + ".thresholds.bed.gz", "wb").write(gzip.compress(b"chr1\t1\t10\tamp1\t5\n"))
 """
 
 MARKER_STUB = r"""
@@ -250,10 +255,74 @@ if args and args[0] == "demix":
 elif args and args[0] == "boot":
     base = opt("--output_base")
     os.makedirs(os.path.dirname(base), exist_ok=True)
-    open(base + ".lineages.csv", "w").write("lineage,abundance\nB.1,1.0\n")
+    open(base + "_lineages.csv", "w").write("lineage,abundance\nB.1,1.0\n")
     open(base + "_summarized.csv", "w").write("lineage,abundance\nB.1,1.0\n")
 else:
     sys.exit(2)
+"""
+
+NANOPORE_MOSDEPTH_STUB = r"""
+import gzip, os, sys
+args = sys.argv[1:]
+marker = os.environ.get("STUB_MARKER_DIR")
+if marker:
+    open(os.path.join(marker, "mosdepth_args.txt"), "a").write(" ".join(args) + "\n")
+if os.environ.get("STUB_MOSDEPTH_FAIL") == "1":
+    sys.exit(2)
+prefix = args[-2]
+os.makedirs(os.path.dirname(prefix), exist_ok=True)
+files = [
+    prefix + ".mosdepth.global.dist.txt",
+    prefix + ".mosdepth.summary.txt",
+    prefix + ".per-base.bed.gz",
+    prefix + ".regions.bed.gz",
+]
+if "--thresholds" in args:
+    files.append(prefix + ".thresholds.bed.gz")
+omit = os.environ.get("STUB_MOSDEPTH_OMIT", "")
+for path in files:
+    if os.path.basename(path) == omit:
+        continue
+    if path.endswith(".gz"):
+        open(path, "wb").write(gzip.compress(b"chr1\t1\t10\tA\t5\n"))
+    else:
+        open(path, "w").write("x\n")
+if os.environ.get("STUB_MOSDEPTH_EMPTY") == "1":
+    for path in files:
+        if os.path.exists(path):
+            open(path, "w").close()
+"""
+
+NANOPORE_PLOT_STUB = r"""
+import os, sys
+args = sys.argv[1:]
+def opt(name):
+    return args[args.index(name) + 1] if name in args else None
+if os.environ.get("STUB_RSCRIPT_FAIL") == "1":
+    sys.exit(3)
+files = [p for p in (opt("--input_files") or "").split(",") if p]
+outdir = opt("--output_dir")
+suffix = opt("--output_suffix")
+in_suffix = opt("--input_suffix") or ".regions.bed.gz"
+os.makedirs(outdir, exist_ok=True)
+samples = []
+for path in files:
+    base = os.path.basename(path)
+    sample = base[:-len(in_suffix)] if base.endswith(in_suffix) else base
+    samples.append(sample)
+    rows = ["chrom\tstart\tend\tregion\tcoverage\tsample\n"]
+    rows.append(f"chr1\t1\t10\tamp1\t5\t{sample}\n")
+    rows.append(f"chr1\t11\t20\tamp2\t7\t{sample}\n")
+    open(os.path.join(outdir, f"{sample}.{suffix}.coverage.tsv"), "w").writelines(rows)
+    open(os.path.join(outdir, f"{sample}.{suffix}.coverage.pdf"), "w").write("%PDF-1.4\n")
+agg = ["chrom\tstart\tend\tregion\tcoverage\tsample\n"]
+for sample in samples:
+    agg.append(f"chr1\t1\t10\tamp1\t5\t{sample}\n")
+open(os.path.join(outdir, f"all_samples.{suffix}.coverage.tsv"), "w").writelines(agg)
+if len(files) > 1:
+    open(os.path.join(outdir, f"all_samples.{suffix}.heatmap.tsv"), "w").write(
+        "sample\tamp1\tamp2\n" + "".join(f"{s}\t0.778151\t0.90309\n" for s in samples))
+    open(os.path.join(outdir, f"all_samples.{suffix}.heatmap.pdf"), "w").write("%PDF-1.4\n")
 """
 
 PANGOLIN_STUB_RULE = r'''
@@ -655,9 +724,16 @@ def scenario_align_zero_mapped(tmp):
 
 def setup_freyja_case(run, platform, mapped=100, reads=20):
     run.write_stub("freyja", FREYJA_STUB, python=True)
-    header = "\t".join(f"c{i}" for i in range(1, 14))
-    passing = "\t".join(["x"] * 12 + ["TRUE"])
-    run.write("variants/freyja/variants/S1.variants.tsv", header + "\n" + passing + "\n")
+    # Real iVar/Freyja variants.tsv schema: PVAL is column 13, PASS column 14.
+    header = (
+        "REGION\tPOS\tREF\tALT\tREF_DP\tREF_RV\tREF_QUAL\tALT_DP\tALT_RV\t"
+        "ALT_QUAL\tALT_FREQ\tTOTAL_DP\tPVAL\tPASS\tGFF_FEATURE\tREF_CODON\t"
+        "REF_AA\tALT_CODON\tALT_AA\tPOS_AA"
+    )
+    passing = "\t".join(["x"] * 12 + ["0.01", "TRUE", "CDS", "AAA", "K", "ATA", "I", "5"])
+    failing = "\t".join(["x"] * 12 + ["0.99", "FALSE", "CDS", "AAA", "K", "ATA", "I", "5"])
+    run.write("variants/freyja/variants/S1.variants.tsv",
+              header + "\n" + passing + "\n" + failing + "\n")
     run.write("variants/freyja/variants/S1.depth.tsv", "depth\n1\n")
     run.write("reference/freyja_barcodes.csv", "lineage\nB.0\n")
     run.write("reference/freyja_lineages.json", "{}\n")
@@ -713,14 +789,124 @@ def scenario_freyja_gates(tmp):
         boot = (run.exists("variants/freyja/bootstrap/S1.lineages.csv") and
                 run.exists("variants/freyja/bootstrap/S1_summarized.csv"))
         marker = run.exists("markers/freyja")
+        marker_text = run.read("markers/freyja") if marker else ""
         if expected == "both":
             assert demix and boot and marker, (name, demix, boot, marker)
+            assert "demix" in marker_text and "boot" in marker_text, marker_text
+            assert run.read("variants/freyja/bootstrap/S1.lineages.csv").startswith("lineage,abundance")
         elif expected == "demix_only":
             assert demix and not boot and marker, (name, demix, boot, marker)
+            assert "demix" in marker_text and "boot" not in marker_text, marker_text
         else:
             assert not demix and not boot and not marker, (name, demix, boot, marker)
         print(f"PASS engine Freyja {name}: {expected}")
     print("PASS engine Freyja when gates (both platforms, updated and skip flags)")
+
+
+def scenario_nanopore_mosdepth_outputs(tmp):
+    def make_run(name):
+        run = MinimalRun(Path(tmp) / name)
+        markers = run.root / "markers"
+        markers.mkdir()
+        run.env["STUB_MARKER_DIR"] = str(markers)
+        run.write_stub("mosdepth", NANOPORE_MOSDEPTH_STUB, python=True)
+        run.write("variants/artic_minion/S1.primertrimmed.rg.sorted.bam", "BAM\n")
+        run.write("variants/artic_minion/S1.primertrimmed.rg.sorted.bam.bai", "BAI\n")
+        run.write("reference/primers.collapsed.bed", "chr1\t1\t10\tamp1\n")
+        fastq_gz(run.path("fastq/S1.fastq.gz"), 20)
+        run.write("variants/bowtie2/samtools_stats/S1.mapped.sorted.bam.flagstat",
+                  "100 + 0 mapped (100.00% : N/A)\n")
+        return run, markers
+
+    run, markers = make_run("np_mosdepth_amplicon")
+    wf = run.workflow(["mosdepth_amplicon_nanopore"])
+    run_ok(run, wf, "--arg", "platform=nanopore", "--arg", "min_guppyplex_reads=5",
+           "--arg", "min_mapped_reads=1", samples="first:1")
+    for rel in (
+        "variants/mosdepth/S1.amplicon.mosdepth.global.dist.txt",
+        "variants/mosdepth/S1.amplicon.mosdepth.summary.txt",
+        "variants/mosdepth/S1.amplicon.per-base.bed.gz",
+        "variants/mosdepth/S1.amplicon.regions.bed.gz",
+        "variants/mosdepth/S1.amplicon.thresholds.bed.gz",
+    ):
+        assert run.exists(rel) and run.path(rel).stat().st_size > 0, rel
+    margs = (markers / "mosdepth_args.txt").read_text()
+    for flag in ("--fast-mode", "--use-median", "--thresholds 0,1,10,50,100,500",
+                 "--by reference/primers.collapsed.bed"):
+        assert flag in margs, (flag, margs)
+    print("PASS engine nanopore amplicon mosdepth outputs validated")
+
+    run2, _ = make_run("np_mosdepth_missing_output")
+    run2.env["STUB_MOSDEPTH_OMIT"] = "S1.amplicon.thresholds.bed.gz"
+    wf2 = run2.workflow(["mosdepth_amplicon_nanopore"])
+    run_fail(run2, wf2, "--arg", "platform=nanopore", "--arg", "min_guppyplex_reads=5",
+             "--arg", "min_mapped_reads=1", samples="first:1")
+    print("PASS engine nanopore amplicon mosdepth rejects missing declared output")
+
+    run3, markers3 = make_run("np_mosdepth_genome")
+    wf3 = run3.workflow(["mosdepth_genome_nanopore"])
+    run_ok(run3, wf3, "--arg", "platform=nanopore", "--arg", "min_guppyplex_reads=5",
+           "--arg", "min_mapped_reads=1", samples="first:1")
+    for rel in (
+        "variants/mosdepth/S1.reference.mosdepth.global.dist.txt",
+        "variants/mosdepth/S1.reference.mosdepth.summary.txt",
+        "variants/mosdepth/S1.reference.per-base.bed.gz",
+        "variants/mosdepth/S1.reference.regions.bed.gz",
+    ):
+        assert run3.exists(rel) and run3.path(rel).stat().st_size > 0, rel
+    gargs = (markers3 / "mosdepth_args.txt").read_text()
+    assert "--fast-mode --by 200" in gargs, gargs
+    print("PASS engine nanopore genome mosdepth outputs validated")
+
+
+def scenario_nanopore_plot_outputs(tmp):
+    def make_run(name, suffix):
+        run = MinimalRun(Path(tmp) / name)
+        run.write_stub("Rscript", NANOPORE_PLOT_STUB, python=True)
+        for s in ("S1", "S2"):
+            run.write(f"variants/mosdepth/{s}.{suffix}.regions.bed.gz",
+                      "chr1\t1\t10\tamp1\t5\n")
+        return run
+
+    args = ("--arg", "platform=nanopore", "--arg", "skip_variants=false",
+            "--arg", "skip_mosdepth=false")
+
+    run = make_run("np_plot_genome", "reference")
+    wf = run.workflow(["plot_mosdepth_genome_nanopore"])
+    run_ok(run, wf, *args, samples="first:1")
+    for rel in (
+        "variants/mosdepth/genome/all_samples.reference.coverage.tsv",
+        "variants/mosdepth/genome/all_samples.reference.heatmap.tsv",
+        "variants/mosdepth/genome/all_samples.reference.heatmap.pdf",
+        "variants/mosdepth/genome/S1.reference.coverage.tsv",
+        "variants/mosdepth/genome/S2.reference.coverage.pdf",
+    ):
+        assert run.exists(rel) and run.path(rel).stat().st_size > 0, rel
+    print("PASS engine nanopore genome plot outputs validated")
+
+    run2 = make_run("np_plot_amplicon", "amplicon")
+    wf2 = run2.workflow(["plot_mosdepth_amplicon_nanopore"])
+    run_ok(run2, wf2, *args, samples="first:1")
+    for rel in (
+        "variants/mosdepth/all_samples_amplicon_coverage_mqc.tsv",
+        "variants/mosdepth/amplicon/all_samples.amplicon.coverage.tsv",
+        "variants/mosdepth/amplicon/all_samples.amplicon.heatmap.tsv",
+        "variants/mosdepth/amplicon/all_samples.amplicon.heatmap.pdf",
+        "variants/mosdepth/amplicon/S1.amplicon.coverage.tsv",
+        "variants/mosdepth/amplicon/S2.amplicon.coverage.pdf",
+    ):
+        assert run2.exists(rel) and run2.path(rel).stat().st_size > 0, rel
+    assert "sample\tamp1\tamp2" in run2.read(
+        "variants/mosdepth/all_samples_amplicon_coverage_mqc.tsv")
+    print("PASS engine nanopore amplicon plot outputs validated")
+
+    run3 = make_run("np_plot_fail", "amplicon")
+    run3.env["STUB_RSCRIPT_FAIL"] = "1"
+    wf3 = run3.workflow(["plot_mosdepth_amplicon_nanopore"])
+    run_fail(run3, wf3, *args, samples="first:1")
+    assert not run3.exists("variants/mosdepth/amplicon")
+    assert not run3.exists("variants/mosdepth/all_samples_amplicon_coverage_mqc.tsv")
+    print("PASS engine nanopore plot rejects Rscript failure")
 
 
 def main():
@@ -730,7 +916,9 @@ def main():
                  scenario_min_guppyplex_propagation,
                  scenario_reads_count_control,
                  scenario_align_zero_mapped,
-                 scenario_freyja_gates]
+                 scenario_freyja_gates,
+                 scenario_nanopore_mosdepth_outputs,
+                 scenario_nanopore_plot_outputs]
     with tempfile.TemporaryDirectory(prefix="vr-engine-tests-") as tmp:
         for fn in scenarios:
             fn(tmp)

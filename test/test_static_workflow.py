@@ -16,21 +16,6 @@ METADATA = json.loads((REPO / "metadata.json").read_text())
 IVAR_SCRIPT = (REPO / "scripts/ivar_variants_to_vcf.py").read_text()
 LONG_TABLE_SCRIPT = (REPO / "scripts/make_variants_long_table.py").read_text()
 
-STRICT_RULES = [
-    "fastp_passthrough", "align_bowtie2", "align_bowtie2_hostfiltered",
-    "assembly_fastq", "assembly_kraken2_reads",
-    "nanopore_variants_reads_raw", "nanopore_variants_reads_kraken2",
-    "ivar_trim", "call_variants_ivar", "call_variants_bcftools",
-    "call_variants_bcftools_wgs", "ivar_to_vcf", "sort_vcf",
-    "norm_vcf_bcftools", "consensus_filter", "consensus_filter_bcftools",
-    "consensus_call", "consensus_call_wgs", "consensus_ivar",
-    "consensus_ivar_wgs", "variants_long_table", "variants_long_table_bcftools",
-    "build_snpeff_db_additional", "additional_annotation",
-    "prepare_primer_fasta", "cutadapt", "collapse_primers",
-    "kraken2_nanopore", "artic_minion", "vcfuniq_nanopore",
-    "filter_bam_samtools_nanopore", "multiqc", "multiqc_nanopore",
-]
-
 REGEX_EXTRACT_RE = re.compile(
     r'regex_extract\(\s*(?:\'[^\']*\'|"[^"]*")\s*,\s*'
     r'(?:\'((?:\\.|[^\'])*)\'|"((?:\\.|[^"])*)")'
@@ -206,8 +191,10 @@ class WorkflowStructureTests(unittest.TestCase):
                 self.assertIn("config.platform != 'nanopore'", when, name)
 
     def test_strict_shells_and_fail_closed_patterns(self):
-        for name in STRICT_RULES:
-            shell = RULES[name]["shell"]
+        # Every rule shell (not a hand-picked subset) must be strict and must
+        # not hide command failures.
+        for name, rule in RULES.items():
+            shell = rule["shell"]
             self.assertIn("set -euo pipefail", shell, name)
             self.assertNotIn("|| true", shell, name)
         # long-table placeholders are only produced inside the verified zero branch
@@ -327,6 +314,72 @@ class WorkflowStructureTests(unittest.TestCase):
             self.assertIn("set -euo pipefail", mq, name)
             self.assertIn('[ -f "$flagstat" ] || continue', mq, name)
             self.assertNotIn('[ -n "{config.multiqc_title}" ] &&', mq, name)
+
+    def test_freyja_pass_column_and_boot_filenames(self):
+        for name in ("freyja_demix", "freyja_boot", "freyja_demix_updated",
+                     "freyja_boot_updated"):
+            shell = RULES[name]["shell"]
+            self.assertIn('$14 == "TRUE"', shell, name)
+            self.assertNotIn('$13 == "TRUE"', shell, name)
+        for name in ("freyja_boot", "freyja_boot_updated"):
+            shell = RULES[name]["shell"]
+            self.assertIn("{sample}.boot_lineages.csv", shell, name)
+            self.assertIn("{sample}.boot_summarized.csv", shell, name)
+            self.assertNotIn("boot.lineages.csv", shell, name)
+
+    def test_nanopore_mosdepth_plot_and_multiqc_wiring(self):
+        amp = RULES["mosdepth_amplicon_nanopore"]
+        self.assertIn("--fast-mode --use-median --thresholds 0,1,10,50,100,500",
+                      amp["shell"])
+        self.assertTrue(any(o.endswith("{sample}.amplicon.mosdepth.summary.txt") for o in amp["output"]))
+        self.assertTrue(any(o.endswith("{sample}.amplicon.regions.bed.gz") for o in amp["output"]))
+        self.assertFalse(any("all_samples_amplicon_coverage_mqc.tsv" in o for o in amp["output"]))
+        genome = RULES["mosdepth_genome_nanopore"]
+        self.assertIn("--fast-mode --by 200", genome["shell"])
+        for name in ("plot_mosdepth_genome_nanopore", "plot_mosdepth_amplicon_nanopore"):
+            self.assertIn(name, RULES)
+            self.assertIn("plot_mosdepth_regions.r", RULES[name]["shell"])
+            self.assertNotIn("|| :", RULES[name]["shell"])
+        self.assertIn("variants/mosdepth/all_samples_amplicon_coverage_mqc.tsv",
+                      RULES["plot_mosdepth_amplicon_nanopore"]["output"])
+        np_multi = RULES["multiqc_nanopore"]["expand_inputs"]
+        patterns = [item["pattern"] for item in np_multi]
+        self.assertIn("kraken2/{sample}.report.txt", patterns)
+        self.assertIn("variants/bcftools_stats/{sample}.bcftools.stats.txt", patterns)
+        self.assertIn("variants/mosdepth/all_samples_amplicon_coverage_mqc.tsv",
+                      patterns)
+        self.assertNotIn("kraken2/{sample}.kraken2.report.txt", patterns)
+        self.assertNotIn("variants/ivar/{sample}.bcftools_stats.txt", patterns)
+        # Illumina MultiQC keeps its own producer paths
+        ill_patterns = [item["pattern"] for item in RULES["multiqc"]["expand_inputs"]]
+        self.assertIn("kraken2/{sample}.kraken2.report.txt", ill_patterns)
+        self.assertIn("variants/ivar/{sample}.bcftools_stats.txt", ill_patterns)
+
+    def test_strict_staging_rules_clear_and_validate(self):
+        staged = (
+            "bam_sort_index", "bam_sort_index_trimmed", "markduplicates",
+            "markduplicates_wgs", "picard_metrics", "picard_metrics_wgs",
+            "quast_consensus", "blast_assembly", "blast_assembly_unicycler",
+            "blast_assembly_minia",
+        )
+        for name in staged:
+            shell = RULES[name]["shell"]
+            self.assertIn("mktemp -d", shell, name)
+            self.assertIn("trap", shell, name)
+            self.assertIn("exit 1", shell, name)
+            if name == "quast_consensus":
+                self.assertIn('rm -rf "$outdir"', shell)
+            else:
+                self.assertRegex(shell, r"rm -f .*\{output\[0\]\}", name)
+        for name in ("plasmidid", "plasmidid_unicycler", "plasmidid_minia"):
+            shell = RULES[name]["shell"]
+            self.assertIn('rm -rf "$out"', shell, name)
+            self.assertIn("plasmidID produced no output directory", shell, name)
+        nxt = RULES["get_nextclade_dataset"]["shell"]
+        self.assertIn('rm -rf "$out"', nxt)
+        self.assertIn("mktemp -d", nxt)
+        self.assertIn("produced no dataset", nxt)
+        self.assertIn("--output-dir \"$tmp\"", nxt)
 
     def test_multiqc_per_run_scratch_cleanup(self):
         for name in ("multiqc", "multiqc_nanopore"):

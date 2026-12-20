@@ -86,8 +86,10 @@ data before running:
 rule**. The oxo-flow resource pool queues work rather than oversubscribing.
 
 **(c) Tool delivery** — conda environments with pinned versions
-(`envs/*.yaml`, conda-forge + bioconda channels, exact pins from the upstream
-module environment files). No containers. You need conda or mamba installed;
+(`envs/*.yaml`, conda-forge + bioconda channels, exact channel-qualified pins
+mirroring the upstream module environment files; a transitive lockfile is not
+committed — conda resolves the closure at env creation, the upstream nf-core
+model). No containers. You need conda or mamba installed;
 rules create and reuse the pinned environments from `envs/`.
 
 ## Usage
@@ -209,16 +211,16 @@ to it in this port:
 | (channel wiring) | `assembly_fastq` / `assembly_kraken2_reads` | route the selected assembly reads (fastp/raw trimmed path or Kraken2 unclassified pairs) into canonical `assembly/reads/{sample}_{1,2}.fastq.gz` — replaces upstream `ch_assembly_fastq = ch_variants_fastq`; the routing no longer overwrites `kraken2/` outputs (see deviations) |
 | BOWTIE2_ALIGN | `align_bowtie2` / `align_bowtie2_hostfiltered` | index found by `find -L` on `*.rev.1.bt2[l]`, `--local --very-sensitive-local --seed 1`, unmapped-filtered `samtools view -F4`; `set -euo pipefail`, per-run BAM/log scratch, `samtools quickcheck` + BAM header check + mapped-read reporting (zero mapped is a valid per-sample result; downstream `min_mapped_reads` gates drop it, while tool/BAM errors fail); the `_hostfiltered` branch consumes `kraken2/{sample}.unclassified_{1,2}.fastq.gz` when `kraken2_variants_host_filter=true` (upstream channel routing) |
 | IVAR_TRIM | `ivar_trim` | `-m 30 -q 20 -e` (noprimer-gated), optional `-x offset`, log captured; gated amplicon; strict pipefail shell with per-run scratch and output validation |
-| BAM_SORT_STATS_SAMTOOLS | `bam_sort_index_trimmed` | merged: `samtools cat` (single input, dropped) → sort → index → stats/flagstat/idxstats |
-| (align branch) | `bam_sort_index` | same merged trio for the untrimmed BAM |
-| PICARD_MARKDUPLICATES | `markduplicates` / `markduplicates_wgs` | gated `skip_markduplicates=false`; `--ASSUME_SORTED true --VALIDATION_STRINGENCY LENIENT --TMP_DIR tmp` + `REMOVE_DUPLICATES=true` when `filter_duplicates`; samtools index + stats/flagstat/idxstats; upstream replaces `ch_bam` with the marked BAM, the port keeps the pre-dedup BAM in the pipeline and publishes the marked BAM alongside (see deviations) |
-| PICARD_COLLECTMULTIPLEMETRICS | `picard_metrics` | `-Xmx4800M` (= 6 GB task × 0.8), LENIENT, `--TMP_DIR tmp`, all 5 metric files + pdf |
+| BAM_SORT_STATS_SAMTOOLS | `bam_sort_index_trimmed` | merged: `samtools cat` (single input, dropped) → sort → index → stats/flagstat/idxstats; strict shell, per-run scratch, stale clearing and non-empty output validation |
+| (align branch) | `bam_sort_index` | same merged trio for the untrimmed BAM, same strict staged/validated shell |
+| PICARD_MARKDUPLICATES | `markduplicates` / `markduplicates_wgs` | gated `skip_markduplicates=false`; `--ASSUME_SORTED true --VALIDATION_STRINGENCY LENIENT --TMP_DIR tmp` + `REMOVE_DUPLICATES=true` when `filter_duplicates`; strict shell, per-run scratch, samtools index + stats/flagstat/idxstats validated before publish; upstream replaces `ch_bam` with the marked BAM, the port keeps the pre-dedup BAM in the pipeline and publishes the marked BAM alongside (see deviations) |
+| PICARD_COLLECTMULTIPLEMETRICS | `picard_metrics` | `-Xmx4800M` (= 6 GB task × 0.8), LENIENT, `--TMP_DIR tmp`; strict shell, per-run scratch, all 5 metric files validated before publish (aggregate PDF intentionally not declared) |
 | MOSDEPTH_AMPLICON | `mosdepth_amplicon` | `--fast-mode --use-median --thresholds 0,1,10,50,100,500 --by collapsed.bed` |
 | MOSDEPTH_GENOME | `mosdepth_genome` | `--fast-mode --by 200` |
-| PLOT_MOSDEPTH_REGIONS (×2) | `plot_mosdepth_genome` / `plot_mosdepth_amplicon` | glob-gather over `*.regions.bed.gz`, `all_samples.mosdepth.*` outputs |
+| PLOT_MOSDEPTH_REGIONS (×2) | `plot_mosdepth_genome` / `plot_mosdepth_amplicon` | glob-gather over `*.regions.bed.gz`, `all_samples.mosdepth.*` outputs; strict set -euo pipefail, Rscript in per-run scratch, non-empty coverage/heatmap validation, R failures propagate (single-sample heatmap sentinel only after R success) |
 | FREYJA_VARIANTS | `freyja_variants` | `--ref --variants --depths` |
-| FREYJA_DEMIX | `freyja_demix` | `--output --barcodes --meta`, `--depthcutoff` when non-zero |
-| FREYJA_BOOT | `freyja_boot` | `--nt --nb {freyja_repeats} --boxplot pdf`, boot outputs renamed to `{sample}.lineages.csv` / `{sample}_summarized.csv` |
+| FREYJA_DEMIX | `freyja_demix` | `--output --barcodes --meta`, `--depthcutoff` when non-zero; zero-variant guard counts PASS from the real iVar/Freyja column 14 (`PVAL` is column 13) |
+| FREYJA_BOOT | `freyja_boot` | `--nt --nb {freyja_repeats} --boxplot pdf`, Freyja 2.0.1 boot files `{sample}.boot_lineages.csv` / `{sample}.boot_summarized.csv` moved to `{sample}.lineages.csv` / `{sample}_summarized.csv` |
 | IVAR_VARIANTS | `call_variants_ivar` | `samtools mpileup` (`--ignore-overlaps --count-orphans --no-BAQ --max-depth 0 --min-BQ 0`) \| `ivar variants -t 0.25 -q 20 -m 10 -g -r -p`; strict pipefail shell with per-run scratch; `save_mpileup=true` tees the mpileup stream to `variants/ivar/{sample}.mpileup` via an explicit pipeline branch (off by default — empty placeholder) |
 | IVAR_VARIANTS_TO_VCF | `ivar_to_vcf` | `--ignore_strand_bias`, variant-counts log + header-cat MQC tsv; strict fail-closed shell; empty VCF `##contig` derived from the configured FASTA (not hard-coded); local `ivar_variants_to_vcf.py` fixes for inherited PASS/ALT_QUAL/merge-AF bugs (see deviations) |
 | BCFTOOLS_SORT | `sort_vcf` | `--output --temp-dir` per-run scratch (default `--output-type z`); strict fail-closed shell; process_medium label (6c/36 GB/8 h) |
@@ -235,7 +237,7 @@ to it in this port:
 | BEDTOOLS_MASKFASTA | `consensus_call` | merged |
 | BCFTOOLS_CONSENSUS | `consensus_call` | `cat fasta \| bcftools consensus` (strict pipefail) |
 | RENAME_FASTA_HEADER | `consensus_call` | `sed "s/>/>{sample} /g"` (byte-identical to upstream) |
-| QUAST (consensus) | `quast_consensus` | `-r --features --threads`, report.tsv symlink; batch run over the whole cohort into one `quast.consensus/` dir — upstream runs one QUAST per sample (`ext.prefix` → per-sample dirs), so MultiQC shows one aggregated sample row here instead of per-sample rows (numeric results equivalent) |
+| QUAST (consensus) | `quast_consensus` | `-r --features --threads`, report.tsv copy; strict shell, stale clearing, per-run scratch, report/header validation (zero consensus inputs emit the explicit empty report); batch run over the whole cohort into one `quast.consensus/` dir — upstream runs one QUAST per sample (`ext.prefix` → per-sample dirs), so MultiQC shows one aggregated sample row here instead of per-sample rows (numeric results equivalent) |
 | PANGOLIN_RUN | `pangolin` | `XDG_CACHE_HOME=/tmp/.cache`, `--datadir --outfile --threads` |
 | PANGOLIN_UPDATEDATA | `pangolin_updatedata` + `pangolin_run_updated` | gated `pango_database=''`; `pangolin --update-data --datadir reference/pangolin_db` then the same PANGOLIN_RUN shell against the downloaded data |
 | NEXTCLADE_RUN | `nextclade` | `--jobs --input-dataset --output-all --output-basename` |
@@ -295,14 +297,15 @@ nanopore rule set (TDD branch-flip).
 | KRAKEN2_NANOPORE | `kraken2_nanopore` + `nanopore_variants_reads_raw` / `_kraken2` | single-end KRAKEN2 shell (`--output /dev/null`, plain unclassified FASTQ compressed with pigz and gzip-tested; strict shell validates report and non-empty FASTQ); variant reads are routed to `fastq/{sample}.variants.fastq.gz` from guppyplex or from Kraken2 unclassified reads per `kraken2_variants_host_filter` |
 | NANOPLOT | `nanoplot` | `--N4 --info --dotplot --heatmap`; envs/nanoplot.yaml (1.46.1) |
 | ARTIC_MINION | `artic_minion` | consumes routed `fastq/{sample}.variants.fastq.gz` and raw `reference/primers.bed` (upstream input), gated on guppyplex `reads_count > min_guppyplex_reads`; strict shell with per-run scratch and validation before publishing; envs/artic.yaml |
-| FILTER_BAM_SAMTOOLS (nanopore) | `filter_bam_samtools_nanopore` | merged: `samtools view -q 20` → sort → index → flagstat |
-| MOSDEPTH_GENOME (nanopore) | `mosdepth_genome_nanopore` | `--fast-mode --by 200`; emits the real `{prefix}.mosdepth.global.dist.txt` names |
-| MOSDEPTH_AMPLICON (nanopore) | `mosdepth_amplicon_nanopore` | `--fast-mode --use-median --thresholds ... --by collapsed.bed` + all-samples heatmap TSV |
-| FREYJA_VARIANTS (nanopore) | `freyja_variants_nanopore` | same shell on the artic VCF |
+| FILTER_BAM_SAMTOOLS (nanopore) | `filter_bam_samtools_nanopore` | merged: `samtools view -b -F 4` → index → stats/flagstat/idxstats (strict shell, per-run scratch, output validation) |
+| MOSDEPTH_GENOME (nanopore) | `mosdepth_genome_nanopore` | `--fast-mode --by 200`; validates and publishes `{sample}.reference.mosdepth.global.dist.txt`, `.summary.txt`, `.per-base.bed.gz`, `.regions.bed.gz` |
+| MOSDEPTH_AMPLICON (nanopore) | `mosdepth_amplicon_nanopore` | `--fast-mode --use-median --thresholds 0,1,10,50,100,500 --by collapsed.bed`; validates global/summary/per-base/regions/thresholds outputs |
+| PLOT_MOSDEPTH_REGIONS_GENOME / _AMPLICON (nanopore) | `plot_mosdepth_genome_nanopore` / `plot_mosdepth_amplicon_nanopore` | aggregate R plot rules over nanopore regions beds; publish `variants/mosdepth/{genome,amplicon}` dirs (per-sample coverage TSV/PDF + multi-sample heatmap TSV/PDF) and the flat `all_samples_amplicon_coverage_mqc.tsv` heatmap input for MultiQC |
+| FREYJA_VARIANTS (nanopore) | `freyja_variants_nanopore` | same `freyja variants --ref --variants --depths` shell on the primertrimmed BAM (upstream FREYJA_VARIANTS) |
 | VCFLIB_VCFUNIQ | `vcfuniq_nanopore` | `vcfuniq` + `bgzip` + `tabix` (upstream vcflib module + merged TABIX_TABIX; strict shell, per-run scratch); envs/vcflib.yaml (1.0.14) — no bcftools steps (the env has vcflib + htslib only) |
 | VCF_BGZIP_TABIX_STATS | `bcftools_stats_nanopore` | merged bgzip + tabix + `bcftools stats` on the artic VCF |
 | SNPEFF_ANN / SNPSIFT / QUAST / PANGOLIN / NEXTCLADE / FREYJA_BOOT / PLOT_BASE_DENSITY | shared with the Illumina chain | same rules run on the artic consensus/VCF (no duplicates) |
-| MULTIQC (nanopore pass) | `multiqc_nanopore` | `scripts/multiqc_config_nanopore.yml` — upstream `assets/multiqc_config_nanopore.yml` ported verbatim minus the kraken module (same exclusion as the illumina config); expand_inputs mixes the 4 barcode-qc fail TSVs, pycoqc.json, nanopore flagstats, mosdepth global.dist + amplicon heatmap; outputs report/data + `summary_variants_metrics_mqc.csv` only (upstream custom CSV emits no nanopore assembly summary; stale old-port assembly summary cleared); `rm -rf quast` before the second pass (upstream drops the QUAST section to avoid duplicating the assembly report) |
+| MULTIQC (nanopore pass) | `multiqc_nanopore` | `scripts/multiqc_config_nanopore.yml` — upstream `assets/multiqc_config_nanopore.yml` ported verbatim minus the kraken module (same exclusion as the illumina config); expand_inputs wires the actual nanopore producer paths (`kraken2/{sample}.report.txt`, `variants/bcftools_stats/{sample}.bcftools.stats.txt`, mosdepth global.dist + `variants/mosdepth/all_samples_amplicon_coverage_mqc.tsv`, 4 barcode-qc fail TSVs, pycoqc.json, nanopore flagstats); outputs report/data + `summary_variants_metrics_mqc.csv` only (upstream custom CSV emits no nanopore assembly summary; stale old-port assembly summary cleared); `rm -rf quast` before the second pass (upstream drops the QUAST section to avoid duplicating the assembly report) |
 
 - `variant_caller='bcftools'` — VARIANTS_BCFTOOLS (`call_variants_bcftools`,
   `norm_vcf_bcftools`), BCFTOOLS_FILTER (`consensus_filter_bcftools`) and the
@@ -547,15 +550,16 @@ approximation; none silently change results:
     `platform != 'nanopore'` gate as the spades family;
     `call_variants_bcftools*` and `variants_long_table_bcftools` are likewise
     illumina-only.
-14. **Fail-closed shells and per-run scratch.** `align_bowtie2*`, `ivar_trim`,
-    `call_variants_ivar`, `call_variants_bcftools*`, `ivar_to_vcf`, `sort_vcf`,
-    `norm_vcf_bcftools`, `consensus_filter*`, `consensus_call*`,
-    `consensus_ivar*`, `variants_long_table*`, `additional_annotation`,
-    `build_snpeff_db_additional`, `prepare_primer_fasta`, `cutadapt`,
-    `collapse_primers`, `vcfuniq_nanopore`, `filter_bam_samtools_nanopore`,
-    `multiqc` and the read-routing rules use `set -euo pipefail`, clear/avoid
-    stale declared outputs, run tool scratch in `mktemp -d` (EXIT-trapped), and
-    validate declared outputs before `mv` into place. In `multiqc`, genuinely
+14. **Fail-closed shells and per-run scratch.** All 104 rule shells begin
+    with `set -euo pipefail` (no shell can mask a tool error). Staged rules
+    clear stale declared outputs and run scratch in `mktemp -d`
+    (EXIT-trapped) before validating outputs and moving them into place.
+    This covers the alignment/trimming/variant/consensus/long-table rules as
+    well as `bam_sort_index*`, `markduplicates*`, `picard_metrics*`,
+    `quast_consensus`, `blast_assembly*`, `plasmidid*`,
+    `get_nextclade_dataset`, `mosdepth_*_nanopore`, both plot-mosdepth
+    generations, `freyja_demix`/`freyja_boot` (and `_updated`),
+    `nextclade` and the MultiQC passes. In `multiqc`, genuinely
     absent optional inputs are skipped explicitly (`[ -e "$f" ] || continue`
     for staged inputs, `[ -f "$flagstat" ] || continue` for the flagstat loop),
     while an `awk`/tool failure fails the rule instead of silently omitting
@@ -603,6 +607,35 @@ approximation; none silently change results:
     table is `.+_mqc_versions\.(yaml|yml)` (plain `versions.yml` is not
     picked up), and `export_plots` defaults false (flat threshold 2000), so
     upstream emits neither artifact on its default path — matching the port.
+16. **G2 scientific-audit corrections (2026-12-20).** Freyja `variants.tsv`
+    PASS is column 14 (PVAL is column 13), so all four demix/boot guards now
+    filter `$14 == "TRUE"` and were validated against a full 20-column
+    iVar/Freyja fixture with both PASS and FAIL rows. Freyja 2.0.1 boot
+    `--output_base {sample}.boot` writes `{sample}.boot_lineages.csv` and
+    `{sample}.boot_summarized.csv`; both boot rules move those exact names.
+    The nanopore mosdepth rules now emit the complete real output set
+    (`global.dist`, `summary`, `per-base.bed.gz`, `regions.bed.gz`, and
+    `thresholds.bed.gz` for amplicon) with upstream flags; added
+    `plot_mosdepth_genome_nanopore` / `plot_mosdepth_amplicon_nanopore` to
+    mirror upstream `PLOT_MOSDEPTH_REGIONS` (per-sample coverage TSV/PDF,
+    multi-sample heatmap, and the flat `all_samples_amplicon_coverage_mqc.tsv`
+    consumed by `multiqc_nanopore`), and corrected the nanopore MultiQC input
+    paths (`kraken2/{sample}.report.txt`,
+    `variants/bcftools_stats/{sample}.bcftools.stats.txt`). All 104 shells
+    now use strict mode; rules previously masking failures or retaining stale
+    outputs (`bam_sort_index*`, `markduplicates*`, `picard_metrics*`,
+    `quast_consensus`, `blast_assembly*`, `plasmidid*`,
+    `get_nextclade_dataset`, both plot-mosdepth generations, nanopore
+    mosdepth and Freyja) clear stale declared outputs, stage in per-run
+    scratch, validate non-empty/header content, and publish atomically.
+    `get_nextclade_dataset` replaces the local dataset directory instead of
+    mixing old/new files; plasmidID uses `rm -rf` + atomic rename so reruns
+    cannot nest results. Environment specs use explicit channel-qualified
+    direct pins (no pip); a committed transitive lockfile is not included —
+    conda resolves the full closure at env-creation time, which is a
+    documented boundary rather than a claim of lockfile reproducibility.
+    CI pins the oxo-flow v0.36.1 release asset with its SHA-256 checksum
+    instead of `releases/latest`.
 
 ### Resources
 
@@ -635,7 +668,9 @@ The suite has five layers, all run by `test/run.sh`:
    `debug`-expanded inputs/paths. These execute the real engine and plan
    logic; they do not run the tools.
 2. **Executed shell tests** (`test/test_rule_*.py`: annotation, consensus,
-   nanopore, routing, snpeff, variants; plus `test/test_harness.py`) — extract
+   nanopore, routing, snpeff, variants; plus `test/test_harness.py`,
+   `test/test_audit_g2.py`, `test/test_audit_g2_strict.py`,
+   `test/test_audit_g2_multiqc.py`) — extract
    the real rule shells from `main.oxoflow`, substitute engine placeholders in
    an isolated temp workdir (including literal unexpanded glob inputs,
    matching the engine; `test_harness.py` asserts the harness never expands
@@ -653,7 +688,12 @@ The suite has five layers, all run by `test/run.sh`:
    fresh-workdir nanopore declared-outputs only, missing optional flagstat
    skip, real awk failure, low-mapped/zero-fastp custom TSVs, rerun/sample-
    subset stale-scratch isolation, second-pass flags, and gawk when
-   available), and nanopore route/minion shells. These are executed for the
+   available), nanopore route/minion shells, Freyja PASS-column-14 and real
+   boot filenames (with mutation tests reverting each to the old behavior),
+   nanopore mosdepth output flags/validation, plot-mosdepth success/failure/
+   single-sample, nextclade replacement, and strict staging/rerun/failure
+   tests for BAM/Picard/QUAST/BLAST/plasmidID (with a plasmidID nesting
+   mutation). These are executed for the
    logic branches (including default-off branches) with boundary stubs.
 3. **Executed script tests** (`test/test_scripts.py`) — numeric fixtures for
    `ivar_variants_to_vcf.py` (PASS-only mask, ALT_QUAL `bq` threshold and
@@ -668,16 +708,21 @@ The suite has five layers, all run by `test/run.sh`:
    additional-annotation runs for all three rules, seeding stale per-sample
    files in the actual variant/Pangolin directories; real Freyja
    demix/boot (both platforms, updated branch, low-mapped/low-read and
-   skip-flag false gates) with a boundary `freyja` stub; a parallel `-j 4`
+   skip-flag false gates) with a boundary `freyja` stub that emits real
+   full-schema files; a parallel `-j 4`
    flagstat dependency race with a deliberately slow producer;
    `min_guppyplex_reads` propagation across all six downstream nanopore rules
-   (plus a `reads_count` strict-`>` control); and `align_bowtie2` accepting
-   valid zero-mapped BAMs while a real tool failure still fails and downstream
-   gates skip.
-5. **Static checks** (`test/test_static_workflow.py`) — README/doc assertions,
-   per-run scratch pattern, gzip `-f`, strict shells, no masked
-   placeholders/`|| true`, new-rule gates and explicit dependency edges, and
-   a config-key lint allowlisting only the documented `save_unaligned` no-op.
+   (plus a `reads_count` strict-`>` control); nanopore mosdepth
+   genome/amplicon flag/output and plot-output/Rscript-failure scenarios; and
+   `align_bowtie2` accepting valid zero-mapped BAMs while a real tool failure
+   still fails and downstream gates skip.
+5. **Static and policy checks** (`test/test_static_workflow.py`,
+   `test/test_env_audit.py`) — README/doc assertions,
+   per-run scratch pattern, gzip `-f`, strict shells for every rule,
+   no masked placeholders/`|| true`, new-rule gates and explicit dependency
+   edges, a config-key lint allowlisting only the documented `save_unaligned`
+   no-op, exact channel-qualified env pins with no `pip`, all env specs
+   referenced/used, and the pinned CI engine asset/checksum.
 
 ## License
 
