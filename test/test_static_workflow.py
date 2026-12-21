@@ -444,5 +444,46 @@ class WorkflowStructureTests(unittest.TestCase):
         self.assertNotIn("_assembly_metrics_mqc.csv", np_block)
 
 
+def optional_any_anchor_problems(workflow):
+    """Return violations of the optional-any static-anchor contract."""
+    problems = []
+    rules = {r["name"]: r for r in workflow.get("rules", [])}
+    optional_any = sorted(n for n, r in rules.items() if r.get("optional") == "any")
+    expected = ["additional_annotation", "variants_long_table",
+                "variants_long_table_bcftools"]
+    if optional_any != expected:
+        problems.append(f"optional-any rules changed: {optional_any}")
+    for name in optional_any:
+        rule = rules[name]
+        inputs = rule.get("input", [])
+        if not inputs or inputs[-1] != "scripts/make_variants_long_table.py":
+            problems.append(
+                f"{name}: scripts/make_variants_long_table.py must be the last input "
+                "(static anchor for oxo-flow #1667; keeps input[0..N] staging indices)")
+        if "scripts/make_variants_long_table.py" not in rule.get("shell", ""):
+            problems.append(f"{name}: shell does not execute the anchored script")
+    return problems
+
+
+class OptionalAnyAnchorTests(unittest.TestCase):
+    """Engine 0.38 (#1667) marks optional=any rules skipped at plan time when
+    their only inputs come from in-plan producers. Each of the three
+    long-table rules declares the real builder script it executes as its last
+    input, which exists on disk at plan time and therefore keeps the rule
+    scheduled while preserving the optional pangolin/snpsift globs."""
+
+    def test_optional_any_rules_anchor_real_script_input(self):
+        self.assertEqual(optional_any_anchor_problems(WORKFLOW), [])
+
+    def test_anchor_removal_mutation_is_detected(self):
+        text = WORKFLOW_TEXT.replace(
+            '    "scripts/make_variants_long_table.py",\n', "", 1)
+        self.assertNotEqual(text, WORKFLOW_TEXT, "anchor text not found for mutation")
+        mutated = tomllib.loads(text)
+        problems = optional_any_anchor_problems(mutated)
+        self.assertTrue(any("variants_long_table" in p for p in problems),
+                        f"anchor-removal mutation not caught: {problems}")
+
+
 if __name__ == "__main__":
     unittest.main()

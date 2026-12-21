@@ -411,7 +411,12 @@ approximation; none silently change results:
    (platform-conditional because nanopore has no upstream zero-variant
    filter). Long-table rules prune zero-row per-sample queries at runtime and
    emit the placeholder only when no data remain (`optional = "any"` keeps the
-   rules reachable when a producer is when-gated off). iVar still emits a
+   rules reachable when a producer is when-gated off; each of the three
+   long-table rules also declares the real `scripts/make_variants_long_table.py`
+   builder it executes as its last input, so oxo-flow 0.38 — which reports an
+   optional-any rule `[skip: optional inputs missing]` on a clean tree when its
+   candidates are only in-plan producer outputs, oxo-flow issue #1667 — keeps
+   the rule planned without changing the optional glob semantics). iVar still emits a
    placeholder-header VCF for a zero-variant sample (`ivar_to_vcf`), and
    bcftools `norm_vcf_bcftools` still consumes a header-only VCF rather than
    being dropped before norm. Residual ungated aggregate rules:
@@ -664,6 +669,23 @@ Resource labels map 1:1 to upstream `withLabel` profiles: `process_single`
 (1c/6 GB/4 h), `process_low` (2c/12 GB/4 h), `process_medium`
 (6c/36 GB/8 h), `process_high` (12c/72 GB/16 h). Fastp/SPAdes memory and
 `-Xmx` JVM sizes are derived from the same values as upstream.
+
+17. **Engine preflight parity notes (documented; unchanged from upstream 3.0.0).**
+    `kraken2` runs with Kraken2's default `--confidence 0.0` (upstream
+    `modules/nf-core/kraken2/kraken2/main.nf` passes no `--confidence` and
+    `conf/modules.config` adds none), so host-read classification can assign
+    related-species/contaminant k-mers; no confidence override is exposed,
+    matching upstream defaults. `align_bowtie2` / `align_bowtie2_hostfiltered`
+    emit Bowtie2 alignments without `--rg-id`, matching upstream
+    `conf/modules.config`; read groups are not required by the iVar/bcftools
+    consensus chain; this port exposes no config knob for RG flags, so
+    downstream BAM consumers that need `@RG` metadata require editing both
+    align shells to add `--rg-id {sample}` (or equivalent RG flags). These appear
+    as informational `SCI-KRAKEN2-CONFIDENCE` / `SCI-BOWTIE2-NO-RG` engine
+    preflight notes (not errors). Long-table rules carry the static
+    builder-script anchor described in deviation 2 so engine 0.38 clean-tree
+    plans schedule them (`optional inputs missing` skips are asserted absent
+    across the whole `test/check_plans.sh` matrix).
 
 ## Test
 

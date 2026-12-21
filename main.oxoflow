@@ -2956,6 +2956,14 @@ input = [
     "variants/ivar/*.sorted.vcf.gz",
     "variants/ivar/snpeff/*.snpsift.txt",
     "variants/ivar/consensus/bcftools/pangolin/*.pangolin.csv",
+    # The long-table builder is a real input executed by the shell. It also
+    # anchors optional="any" at plan time: oxo-flow 0.38 (#1667) reports an
+    # optional-any rule [skip: optional inputs missing] when its glob/optional
+    # candidates do not exist on disk yet even though their producers are
+    # in-plan (the pangolin glob is legitimately optional when
+    # skip_pangolin=true). The script ships with the repo, so the rule stays
+    # planned; execution-time re-evaluation picks the selected sample files.
+    "scripts/make_variants_long_table.py",
 ]
 output = ["variants/ivar/variants_long_table.csv"]
 description = "Create the combined variant long table (upstream BCFTOOLS_QUERY + MAKE_VARIANTS_LONG_TABLE; ivar REF_DP/ALT_DP query format on illumina, AD format with --variant_caller artic_minion on nanopore, per conf/modules_nanopore.config)"
@@ -3167,6 +3175,9 @@ input = [
     "variants/ivar/*.sorted.vcf.gz",
     "variants/ivar/snpeff/*.snpsift.txt",
     "variants/ivar/consensus/bcftools/pangolin/*.pangolin.csv",
+    # Real builder-script input; also anchors optional="any" at plan time
+    # under oxo-flow 0.38 (#1667) — see variants_long_table.
+    "scripts/make_variants_long_table.py",
 ]
 output = ["variants/ivar/variants_long_table.csv"]
 description = "Create the combined variant long table (upstream BCFTOOLS_QUERY + MAKE_VARIANTS_LONG_TABLE, bcftools-caller query format)"
@@ -3434,6 +3445,9 @@ input = [
     "reference/snpeff_db_additional",
     "reference/snpeff.config.additional",
     "variants/ivar/consensus/bcftools/pangolin/*.pangolin.csv",
+    # Real builder-script input; also anchors optional="any" at plan time
+    # under oxo-flow 0.38 (#1667) — see variants_long_table.
+    "scripts/make_variants_long_table.py",
 ]
 output = ["variants/ivar/additional_variants_long_table.csv"]
 description = "Annotate variants with the additional GFF and build its long table (upstream ADDITIONAL_ANNOTATION subworkflow: SNPEFF_ANN + VCF_BGZIP_TABIX_STATS + SNPSIFT_EXTRACTFIELDS + BCFTOOLS_QUERY + MAKE_VARIANTS_LONG_TABLE_ADDITIONAL)"

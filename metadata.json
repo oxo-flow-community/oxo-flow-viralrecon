@@ -12,7 +12,7 @@
     "license": "MIT"
   },
   "created": "2026-08-15",
-  "updated": "2026-12-20",
+  "updated": "2026-12-22",
   "domain": "genomics",
   "tags": ["viral", "sars-cov-2", "amplicon", "metagenomic", "variant-calling", "assembly", "nf-core", "illumina", "nanopore", "ont"],
   "scope": [
