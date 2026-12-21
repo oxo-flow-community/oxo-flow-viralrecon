@@ -11,6 +11,7 @@ validation. Requires OXO (default: oxo-flow on PATH); set OXO to the binary.
 
 import csv
 import gzip
+import json
 import os
 import shutil
 import sys
@@ -545,6 +546,49 @@ def scenario_long_table_zero_mixed_skip(tmp):
     assert rows[0]["CALLER"] == "bcftools" and rows[0]["LINEAGE"] == "B.1", rows[0]
     assert run.exists("variants/ivar/S2.sorted.vcf.gz")
     print("PASS engine bcftools long-table sample subset ignores stale S2")
+
+
+def scenario_long_table_all_candidates_absent(tmp):
+    tmp = Path(tmp) / "long_absent"
+    # No VCF/SnpSift/Pangolin candidate files exist anywhere on disk. The
+    # anchored builder script keeps optional="any" satisfied on both engines,
+    # so each rule executes and must take the shell's verified zero-input
+    # placeholder path: header-only SAMPLE, zero data rows, no tool calls.
+    cases = [
+        ("variants_long_table", [],
+         "variants/ivar/variants_long_table.csv"),
+        ("variants_long_table_bcftools", ["--arg", "variant_caller=bcftools"],
+         "variants/ivar/variants_long_table.csv"),
+        ("additional_annotation",
+         ["--arg", "additional_annotation=reference/genome.gff"],
+         "variants/ivar/additional_variants_long_table.csv"),
+    ]
+    for name, extra_args, out_rel in cases:
+        run = MinimalRun(tmp / name)
+        # Any tool/Python invocation would fail loudly: the zero-input path
+        # writes the placeholder without running the builder or query tools.
+        run.set_python("#!/bin/sh\nexit 77\n")
+        for tool in ("bcftools", "snpEff", "SnpSift", "bgzip", "tabix"):
+            run.write_stub(tool, "exit 88\n")
+        if name == "additional_annotation":
+            # Real-run reference inputs are present; only variant candidates
+            # are absent.
+            run.write("reference/genome.fa", ">chr1\nACGTACGTAC\n")
+            run.write("reference/genome.gff",
+                      "##gff-version 3\nchr1\tx\tgene\t1\t3\t.\t+\t.\tID=g1\n")
+            run.write("reference/snpeff_db_additional/genome/snpEffectPredictor.bin",
+                      "DB")
+            run.write("reference/snpeff.config.additional", "genome.genome : genome\n")
+        wf = run.workflow([name])
+        run_ok(run, wf, *extra_args, samples="first:2")
+        out = run.path(out_rel)
+        assert out.exists(), f"{name}: no output when all candidates are absent"
+        assert out.read_text() == "SAMPLE\n", (name, out.read_text())
+        assert rows_of(out) == [], (name, rows_of(out))
+        checkpoint = json.loads(run.read(".oxo-flow/checkpoint.json"))
+        assert name in checkpoint.get("completed_rules", []), checkpoint
+        assert not checkpoint.get("skipped_attempts"), checkpoint
+        print(f"PASS engine {name}: all candidates absent -> header-only placeholder")
 
 
 def setup_additional(run):
@@ -1213,6 +1257,7 @@ def scenario_plot_all_filtered(tmp):
 
 def main():
     scenarios = [scenario_long_table_zero_mixed_skip,
+                 scenario_long_table_all_candidates_absent,
                  scenario_additional_annotation,
                  scenario_parallel_flagstat_dependency,
                  scenario_min_guppyplex_propagation,

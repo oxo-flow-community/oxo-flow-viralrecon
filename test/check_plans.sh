@@ -19,6 +19,10 @@ plan() {
     if grep -Eqi '(^|[[:space:]])error:' "$out"; then
         cat "$out"; fail "dry-run reported an error for $name"
     fi
+    if grep -q "optional inputs missing" "$out"; then
+        cat "$out"
+        fail "optional-any rule skipped on a clean tree (oxo-flow #1667 boundary) for $name"
+    fi
     echo "$out"
 }
 

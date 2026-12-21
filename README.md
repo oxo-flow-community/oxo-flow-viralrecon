@@ -410,8 +410,21 @@ approximation; none silently change results:
    `snpsift_extract`, the consensus rules, Pangolin and Nextclade/base-density
    (platform-conditional because nanopore has no upstream zero-variant
    filter). Long-table rules prune zero-row per-sample queries at runtime and
-   emit the placeholder only when no data remain (`optional = "any"` keeps the
-   rules reachable when a producer is when-gated off). iVar still emits a
+   emit the header-only `SAMPLE` placeholder only when no data remain
+   (`optional = "any"` keeps the rules reachable when a producer is when-gated
+   off; each of the three long-table rules also declares the real
+   `scripts/make_variants_long_table.py` builder it executes as its last
+   input, so oxo-flow 0.38 — which reports an optional-any rule `[skip:
+   optional inputs missing]` on a clean tree when its candidates are only
+   in-plan producer outputs, oxo-flow issue #1667 — and oxo-flow 0.36.1 at
+   execution time keep the rule planned instead of skipping it). The optional
+   glob expressions, per-sample selection and shells are unchanged, but the
+   always-present builder script permanently satisfies `optional = "any"`:
+   when every real candidate glob matches nothing on disk, the two variant
+   long-table rules now execute where they were previously skipped and write
+   the header-only `SAMPLE\n` placeholder (zero data rows, no fabricated
+   rows, reusing the shell's verified zero-input/zero-variant path); missing
+   explicit non-glob inputs still fail the rule. iVar still emits a
    placeholder-header VCF for a zero-variant sample (`ivar_to_vcf`), and
    bcftools `norm_vcf_bcftools` still consumes a header-only VCF rather than
    being dropped before norm. Residual ungated aggregate rules:
@@ -588,9 +601,13 @@ approximation; none silently change results:
     when only its reference inputs exist, and never retains stale Pangolin
     columns). The engine's plan-time when-aware pruning drops a consumer whose
     hard input producer is when-gated off; all three rules therefore declare
-    `optional = "any"` (run when at least one declared input exists, skip only
-    when none do), keeping them reachable under `skip_pangolin=true` and
-    per-sample zero-variant gates. `align_bowtie2*`
+    `optional = "any"` and anchor that optional set with the always-present
+    `scripts/make_variants_long_table.py` builder they execute (see
+    deviations 2 and 17), keeping them reachable under `skip_pangolin=true`
+    and per-sample zero-variant gates. Because the anchor is always present,
+    an all-candidates-absent run now executes the shell (instead of being
+    skipped as optional inputs missing) and emits the header-only `SAMPLE`
+    placeholder with zero data rows. `align_bowtie2*`
     accepts a valid BAM with zero mapped reads as a legitimate per-sample
     result (tool/BAM failures still fail); downstream `min_mapped_reads` gates
     drop the sample. `build_snpeff_db_additional` resolves absolute `-config`/`-dataDir` paths
@@ -657,6 +674,38 @@ approximation; none silently change results:
     documented boundary rather than a claim of lockfile reproducibility.
     CI pins the oxo-flow v0.36.1 release asset with its SHA-256 checksum
     instead of `releases/latest`.
+
+17. **Engine preflight parity notes (documented; unchanged from upstream 3.0.0).**
+    `kraken2` runs with Kraken2's default `--confidence 0.0`. At
+    nf-core/viralrecon 3.0.0 (commit `395079f1`), the Kraken2 module
+    (`modules/nf-core/kraken2/kraken2/main.nf`) applies only `$args`
+    (`def args = task.ext.args ?: ''`) and passes no `--confidence`;
+    `conf/modules_illumina.config:122-123` sets `KRAKEN2_KRAKEN2`
+    `ext.args = '--report-zero-counts'`, and `conf/modules.config` itself only
+    defines FASTQC/MULTIQC and includes the platform config (lines 42-46).
+    Host-read classification can therefore assign related-species/contaminant
+    k-mers; no confidence override is exposed, matching upstream defaults.
+    `align_bowtie2` / `align_bowtie2_hostfiltered` emit Bowtie2 alignments
+    without `--rg-id`, matching upstream `conf/modules_illumina.config:149-151`
+    (`BOWTIE2_ALIGN` `ext.args = '--local --very-sensitive-local --seed 1'`,
+    `ext.args2 = '-F4 -bhS'`, applied as `$args`/`$args2` in
+    `modules/nf-core/bowtie2/align/main.nf`); read groups are not required by
+    the iVar/bcftools consensus chain; this port exposes no config knob for RG
+    flags, so downstream BAM consumers that need `@RG` metadata require
+    editing both align shells to add `--rg-id {sample}` (or equivalent RG
+    flags). These appear as informational `SCI-KRAKEN2-CONFIDENCE` /
+    `SCI-BOWTIE2-NO-RG` engine preflight notes (not errors). Long-table rules
+    carry the static builder-script anchor described in deviations 2 and 14 so
+    engine 0.38 clean-tree plans schedule them (`optional inputs missing`
+    skips are asserted absent across the whole `test/check_plans.sh` matrix).
+    Because that script input is always present, `optional = "any"` is
+    permanently satisfied: when every real candidate glob is absent at
+    execution time, `variants_long_table` / `variants_long_table_bcftools`
+    now run where engine 0.38 plan-skipped them and 0.36.1 execution-skipped
+    them, and the shell emits the header-only `SAMPLE\n` placeholder (zero
+    data rows, no fabricated rows), consistent with its verified
+    zero-input/zero-variant path; missing explicit non-glob inputs still fail
+    closed.
 
 ### Resources
 
