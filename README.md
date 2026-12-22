@@ -150,9 +150,8 @@ oxo-flow dry-run main.oxoflow --samples @samples.tsv \
     --arg pango_database=/data/pangolin_db \
     --arg freyja_barcodes=/data/freyja_barcodes.csv \
     --arg freyja_lineages=/data/freyja_lineages.json \
-    --arg nextclade_dataset=/data/nextclade_dataset \
-    --arg out_dir=/data/project/results
-# Replace dry-run with run (put -j 8 before --samples/--arg flags):
+    --arg nextclade_dataset=/data/nextclade_dataset
+# Replace dry-run with run -j 8 (put flags before --samples/--arg):
 oxo-flow run -j 8 main.oxoflow --samples @samples.tsv \
     --arg raw_dir=/data/project/reads \
     --arg fasta=/data/ref/genome.fa \
@@ -162,9 +161,11 @@ oxo-flow run -j 8 main.oxoflow --samples @samples.tsv \
     --arg pango_database=/data/pangolin_db \
     --arg freyja_barcodes=/data/freyja_barcodes.csv \
     --arg freyja_lineages=/data/freyja_lineages.json \
-    --arg nextclade_dataset=/data/nextclade_dataset \
-    --arg out_dir=/data/project/results
+    --arg nextclade_dataset=/data/nextclade_dataset
 ```
+
+The examples keep the default `out_dir` (`results/` under the workflow
+directory); pass `--arg out_dir=<dir>` to write results elsewhere.
 
 Notes:
 
