@@ -514,8 +514,13 @@ behaviour, not the scientific output of replaced binaries.
 **Non-destructive:** before cleaning the tree, `test/run.sh` backs up any
 existing `results/`, `.oxo-flow/` and `logs/` to a sibling backup directory
 and restores them on exit (including on failure), so it is safe to run in a
-checkout containing real results. `test/preserve_outputs_test.sh` verifies
-this backup/restore behavior and runs first.
+checkout containing real results. Paths are preserved by their full relative
+path (nested paths are not collapsed to a basename), and restoration is
+fail-closed: if any path cannot be restored, the backup is retained and
+reported and the suite exits non-zero (preserving a failing test's status).
+`test/preserve_outputs_test.sh` verifies this in a private sandbox and runs
+first, including backup/restore failure injection through the real
+`test/run.sh`.
 
 ## Source
 
