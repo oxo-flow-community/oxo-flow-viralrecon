@@ -444,6 +444,102 @@ class WorkflowStructureTests(unittest.TestCase):
         self.assertNotIn("_assembly_metrics_mqc.csv", np_block)
 
 
+class UsabilityDocumentationTests(unittest.TestCase):
+    """Guards for the usability PR's output-root, recipe, and scratch claims."""
+
+    def test_output_root_docs_match_rule_declarations(self):
+        out_dir_rules, workdir_rules, other_config_rules = [], [], []
+        for name, rule in RULES.items():
+            outs = rule.get("output", [])
+            if any("{config.out_dir}" in out for out in outs):
+                out_dir_rules.append(name)
+            elif all("{config." not in out for out in outs):
+                workdir_rules.append(name)
+            else:
+                other_config_rules.append(name)
+        self.assertEqual(sorted(out_dir_rules), [
+            "fastqc_primers", "fastqc_raw", "fastqc_trim",
+            "multiqc", "multiqc_nanopore",
+        ])
+        self.assertEqual(len(workdir_rules), 98)
+        self.assertEqual(other_config_rules, ["freyja_update"])
+        self.assertEqual(
+            len(out_dir_rules) + len(workdir_rules) + len(other_config_rules),
+            len(RULES),
+        )
+        # README must not claim universal out_dir coverage.
+        self.assertNotIn("Everything lands under `out_dir`", README)
+        self.assertNotIn("all results are written directly under `out_dir`", README)
+        self.assertIn("Only 5 of the 104 rules honor", README)
+        self.assertIn("98 declare workflow-relative outputs", README)
+        self.assertIn("`freyja_update` writes under `freyja_db_name`", README)
+        self.assertIn("only relocates the FastQC and MultiQC outputs", README)
+        out_row = next(
+            line for line in README.splitlines()
+            if line.startswith("| `out_dir` |")
+        )
+        self.assertIn("only the 5 rules that honor it", out_row)
+        self.assertIn("The other 99 rules ignore it", out_row)
+        for rule in out_dir_rules:
+            self.assertIn(f"`{rule}`", out_row, rule)
+        for path in ("results/", "fastp/", "kraken2/", "variants/", "assembly/",
+                     "reference/", "qc/", "pycoqc/", "nanoplot/", "fastq/"):
+            self.assertIn(path, README, path)
+        disk = next(
+            req for req in METADATA["installation"]["requirements"]
+            if req.startswith("disk:")
+        )
+        self.assertNotIn("results under out_dir", disk)
+        self.assertIn("98 of 104 rules", disk)
+        self.assertIn("freyja_update writes under freyja_db_name", disk)
+        self.assertIn("only the 5 FastQC/MultiQC rules", disk)
+
+    def test_nanopore_recipe_includes_real_overrides_and_samples(self):
+        section = README.split("**Nanopore cohort.**", 1)[1]
+        section = section.split("ONT reads must be basecalled", 1)[0]
+        blocks = re.findall(r"```bash\n(.*?)```", section, re.S)
+        self.assertEqual(len(blocks), 1)
+        block = blocks[0]
+        dry_part, run_part = block.split("oxo-flow run", 1)
+        self.assertTrue(dry_part.lstrip().startswith("oxo-flow dry-run"))
+        for token in (
+            "--samples @samples.tsv",
+            "--arg pango_database=/data/pangolin_db",
+            "--arg freyja_barcodes=/data/freyja_barcodes.csv",
+            "--arg freyja_lineages=/data/freyja_lineages.json",
+        ):
+            self.assertEqual(dry_part.count(token), 1, f"nanopore dry-run missing {token}")
+            self.assertEqual(run_part.count(token), 1, f"nanopore run missing {token}")
+        self.assertIn("Pangolin and Freyja are active on the nanopore branch", README)
+
+    def test_readme_scratch_and_fail_reporting_claims_match_rules(self):
+        strict = sum(
+            1 for rule in RULES.values()
+            if "set -euo pipefail" in rule.get("shell", "")
+        )
+        scratch = sum(
+            1 for rule in RULES.values()
+            if "mktemp -d" in rule.get("shell", "")
+            and "trap " in rule.get("shell", "")
+            and "EXIT" in rule.get("shell", "")
+        )
+        self.assertEqual(strict, len(RULES))
+        self.assertEqual(scratch, 63)
+        flat_readme = re.sub(r"\s+", " ", README)
+        self.assertIn(
+            f"{scratch} of {len(RULES)} use per-run `mktemp -d` scratch with an `EXIT` trap",
+            flat_readme,
+        )
+        self.assertNotIn(
+            f"All {len(RULES)} rule shells use strict `set -euo pipefail`, per-run `mktemp -d`",
+            flat_readme,
+        )
+        self.assertIsNone(re.search(r"fail[-_ ]trimmed", README, re.IGNORECASE))
+        self.assertIsNone(re.search(r"fail[-_ ]trimmed", WORKFLOW_TEXT, re.IGNORECASE))
+        self.assertIn("fail_mapped_reads_mqc.tsv", README)
+        self.assertIn("fail_mapped_samples_mqc.tsv", README)
+
+
 def optional_any_anchor_problems(workflow):
     """Return violations of the optional-any static-anchor contract."""
     problems = []

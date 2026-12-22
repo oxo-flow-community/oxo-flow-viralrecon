@@ -6,6 +6,23 @@ cd "$(dirname "$0")/.."
 OXO=${OXO:-oxo-flow}
 PYTHON=${PYTHON:-python3}
 
+source test/lib_preserve.sh
+cleanup_on_exit() {
+    local rc=$?
+    local restore_rc=0
+    rm -f test_np.oxoflow 2>/dev/null || true
+    restore_outputs || restore_rc=$?
+    if [ "$restore_rc" -ne 0 ]; then
+        echo "ERROR: test/run.sh cleanup could not restore all pre-existing outputs (restore rc=$restore_rc); backup retained" >&2
+        if [ "$rc" -eq 0 ]; then
+            rc=$restore_rc
+        fi
+    fi
+    exit "$rc"
+}
+trap cleanup_on_exit EXIT
+preserve_outputs results .oxo-flow logs
+
 fail() {
     echo "FAIL: $*" >&2
     exit 1
@@ -26,7 +43,9 @@ rule_shell() {
 # rule when its complete output set exists on disk. results/ is gitignored,
 # so leftovers from a previous live run silently flip those assertions on
 # re-runs (CI-fresh clones are unaffected) — start every suite from a clean
-# slate.
+# slate, preserving any pre-existing user outputs first.
+echo "==> Output preservation safety checks"
+bash test/preserve_outputs_test.sh
 rm -rf results .oxo-flow logs
 
 echo "==> validate"
@@ -39,6 +58,25 @@ echo "==> dry-run with default config"
 # oxo-flow v0.11.0 prints the plan to stderr; capture both streams
 "$OXO" dry-run main.oxoflow --samples first:1 > /tmp/oxo-dryrun-$$.txt 2>&1
 grep -Eq "would execute|To execute:" /tmp/oxo-dryrun-$$.txt
+
+echo "==> out_dir relocates only the 5 out_dir-aware rules (FastQC/MultiQC)"
+OUTDIR_PLAN="${TMPDIR:-/tmp}/oxo-outdir-$$.txt"
+"$OXO" dry-run main.oxoflow --samples first:1 --arg out_dir=alt_results > "$OUTDIR_PLAN" 2>&1
+grep -q 'alt_results/fastqc/raw/' "$OUTDIR_PLAN" \
+    || fail "out_dir did not relocate fastqc_raw outputs"
+grep -q 'alt_results/assembly/cutadapt/fastqc/' "$OUTDIR_PLAN" \
+    || fail "out_dir did not relocate fastqc_primers outputs"
+grep -q 'alt_results/multiqc/multiqc_report.html' "$OUTDIR_PLAN" \
+    || fail "out_dir did not relocate multiqc output"
+grep -q 'outputs: \["fastp/' "$OUTDIR_PLAN" \
+    || fail "fastp must stay workdir-relative (not under out_dir)"
+if grep -qE 'alt_results/(fastp|kraken2|variants|reference|fastq|qc|pycoqc|nanoplot)/' "$OUTDIR_PLAN"; then
+    fail "workdir-relative rule outputs moved under out_dir"
+fi
+if grep -q 'alt_results/assembly/reads/' "$OUTDIR_PLAN"; then
+    fail "assembly/reads must stay workdir-relative (not under out_dir)"
+fi
+rm -f "$OUTDIR_PLAN"
 
 echo "==> debug: expanded commands contain no literal {wildcards}"
 debug_out=$("$OXO" debug main.oxoflow 2>&1) || {
@@ -56,7 +94,6 @@ echo "==> nanopore platform branch (TDD branch-flip)"
 # flip platform to nanopore in a copy INSIDE the repo dir (metadata_file and
 # other relative paths resolve against the config file's directory)
 sed -e 's/^platform = "illumina"$/platform = "nanopore"/' main.oxoflow > test_np.oxoflow
-trap 'rm -f test_np.oxoflow' EXIT
 
 "$OXO" validate test_np.oxoflow
 
