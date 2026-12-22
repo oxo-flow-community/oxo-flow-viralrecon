@@ -66,11 +66,11 @@
 #   align_bowtie2_hostfiltered, assembly_fastq, assembly_kraken2_reads);
 #   with skip_fastp=true, fastp_passthrough stages the raw reads at the
 #   canonical trimmed paths. The min_mapped_reads flagstat gate is ported
-#   with engine 0.17.2 `regex_extract` (strict `>` on the mapped count parsed
+#   with the `regex_extract` runtime function (engine >= 0.21.2; strict `>` on the mapped count parsed
 #   out of `samtools flagstat`). Flagstat `regex_extract` patterns in when
 #   gates spell the literal "(" as
-#   \x28: engine 0.36.1's balanced-paren splitting of grouped when conditions
-#   is quote-unaware, so an escaped literal paren miscounts nesting in
+#   \x28: quote-unaware balanced-paren splitting of grouped when conditions
+#   in some engine releases miscounts nesting for an escaped literal paren, so
 #   `((nanopore ...) || (illumina ...))` gates (Freyja). Shell awk probes
 #   are not engine-when parsed and use portable `[(]`, never `\x28` (BusyBox
 #   awk rejects it; GNU gawk treats it as an active metacharacter).
@@ -126,9 +126,8 @@ kraken2_variants_host_filter = false
 kraken2_assembly_host_filter = true
 # --- Nextclade dataset (upstream genome config for MN908947.3) ---
 # When left empty, get_nextclade_dataset downloads the dataset pinned by
-# nextclade_dataset_name/tag. When set to a pre-staged dataset directory
-# (bench hosts with air-gapped compute nodes stage one under
-# refdata/viralrecon/), get_nextclade_dataset copies that directory into
+# nextclade_dataset_name/tag. When set to a pre-staged local dataset directory (for air-gapped hosts),
+# get_nextclade_dataset copies that directory into
 # reference/nextclade_db instead of downloading — the workdir-normalized
 # same treatment additional_annotation gives its user-provided GFF — so
 # every downstream consumer keeps reading reference/nextclade_db unchanged
@@ -149,7 +148,7 @@ freyja_barcodes = "test/fixtures/refs/freyja_barcodes.csv"
 # (upstream default 'freyja_db'; the port points into reference/)
 freyja_db_name = "reference/freyja_db"
 # freyja's meta format is the curated_lineages JSON (buildLineageMap
-# json.loads it — live: the CSV default died in freyja boot with
+# json.loads it, so a CSV lineages file fails in `freyja boot` with
 # JSONDecodeError); the CSV sibling is kept as the barcodes-side table
 freyja_lineages = "test/fixtures/refs/freyja_lineages.json"
 freyja_repeats = 100
@@ -176,7 +175,7 @@ variant_caller = "ivar"
 consensus_caller = "bcftools"
 # upstream params.min_mapped_reads — the per-sample channel DROP is ported
 # as a strict `>` regex_extract gate on the flagstat mapped count (engine
-# 0.17.2) on the consumers of the mapped BAM (mosdepth, markduplicates,
+# >= 0.21.2) on the consumers of the mapped BAM (mosdepth, markduplicates,
 # picard, freyja, call/consensus chains); the reporting half
 # (fail_mapped_samples_mqc.tsv in the MultiQC data) is ported inside the
 # multiqc rule
@@ -534,7 +533,7 @@ trap cleanup_scratch EXIT
 tmp="$tmp_parent/dataset"
 if [ -n '{config.nextclade_dataset}' ]; then
     # Pre-staged dataset (air-gapped compute nodes; staged under
-    # BENCH refdata/): normalize it into a fresh scratch dir first so a
+    # pre-staged local path): normalize it into a fresh scratch dir first so a
     # changed dataset never mixes with files from an earlier run.
     src='{config.nextclade_dataset}'
     [ -d "$src" ] || { echo "nextclade_dataset is not a directory: $src" 1>&2; exit 1; }
@@ -2957,7 +2956,7 @@ input = [
     "variants/ivar/snpeff/*.snpsift.txt",
     "variants/ivar/consensus/bcftools/pangolin/*.pangolin.csv",
     # The long-table builder is a real input executed by the shell. It also
-    # anchors optional="any" at plan time: oxo-flow 0.38 (#1667) reports an
+    # anchors optional="any" at plan time: some engine releases report an
     # optional-any rule [skip: optional inputs missing] when its glob/optional
     # candidates do not exist on disk yet even though their producers are
     # in-plan (the pangolin glob is legitimately optional when
@@ -3176,7 +3175,7 @@ input = [
     "variants/ivar/snpeff/*.snpsift.txt",
     "variants/ivar/consensus/bcftools/pangolin/*.pangolin.csv",
     # Real builder-script input; also anchors optional="any" at plan time
-    # under oxo-flow 0.38 (#1667) — see variants_long_table.
+    # on a clean-tree plan — see variants_long_table.
     "scripts/make_variants_long_table.py",
 ]
 output = ["variants/ivar/variants_long_table.csv"]
@@ -3446,7 +3445,7 @@ input = [
     "reference/snpeff.config.additional",
     "variants/ivar/consensus/bcftools/pangolin/*.pangolin.csv",
     # Real builder-script input; also anchors optional="any" at plan time
-    # under oxo-flow 0.38 (#1667) — see variants_long_table.
+    # on a clean-tree plan — see variants_long_table.
     "scripts/make_variants_long_table.py",
 ]
 output = ["variants/ivar/additional_variants_long_table.csv"]
@@ -5574,7 +5573,7 @@ for f in {input}; do
     ln -sf "$root/$f" "$mc_work/"
 done
 # The per-sample channel DROPS are ported as when-gates on the consuming
-# rules (reads_count, and engine 0.17.2 regex_extract for the flagstat
+# rules (reads_count, and the regex_extract runtime function (engine >= 0.21.2) for the flagstat
 # mapped count and the ivar bcftools-stats zero-record count); their
 # reporting half is
 # ported here: the FAIL_READS (workflows/viralrecon.nf:262-294) and
@@ -5763,7 +5762,7 @@ for f in {input}; do
     ln -sf "$root/$f" "$mc_work/"
 done
 # The per-sample channel DROPS are ported as when-gates on the consuming
-# rules (reads_count, and engine 0.17.2 regex_extract for the flagstat
+# rules (reads_count, and the regex_extract runtime function (engine >= 0.21.2) for the flagstat
 # mapped count and the ivar bcftools-stats zero-record count); their
 # reporting half is
 # ported here: the FAIL_READS (workflows/viralrecon.nf:262-294) and

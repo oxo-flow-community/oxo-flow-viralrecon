@@ -6,6 +6,16 @@ cd "$(dirname "$0")/.."
 OXO=${OXO:-oxo-flow}
 PYTHON=${PYTHON:-python3}
 
+source test/lib_preserve.sh
+cleanup_on_exit() {
+    local rc=$?
+    rm -f test_np.oxoflow 2>/dev/null || true
+    restore_outputs || true
+    exit "$rc"
+}
+trap cleanup_on_exit EXIT
+preserve_outputs results .oxo-flow logs
+
 fail() {
     echo "FAIL: $*" >&2
     exit 1
@@ -26,7 +36,9 @@ rule_shell() {
 # rule when its complete output set exists on disk. results/ is gitignored,
 # so leftovers from a previous live run silently flip those assertions on
 # re-runs (CI-fresh clones are unaffected) — start every suite from a clean
-# slate.
+# slate, preserving any pre-existing user outputs first.
+echo "==> Output preservation safety checks"
+bash test/preserve_outputs_test.sh
 rm -rf results .oxo-flow logs
 
 echo "==> validate"
@@ -56,7 +68,6 @@ echo "==> nanopore platform branch (TDD branch-flip)"
 # flip platform to nanopore in a copy INSIDE the repo dir (metadata_file and
 # other relative paths resolve against the config file's directory)
 sed -e 's/^platform = "illumina"$/platform = "nanopore"/' main.oxoflow > test_np.oxoflow
-trap 'rm -f test_np.oxoflow' EXIT
 
 "$OXO" validate test_np.oxoflow
 
