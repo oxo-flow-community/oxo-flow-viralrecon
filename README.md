@@ -164,8 +164,13 @@ oxo-flow run -j 8 main.oxoflow --samples @samples.tsv \
     --arg nextclade_dataset=/data/nextclade_dataset
 ```
 
-The examples keep the default `out_dir` (`results/` under the workflow
-directory); pass `--arg out_dir=<dir>` to write results elsewhere.
+The examples keep the default `out_dir` (`results/`); pass `--arg out_dir=<dir>`
+to relocate the outputs of only the 5 rules that honor it (`fastqc_raw`,
+`fastqc_trim`, `fastqc_primers`, `multiqc`, `multiqc_nanopore`). The other 99
+rules ignore `out_dir`: 98 declare workflow-relative outputs under the engine
+workdir (`fastp/`, `kraken2/`, `variants/`, `assembly/`, `reference/`,
+`fastq/`, `qc/`, `pycoqc/`, `nanoplot/`), and `freyja_update` writes under
+`freyja_db_name` (default `reference/freyja_db`).
 
 Notes:
 
@@ -203,18 +208,29 @@ to your TSV (e.g. `/data/ont/barcodes.tsv`), or edit the file they point to.
 Then run:
 
 ```bash
-oxo-flow dry-run main.oxoflow --arg platform=nanopore \
+oxo-flow dry-run main.oxoflow --samples @samples.tsv --arg platform=nanopore \
     --arg fastq_dir=/data/ont --arg fasta=/data/ref/genome.fa \
     --arg gff=/data/ref/genome.gff --arg primer_bed=/data/ref/primers.bed \
     --arg kraken2_db=/data/kraken2_db.tar.gz \
+    --arg pango_database=/data/pangolin_db \
+    --arg freyja_barcodes=/data/freyja_barcodes.csv \
+    --arg freyja_lineages=/data/freyja_lineages.json \
     --arg nextclade_dataset=/data/nextclade_dataset
 oxo-flow run -j 8 main.oxoflow --samples @samples.tsv \
     --arg platform=nanopore --arg fastq_dir=/data/ont \
     --arg fasta=/data/ref/genome.fa --arg gff=/data/ref/genome.gff \
     --arg primer_bed=/data/ref/primers.bed \
     --arg kraken2_db=/data/kraken2_db.tar.gz \
+    --arg pango_database=/data/pangolin_db \
+    --arg freyja_barcodes=/data/freyja_barcodes.csv \
+    --arg freyja_lineages=/data/freyja_lineages.json \
     --arg nextclade_dataset=/data/nextclade_dataset
 ```
+
+Pangolin and Freyja are active on the nanopore branch, so the
+`pango_database`, `freyja_barcodes` and `freyja_lineages` overrides above must
+point at real databases for real data (leave them empty to enable the opt-in
+download rules instead of using fixture placeholders).
 
 ONT reads must be basecalled before the workflow (commercial
 `guppy_basecaller`/`guppy_barcoder` are not ported). Optional
@@ -241,7 +257,7 @@ commands can reference `{config.metadata_file}`; keep both in sync.
 | key | default | allowed / units / notes |
 |---|---|---|
 | `raw_dir` | "test/fixtures/raw" | directory; paired-end Illumina reads `<raw_dir>/<sample>_R1.fastq.gz` / `_R2.fastq.gz` |
-| `out_dir` | "results" | directory; all results are written directly under `out_dir` (default `results/`) |
+| `out_dir` | "results" | directory; output prefix for only the 5 rules that honor it (`fastqc_raw`, `fastqc_trim`, `fastqc_primers`, `multiqc`, `multiqc_nanopore`). The other 99 rules ignore it: 98 declare workflow-relative outputs under the engine workdir (`fastp/`, `kraken2/`, `variants/`, `assembly/`, `reference/`, ...) and `freyja_update` writes under `freyja_db_name` (default `reference/freyja_db`) |
 | `platform` | "illumina" | `illumina` (default) or `nanopore` |
 | `protocol` | "amplicon" | `amplicon` (default) or `metagenomic` (shotgun; derives `variant_caller=bcftools` automatically) |
 | `fastq_dir` | "test/fixtures/raw_nanopore" | directory; nanopore input root containing `<barcode>/reads.fastq.gz` (e.g. `barcode1/reads.fastq.gz`) |
@@ -339,34 +355,56 @@ commands can reference `{config.metadata_file}`; keep both in sync.
 
 ## Outputs and QC
 
-Everything lands under `out_dir` (default `results/`), mirroring the upstream
-publishDir layout:
+Where outputs land depends on the rule. Only 5 of the 104 rules honor
+`out_dir` (default `results/`): `fastqc_raw`, `fastqc_trim`,
+`fastqc_primers`, `multiqc` and `multiqc_nanopore`. The other 99 rules do not:
+98 declare workflow-relative outputs under the engine workdir (`fastp/`,
+`fastq/`, `kraken2/`, `variants/`, `assembly/`, `reference/`, `qc/`,
+`pycoqc/`, `nanoplot/`), and `freyja_update` writes under `freyja_db_name`
+(default `reference/freyja_db`). This mirrors the upstream publishDir layout,
+but `--arg out_dir=<dir>` only relocates the FastQC and MultiQC outputs; the
+workdir-relative paths below are unaffected.
+
+Under `out_dir` (default `results/`):
 
 ```
 results/                                  (or your out_dir value)
 ├── fastqc/{raw,trim}/                    FastQC reports (raw + trimmed)
-├── fastp/                                fastp JSON/HTML/log per sample
-├── kraken2/                              Kraken2 reports + host-filtered reads
-├── variants/bowtie2/                     BAMs, logs, picard_metrics, mosdepth/{genome,amplicon}
-├── variants/freyja/{variants,demix,bootstrap}/
-├── variants/ivar/                        variant TSV/VCF, snpeff/, bcftools_stats/
-├── variants/ivar/consensus/bcftools/     filtered VCF, consensus FASTA, quast.consensus,
-│                                         pangolin/, nextclade/, base_qc/
-├── variants/ivar/variants_long_table.csv
-├── assembly/reads/                       canonical assembly input reads (fastp or Kraken2 route)
-├── assembly/cutadapt/                    primer-trimmed reads, adapters.sub.fa, fastqc/
-├── assembly/spades/rnaviral/             scaffolds/contigs/gfa (gzipped), bandage/,
-│                                         blastn/, quast.spades/, abacas/, plasmidid/
-├── assembly/unicycler/                   scaffolds/gfa (gzipped), bandage/, blastn/,
-│                                         quast.unicycler/, abacas/, plasmidid/
-├── assembly/minia/                       contigs/unitigs/h5, blastn/, quast.minia/,
-│                                         abacas/, plasmidid/
+├── assembly/cutadapt/fastqc/             FastQC reports of primer-trimmed reads
 └── multiqc/                              multiqc_report.html, multiqc_data/,
                                           summary_variants_metrics_mqc.csv,
                                           summary_assembly_metrics_mqc.csv (Illumina only)
 ```
 
-**QC checklist before interpreting results:**
+Relative to the engine workdir (not `out_dir`):
+
+```
+reference/                                genome/indexes/databases, primers, nextclade_db,
+                                          kraken2_db, snpeff_db, freyja_db (default)
+fastp/                                    fastp JSON/HTML/log per sample
+fastq/                                    nanopore per-sample FASTQs (guppyplex / variants routing)
+kraken2/                                  Kraken2 reports + host-filtered reads
+variants/bowtie2/                         BAMs, logs, picard_metrics, mosdepth/{genome,amplicon}
+variants/freyja/{variants,demix,bootstrap}/
+variants/ivar/                            variant TSV/VCF, snpeff/, bcftools_stats/
+variants/ivar/consensus/bcftools/         filtered VCF, consensus FASTA, quast.consensus,
+                                          pangolin/, nextclade/, base_qc/
+variants/ivar/variants_long_table.csv
+assembly/reads/                           canonical assembly input reads (fastp or Kraken2 route)
+assembly/cutadapt/                        primer-trimmed reads, adapters.sub.fa, logs
+assembly/spades/rnaviral/                 scaffolds/contigs/gfa (gzipped), bandage/,
+                                          blastn/, quast.spades/, abacas/, plasmidid/
+assembly/unicycler/                       scaffolds/gfa (gzipped), bandage/, blastn/,
+                                          quast.unicycler/, abacas/, plasmidid/
+assembly/minia/                           contigs/unitigs/h5, blastn/, quast.minia/,
+                                          abacas/, plasmidid/
+qc/                                       nanopore barcode/guppyplex fail TSVs
+pycoqc/                                   PycoQC JSON (when sequencing_summary is set)
+nanoplot/{sample}/                        NanoPlot per-sample outputs
+```
+
+**QC checklist before interpreting results** (paths are relative to the engine
+workdir, except FastQC/MultiQC under `out_dir`):
 
 - **Reads/host removal:** FastQC raw/trim and fastp JSON; Kraken2 host
   classification report (`kraken2/<sample>.kraken2.report.txt`) — a high host
@@ -470,16 +508,18 @@ versions for the default path; user-visible differences are summarized here:
   `reference/primers.fa` through unchanged.
 - **Publish-only flags** — `save_unaligned` and `save_reference` are not
   ported as gates: `save_unaligned` is a documented no-op (intermediates are
-  kept as declared outputs) and reference files always remain under
-  `reference/`/`results/`.
+  kept as declared outputs) and reference files remain under `reference/`
+  (FastQC/MultiQC outputs follow `out_dir`).
 - **Other deviations** — `min_contig_length`/`min_perc_contig_aligned` are
   applied directly as filters; condensed conda envs merge several upstream
   processes; QUAST/ABACAS/Bandage inputs use config-gated file availability;
   placeholder artifacts (`: > {sample}.scaffolds.fa`) stand in where upstream
-  would drop an empty assembly; fail-mapped/fail-trimmed reporting is emitted
-  by the MultiQC rule. All 104 rule shells use strict `set -euo pipefail`,
-  per-run `mktemp -d` scratch with an `EXIT` trap, and overwrite-safe
-  `gzip -f`/`pigz -f` cleanup.
+  would drop an empty assembly; fail-mapped reporting
+  (`fail_mapped_reads_mqc.tsv` / `fail_mapped_samples_mqc.tsv`) is emitted by
+  the MultiQC rule. All 104 rule shells use strict `set -euo pipefail`; 63 of
+  104 use per-run `mktemp -d` scratch with an `EXIT` trap (the remaining 41 do
+  not use a per-run scratch directory), and in-place compression uses
+  overwrite-safe `gzip -f`/`pigz -f`.
 
 ## Test
 

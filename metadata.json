@@ -184,7 +184,7 @@
       "Nextclade dataset: downloaded automatically by default; set config.nextclade_dataset to a local dataset directory (copied into reference/nextclade_db) for offline/air-gapped runs",
       "paired-end Illumina FASTQs at <raw_dir>/<sample>_R1.fastq.gz and _R2.fastq.gz (config.raw_dir), or nanopore reads as <fastq_dir>/<barcode>/reads.fastq.gz (config.fastq_dir) with a sample->barcode TSV in metadata_file; ONT reads must be basecalled externally (guppy_basecaller is a commercial ONT GPU tool)",
       "compute: up to 12 CPUs / 72 GB per rule (resource pool queues rather than oversubscribes)",
-      "disk: results under out_dir (reference indexes, BAMs, assemblies, reports) grow with input size",
+      "disk: outputs grow with input size; 98 of 104 rules write workflow-relative directories under the engine workdir (fastp/, kraken2/, variants/, assembly/, reference/, ...), freyja_update writes under freyja_db_name, and only the 5 FastQC/MultiQC rules (fastqc_raw, fastqc_trim, fastqc_primers, multiqc, multiqc_nanopore) honor out_dir (default results/)",
       "conda or mamba to build the pinned per-rule environments (auto-created on first use; not needed for validate/lint/dry-run)"
     ]
   },

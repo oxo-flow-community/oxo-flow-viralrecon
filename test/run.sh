@@ -59,6 +59,25 @@ echo "==> dry-run with default config"
 "$OXO" dry-run main.oxoflow --samples first:1 > /tmp/oxo-dryrun-$$.txt 2>&1
 grep -Eq "would execute|To execute:" /tmp/oxo-dryrun-$$.txt
 
+echo "==> out_dir relocates only the 5 out_dir-aware rules (FastQC/MultiQC)"
+OUTDIR_PLAN="${TMPDIR:-/tmp}/oxo-outdir-$$.txt"
+"$OXO" dry-run main.oxoflow --samples first:1 --arg out_dir=alt_results > "$OUTDIR_PLAN" 2>&1
+grep -q 'alt_results/fastqc/raw/' "$OUTDIR_PLAN" \
+    || fail "out_dir did not relocate fastqc_raw outputs"
+grep -q 'alt_results/assembly/cutadapt/fastqc/' "$OUTDIR_PLAN" \
+    || fail "out_dir did not relocate fastqc_primers outputs"
+grep -q 'alt_results/multiqc/multiqc_report.html' "$OUTDIR_PLAN" \
+    || fail "out_dir did not relocate multiqc output"
+grep -q 'outputs: \["fastp/' "$OUTDIR_PLAN" \
+    || fail "fastp must stay workdir-relative (not under out_dir)"
+if grep -qE 'alt_results/(fastp|kraken2|variants|reference|fastq|qc|pycoqc|nanoplot)/' "$OUTDIR_PLAN"; then
+    fail "workdir-relative rule outputs moved under out_dir"
+fi
+if grep -q 'alt_results/assembly/reads/' "$OUTDIR_PLAN"; then
+    fail "assembly/reads must stay workdir-relative (not under out_dir)"
+fi
+rm -f "$OUTDIR_PLAN"
+
 echo "==> debug: expanded commands contain no literal {wildcards}"
 debug_out=$("$OXO" debug main.oxoflow 2>&1) || {
     printf '%s\n' "$debug_out"
