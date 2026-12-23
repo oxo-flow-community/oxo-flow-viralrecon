@@ -1095,6 +1095,14 @@ exit 0
 EOF
     cat > "$sb/bin/oxo-flow" <<'EOF'
 #!/bin/sh
+# 9a probe: while the stub engine is serving a call, snapshot TMPDIR so the
+# harness can prove plan files live inside the DRYRUN_DIR mktemp directory
+# (and never directly under TMPDIR) at the moment they exist. SNAP_LOG is
+# exported only by the 9a control stage; unset elsewhere, so this is a no-op.
+if [ -n "${SNAP_LOG:-}" ] && [ -n "${TMPDIR:-}" ]; then
+    printf -- '--- oxo-flow %s ---\n' "$*" >> "$SNAP_LOG"
+    find "$TMPDIR" -mindepth 1 -maxdepth 2 >> "$SNAP_LOG" 2>/dev/null || true
+fi
 cmd="${1:-}"
 shift || true
 if [ "$cmd" = "validate" ] && [ -n "${STUB_FAIL_VALIDATE_RC:-}" ]; then
@@ -1148,6 +1156,7 @@ EOF
 
 # 9a. Control: successful suite, restore succeeds.
 make_runsh_sandbox "$SANDBOX/run-ok"
+: > "$SANDBOX/run-ok/snapshots.log"
 set +e
 (
     cd "$SANDBOX/run-ok/repo"
@@ -1155,6 +1164,7 @@ set +e
     export TMPDIR="$SANDBOX/run-ok/tmp"
     export OXO="$SANDBOX/run-ok/bin/oxo-flow"
     export PYTHON="$SANDBOX/run-ok/bin/python-stub"
+    export SNAP_LOG="$SANDBOX/run-ok/snapshots.log"
     bash test/run.sh
 ) >"$SANDBOX/run-ok/out.txt" 2>&1
 run_ok_rc=$?
@@ -1172,6 +1182,23 @@ grep -q "PASS" "$SANDBOX/run-ok/out.txt" || fail "stub suite did not reach PASS"
 if find "$SANDBOX/run-ok/tmp" -mindepth 1 | grep -q .; then
     fail "run.sh left dry-run/plan scratch files behind in TMPDIR"
 fi
+# Executed DRYRUN_DIR assertions: the stub engine must have been invoked,
+# a plan file must have been observed inside the oxo-viralrecon-dryrun.*
+# directory while it existed, and plan-family scratch must never have
+# appeared outside it (a mutant writing plans directly under TMPDIR fails
+# here even if it would clean up after itself).
+grep -q '^--- oxo-flow dry-run' "$SANDBOX/run-ok/snapshots.log" \
+    || fail "stub engine was never invoked during 9a; plan-location probe is inert"
+grep -q '/oxo-viralrecon-dryrun\.[^/]*/oxo-dryrun-' "$SANDBOX/run-ok/snapshots.log" \
+    || fail "no plan file observed inside DRYRUN_DIR during the 9a dry-run"
+# Only plan-family scratch may never appear outside DRYRUN_DIR; other
+# separately-managed TMPDIR scratch is legitimate while it exists and is
+# covered by the TMPDIR-empty-at-exit assertion above.
+stray_snap=$(grep -v '^--- ' "$SANDBOX/run-ok/snapshots.log" \
+    | grep -E 'oxo-(dryrun|np|outdir)' \
+    | grep -v '/oxo-viralrecon-dryrun\.' || true)
+[ -z "$stray_snap" ] \
+    || fail "plan file observed outside DRYRUN_DIR during 9a: $stray_snap"
 if find "$SANDBOX/run-ok" -maxdepth 1 -name '.oxo-test-backup.*' | grep -q .; then
     fail "backup directory left behind after clean restore"
 fi
