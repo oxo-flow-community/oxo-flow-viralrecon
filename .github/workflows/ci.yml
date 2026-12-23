@@ -7,7 +7,9 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # The apt R stack (tidyverse + ComplexHeatmap dependency trees) is large;
+    # keep a generous ceiling so the real-R tests are never cut short.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
@@ -25,6 +27,24 @@ jobs:
           python3 -m venv .venv
           .venv/bin/pip install --quiet --upgrade pip
           .venv/bin/pip install --quiet 'pandas==2.2.3' 'numpy<2' scipy biopython
+
+      # Exact package set probed by RealRscriptPlotContractTests in
+      # test/test_audit_g2.py (scripts/plot_mosdepth_regions.r library calls).
+      # Fail-closed: if any dependency is missing, this step fails rather than
+      # letting the real-R tests skip silently.
+      - name: Install R + upstream plot_mosdepth_regions.r dependencies (apt)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            r-base-core \
+            r-cran-optparse \
+            r-cran-ggplot2 \
+            r-cran-scales \
+            r-cran-viridis \
+            r-cran-tidyverse \
+            r-bioc-complexheatmap
+          Rscript --version
+          Rscript -e 'pkgs <- c("optparse","ggplot2","scales","ComplexHeatmap","viridis","tidyverse"); ok <- all(vapply(pkgs, requireNamespace, logical(1), quietly=TRUE)); cat("RealRscriptPlotContractTests package probe:", if (ok) "all present" else "MISSING", "\n"); quit(status=if (ok) 0 else 1)'
 
       - name: Validate, lint, branch matrix and executed tests
         env:
