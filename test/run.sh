@@ -7,10 +7,18 @@ OXO=${OXO:-oxo-flow}
 PYTHON=${PYTHON:-python3}
 
 source test/lib_preserve.sh
+# Dry-run plan output is scratch: stage it under one mktemp directory that
+# the EXIT trap removes, instead of leaving PID-named plan files directly
+# in /tmp where an early abort leaks them.
+DRYRUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/oxo-viralrecon-dryrun.XXXXXX")"
 cleanup_on_exit() {
     local rc=$?
     local restore_rc=0
     rm -f test_np.oxoflow 2>/dev/null || true
+    if [ -n "${DRYRUN_DIR:-}" ]; then
+        chmod -R u+rwX "$DRYRUN_DIR" 2>/dev/null || true
+        rm -rf -- "$DRYRUN_DIR"
+    fi
     restore_outputs || restore_rc=$?
     if [ "$restore_rc" -ne 0 ]; then
         echo "ERROR: test/run.sh cleanup could not restore all pre-existing outputs (restore rc=$restore_rc); backup retained" >&2
@@ -56,11 +64,11 @@ echo "==> lint (warnings are acceptable, errors are not)"
 
 echo "==> dry-run with default config"
 # oxo-flow v0.11.0 prints the plan to stderr; capture both streams
-"$OXO" dry-run main.oxoflow --samples first:1 > /tmp/oxo-dryrun-$$.txt 2>&1
-grep -Eq "would execute|To execute:" /tmp/oxo-dryrun-$$.txt
+"$OXO" dry-run main.oxoflow --samples first:1 > "$DRYRUN_DIR/oxo-dryrun-$$.txt" 2>&1
+grep -Eq "would execute|To execute:" "$DRYRUN_DIR/oxo-dryrun-$$.txt"
 
 echo "==> out_dir relocates only the 5 out_dir-aware rules (FastQC/MultiQC)"
-OUTDIR_PLAN="${TMPDIR:-/tmp}/oxo-outdir-$$.txt"
+OUTDIR_PLAN="$DRYRUN_DIR/oxo-outdir-$$.txt"
 "$OXO" dry-run main.oxoflow --samples first:1 --arg out_dir=alt_results > "$OUTDIR_PLAN" 2>&1
 grep -q 'alt_results/fastqc/raw/' "$OUTDIR_PLAN" \
     || fail "out_dir did not relocate fastqc_raw outputs"
@@ -76,7 +84,6 @@ fi
 if grep -q 'alt_results/assembly/reads/' "$OUTDIR_PLAN"; then
     fail "assembly/reads must stay workdir-relative (not under out_dir)"
 fi
-rm -f "$OUTDIR_PLAN"
 
 echo "==> debug: expanded commands contain no literal {wildcards}"
 debug_out=$("$OXO" debug main.oxoflow 2>&1) || {
@@ -97,18 +104,18 @@ sed -e 's/^platform = "illumina"$/platform = "nanopore"/' main.oxoflow > test_np
 
 "$OXO" validate test_np.oxoflow
 
-"$OXO" dry-run test_np.oxoflow --samples first:1 > /tmp/oxo-np-$$.txt 2>&1 || {
-    cat /tmp/oxo-np-$$.txt
+"$OXO" dry-run test_np.oxoflow --samples first:1 > "$DRYRUN_DIR/oxo-np-$$.txt" 2>&1 || {
+    cat "$DRYRUN_DIR/oxo-np-$$.txt"
     exit 1
 }
 # the nanopore run set must include the platform-specific rules; the plan
 # marks non-executing rules with "[skip: ...]", so match "[run:" lines only
 for rule in artic_guppyplex artic_minion nanopore_variants_reads_raw filter_bam_samtools_nanopore mosdepth_genome_nanopore kraken2_nanopore barcode_qc_manifest; do
-    grep -E "^[[:space:]]*[0-9]+\. ${rule}" /tmp/oxo-np-$$.txt | grep -q "\[run:" || { echo "nanopore plan missing rule: $rule"; exit 1; }
+    grep -E "^[[:space:]]*[0-9]+\. ${rule}" "$DRYRUN_DIR/oxo-np-$$.txt" | grep -q "\[run:" || { echo "nanopore plan missing rule: $rule"; exit 1; }
 done
 # ...and must NOT contain the illumina-only chains
 for rule in fastqc_raw fastp fastp_passthrough align_bowtie2 align_bowtie2_hostfiltered assembly_fastq assembly_kraken2_reads ivar_trim assemble_spades markduplicates nanopore_variants_reads_kraken2; do
-    if grep -E "^[[:space:]]*[0-9]+\. ${rule}" /tmp/oxo-np-$$.txt | grep -q "\[run:"; then
+    if grep -E "^[[:space:]]*[0-9]+\. ${rule}" "$DRYRUN_DIR/oxo-np-$$.txt" | grep -q "\[run:"; then
         echo "nanopore plan must not contain illumina rule: $rule"
         exit 1
     fi

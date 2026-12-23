@@ -13,6 +13,7 @@ fi
 REAL_MKTEMP="$(command -v mktemp)"
 REAL_RM="$(command -v rm)"
 REAL_MV="$(command -v mv)"
+REAL_CHMOD="$(command -v chmod)"
 trap 'chmod -R u+rwX "$SANDBOX" 2>/dev/null || true; rm -rf "$SANDBOX"' EXIT
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -39,6 +40,44 @@ if grep -qE 'restore_outputs[[:space:]]*\|\|[[:space:]]*(true|:)' "$RUN"; then
 fi
 grep -qE 'restore_rc|restore_status' "$RUN" \
     || fail "test/run.sh does not capture restore_outputs failure status"
+
+# viralrecon-specific static guard: dry-run/out_dir/nanopore plan scratch must
+# live in a trap-cleaned DRYRUN_DIR mktemp directory, never directly in /tmp.
+# Any literal /tmp/oxo- mention in run.sh is a leak: it covers every
+# redirection spelling (compact, spaced, fd-prefixed, append) and variable-
+# indirection assignments (such as OUTDIR_PLAN="/tmp/oxo-outdir-...") alike,
+# while the legitimate template "${TMPDIR:-/tmp}/oxo-..." separates /tmp
+# from /oxo- with a brace so it never matches.
+grep -q 'DRYRUN_DIR=' "$RUN" \
+    || fail "test/run.sh must create dry-run plan scratch under an isolated DRYRUN_DIR mktemp dir"
+if grep -qF '/tmp/oxo-' "$RUN"; then
+    fail "test/run.sh still writes dry-run/plan scratch files directly to /tmp"
+fi
+# Mutation self-tests on a copy of run.sh: each historical leak spelling must
+# trip the guard (including the variable-indirected oxo-outdir path, which a
+# redirect-operator-only pattern would miss), and the spaced dry-run mutant
+# must contain no compact occurrence so only the widened pattern catches it.
+guard_mut="$SANDBOX/guard-mut"
+mkdir -p "$guard_mut"
+sed 's|> "\$DRYRUN_DIR/oxo-dryrun-|> /tmp/oxo-dryrun-|g' "$RUN" > "$guard_mut/run-spaced-dryrun.sh"
+grep -qF '/tmp/oxo-' "$guard_mut/run-spaced-dryrun.sh" \
+    || fail "guard self-test: spaced /tmp/oxo-dryrun mutant was not caught"
+if grep -qE '>/tmp/oxo-dryrun' "$guard_mut/run-spaced-dryrun.sh"; then
+    fail "guard self-test drift: spaced mutant unexpectedly contains a compact form"
+fi
+sed 's|> "\$DRYRUN_DIR/oxo-dryrun-|>/tmp/oxo-dryrun-|g' "$RUN" > "$guard_mut/run-compact-dryrun.sh"
+grep -qF '/tmp/oxo-' "$guard_mut/run-compact-dryrun.sh" \
+    || fail "guard self-test: compact /tmp/oxo-dryrun mutant was not caught"
+sed 's|> "\$DRYRUN_DIR/oxo-np-|1> /tmp/oxo-np-|g' "$RUN" > "$guard_mut/run-fd-oxo-np.sh"
+grep -qF '/tmp/oxo-' "$guard_mut/run-fd-oxo-np.sh" \
+    || fail "guard self-test: fd-prefixed /tmp/oxo-np mutant was not caught"
+sed 's|> "\$DRYRUN_DIR/oxo-np-|>> /tmp/oxo-np-|g' "$RUN" > "$guard_mut/run-append-oxo-np.sh"
+grep -qF '/tmp/oxo-' "$guard_mut/run-append-oxo-np.sh" \
+    || fail "guard self-test: append /tmp/oxo-np mutant was not caught"
+sed 's|OUTDIR_PLAN="\$DRYRUN_DIR/oxo-outdir-|OUTDIR_PLAN="/tmp/oxo-outdir-|g' \
+    "$RUN" > "$guard_mut/run-varassign-outdir.sh"
+grep -qF '/tmp/oxo-' "$guard_mut/run-varassign-outdir.sh" \
+    || fail "guard self-test: variable-assignment /tmp/oxo-outdir mutant was not caught"
 
 # 2. Unit: preserve moves all four dirs out; restore brings originals back,
 #    removes test-generated files, and leaves no backup/staging directory.
@@ -902,6 +941,77 @@ if find "$SANDBOX/aside-fail/repo" -name '.oxo-restore.*' | grep -q .; then
     fail "restore staging left behind after aside-fail retry"
 fi
 
+# 7i. Deterministic no-chmod regression probe (mode-independent): a rm shim
+#     refuses to remove the displaced target copy until the helper has attempted
+#     to relax it with chmod, so the relax+retry hardening is executed even on
+#     hosts that ignore mode bits (root, mode-ignoring filesystems). Removing
+#     the relax logic from _oxo_preserve_remove_tree must make this fail.
+mkdir -p "$SANDBOX/chmod-probe/repo/results/locked" "$SANDBOX/chmod-probe/bin"
+printf 'probe-other\n' > "$SANDBOX/chmod-probe/repo/results/other.txt"
+printf 'probe-locked\n' > "$SANDBOX/chmod-probe/repo/results/locked/file.txt"
+chmod 0555 "$SANDBOX/chmod-probe/repo/results/locked" 2>/dev/null || true
+: > "$SANDBOX/chmod-probe/chmod.log"
+cat > "$SANDBOX/chmod-probe/bin/chmod" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$SANDBOX/chmod-probe/chmod.log"
+exec "$REAL_CHMOD" "\$@"
+EOF
+cat > "$SANDBOX/chmod-probe/bin/rm" <<EOF
+#!/bin/sh
+last=""
+for arg in "\$@"; do
+    last="\$arg"
+done
+case "\$last" in
+    *replaced)
+        if ! grep -q "u+rwX" "$SANDBOX/chmod-probe/chmod.log"; then
+            echo "injected rm failure before relax" >&2
+            exit 1
+        fi
+        ;;
+esac
+exec "$REAL_RM" "\$@"
+EOF
+chmod +x "$SANDBOX/chmod-probe/bin/chmod" "$SANDBOX/chmod-probe/bin/rm"
+set +e
+(
+    cd "$SANDBOX/chmod-probe/repo"
+    SAVED_PATH="$PATH"
+    export PATH="$SANDBOX/chmod-probe/bin:$PATH"
+    hash -r
+    # shellcheck disable=SC1090
+    source "$LIB"
+    preserve_outputs results
+    mkdir -p results/locked
+    printf 'new\n' > results/new.txt
+    printf 'new\n' > results/locked/new.txt
+    set +e
+    restore_outputs 2>"$SANDBOX/chmod-probe/err.txt"
+    restore_rc=$?
+    set -e
+    export PATH="$SAVED_PATH"
+    hash -r
+    [ "$restore_rc" -eq 0 ] || { echo "chmod-probe restore returned $restore_rc" >&2; cat "$SANDBOX/chmod-probe/err.txt" >&2; exit 10; }
+    [ "$(cat results/other.txt)" = "probe-other" ] \
+        && [ "$(cat results/locked/file.txt)" = "probe-locked" ] \
+        || { echo "chmod-probe content not restored" >&2; exit 11; }
+    [ ! -e results/new.txt ] && [ ! -e results/locked/new.txt ] \
+        || { echo "chmod-probe test outputs not removed" >&2; exit 12; }
+    [ -z "$OXO_PRESERVE_BACKUP" ] || { echo "chmod-probe backup path not cleared" >&2; exit 13; }
+    grep -q "u+rwX" "$SANDBOX/chmod-probe/chmod.log" \
+        || { echo "helper did not relax the displaced tree via chmod before rm retry" >&2; exit 14; }
+)
+chmod_probe_rc=$?
+set -e
+chmod -R u+rwX "$SANDBOX/chmod-probe/repo" 2>/dev/null || true
+[ "$chmod_probe_rc" -eq 0 ] || fail "deterministic no-chmod probe failed (stage rc=$chmod_probe_rc)"
+if find "$SANDBOX/chmod-probe" -maxdepth 2 -name '.oxo-test-backup.*' | grep -q .; then
+    fail "backup left behind after chmod probe"
+fi
+if find "$SANDBOX/chmod-probe/repo" -name '.oxo-restore.*' | grep -q .; then
+    fail "restore staging left behind after chmod probe"
+fi
+
 # 8. Bash 3.2 + `set -u`: an empty OXO_PRESERVE_PATHS array must not abort
 #    cleanup, and an empty backup directory must be removed on restore.
 (
@@ -960,7 +1070,7 @@ fi
 make_runsh_sandbox() {
     local sb="$1"
     mkdir -p "$sb/repo/test" "$sb/repo/results" "$sb/repo/.oxo-flow" \
-        "$sb/repo/logs" "$sb/bin"
+        "$sb/repo/logs" "$sb/bin" "$sb/tmp"
     cp "$RUN" "$sb/repo/test/run.sh"
     cp "$LIB" "$sb/repo/test/lib_preserve.sh"
     cp "$ROOT/main.oxoflow" "$sb/repo/main.oxoflow"
@@ -985,6 +1095,14 @@ exit 0
 EOF
     cat > "$sb/bin/oxo-flow" <<'EOF'
 #!/bin/sh
+# 9a probe: while the stub engine is serving a call, snapshot TMPDIR so the
+# harness can prove plan files live inside the DRYRUN_DIR mktemp directory
+# (and never directly under TMPDIR) at the moment they exist. SNAP_LOG is
+# exported only by the 9a control stage; unset elsewhere, so this is a no-op.
+if [ -n "${SNAP_LOG:-}" ] && [ -n "${TMPDIR:-}" ]; then
+    printf -- '--- oxo-flow %s ---\n' "$*" >> "$SNAP_LOG"
+    find "$TMPDIR" -mindepth 1 -maxdepth 2 >> "$SNAP_LOG" 2>/dev/null || true
+fi
 cmd="${1:-}"
 shift || true
 if [ "$cmd" = "validate" ] && [ -n "${STUB_FAIL_VALIDATE_RC:-}" ]; then
@@ -1038,12 +1156,15 @@ EOF
 
 # 9a. Control: successful suite, restore succeeds.
 make_runsh_sandbox "$SANDBOX/run-ok"
+: > "$SANDBOX/run-ok/snapshots.log"
 set +e
 (
     cd "$SANDBOX/run-ok/repo"
     export PATH="$SANDBOX/run-ok/bin:$PATH"
+    export TMPDIR="$SANDBOX/run-ok/tmp"
     export OXO="$SANDBOX/run-ok/bin/oxo-flow"
     export PYTHON="$SANDBOX/run-ok/bin/python-stub"
+    export SNAP_LOG="$SANDBOX/run-ok/snapshots.log"
     bash test/run.sh
 ) >"$SANDBOX/run-ok/out.txt" 2>&1
 run_ok_rc=$?
@@ -1058,6 +1179,26 @@ grep -q "PASS" "$SANDBOX/run-ok/out.txt" || fail "stub suite did not reach PASS"
     && [ "$(cat "$SANDBOX/run-ok/repo/logs/run.log")" = "log" ] \
     || fail "clean-restore run did not restore .oxo-flow/logs"
 [ ! -e "$SANDBOX/run-ok/repo/test_np.oxoflow" ] || fail "run.sh did not clean test_np.oxoflow"
+if find "$SANDBOX/run-ok/tmp" -mindepth 1 | grep -q .; then
+    fail "run.sh left dry-run/plan scratch files behind in TMPDIR"
+fi
+# Executed DRYRUN_DIR assertions: the stub engine must have been invoked,
+# a plan file must have been observed inside the oxo-viralrecon-dryrun.*
+# directory while it existed, and plan-family scratch must never have
+# appeared outside it (a mutant writing plans directly under TMPDIR fails
+# here even if it would clean up after itself).
+grep -q '^--- oxo-flow dry-run' "$SANDBOX/run-ok/snapshots.log" \
+    || fail "stub engine was never invoked during 9a; plan-location probe is inert"
+grep -q '/oxo-viralrecon-dryrun\.[^/]*/oxo-dryrun-' "$SANDBOX/run-ok/snapshots.log" \
+    || fail "no plan file observed inside DRYRUN_DIR during the 9a dry-run"
+# Only plan-family scratch may never appear outside DRYRUN_DIR; other
+# separately-managed TMPDIR scratch is legitimate while it exists and is
+# covered by the TMPDIR-empty-at-exit assertion above.
+stray_snap=$(grep -v '^--- ' "$SANDBOX/run-ok/snapshots.log" \
+    | grep -E 'oxo-(dryrun|np|outdir)' \
+    | grep -v '/oxo-viralrecon-dryrun\.' || true)
+[ -z "$stray_snap" ] \
+    || fail "plan file observed outside DRYRUN_DIR during 9a: $stray_snap"
 if find "$SANDBOX/run-ok" -maxdepth 1 -name '.oxo-test-backup.*' | grep -q .; then
     fail "backup directory left behind after clean restore"
 fi
@@ -1071,6 +1212,7 @@ set +e
     export PATH="$SANDBOX/run-inject-ok/bin:$PATH"
     export OXO="$SANDBOX/run-inject-ok/bin/oxo-flow"
     export PYTHON="$SANDBOX/run-inject-ok/bin/python-stub"
+    export TMPDIR="$SANDBOX/run-inject-ok/tmp"
     bash test/run.sh
 ) >"$SANDBOX/run-inject-ok/out.txt" 2>&1
 run_fail_restore_rc=$?
@@ -1094,6 +1236,9 @@ grep -qF "$(basename "$backup_ok")" "$SANDBOX/run-inject-ok/out.txt" \
 [ "$(cat "$backup_ok/.oxo-flow/state")" = "state" ] \
     && [ "$(cat "$backup_ok/logs/run.log")" = "log" ] \
     || fail "retained backup missing other preserved directories"
+if find "$SANDBOX/run-inject-ok/tmp" -mindepth 1 | grep -q .; then
+    fail "run.sh leaked dry-run/plan scratch files in TMPDIR on failing restore"
+fi
 
 # 9c. Failing suite status preserved while restore also fails.
 make_runsh_sandbox "$SANDBOX/run-inject-fail"
@@ -1104,6 +1249,7 @@ set +e
     export PATH="$SANDBOX/run-inject-fail/bin:$PATH"
     export OXO="$SANDBOX/run-inject-fail/bin/oxo-flow"
     export PYTHON="$SANDBOX/run-inject-fail/bin/python-stub"
+    export TMPDIR="$SANDBOX/run-inject-fail/tmp"
     export STUB_FAIL_VALIDATE_RC=7
     bash test/run.sh
 ) >"$SANDBOX/run-inject-fail/out.txt" 2>&1
@@ -1121,5 +1267,8 @@ grep -qF "$(basename "$backup_fail")" "$SANDBOX/run-inject-fail/out.txt" \
     || fail "run.sh did not report retained backup path after suite failure"
 [ "$(cat "$backup_fail/results/orig.txt")" = "suite-preserved" ] \
     || fail "retained backup lost results after suite+restore failure"
+if find "$SANDBOX/run-inject-fail/tmp" -mindepth 1 | grep -q .; then
+    fail "run.sh leaked dry-run/plan scratch files in TMPDIR on suite+restore failure"
+fi
 
 echo "PASS: preserve_outputs safety checks (bash ${BASH_VERSION})"
