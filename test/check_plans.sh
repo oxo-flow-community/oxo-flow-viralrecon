@@ -98,9 +98,11 @@ assert_plan "$p" assemble_unicycler skip
 assert_plan "$p" assemble_minia skip
 assert_plan "$p" prepare_genome run
 assert_plan "$p" build_snpeff_db run
+assert_plan "$p" make_blast_db run
 assert_plan "$p" bandage run
 assert_plan "$p" quast_assembly run
 assert_plan "$p" abacas run
+assert_plan "$p" plot_base_density run
 assert_plan "$p" gunzip_fasta skip
 assert_plan "$p" gunzip_gff skip
 assert_plan "$p" gunzip_primer_bed skip
@@ -111,6 +113,16 @@ assert_plan "$p" build_bowtie2_index run
 assert_plan "$p" mosdepth_genome_wgs skip
 assert_plan "$p" pangolin_updatedata skip
 assert_plan "$p" nextclade_clade_mqc run
+
+echo "==> plan: unicycler and minia assembly outputs"
+p=$(plan assemblers_unicycler --arg assemblers=unicycler)
+assert_plan "$p" abacas_unicycler run
+assert_plan "$p" abacas_minia skip
+assert_plan "$p" quast_assembly_minia skip
+p=$(plan assemblers_minia --arg assemblers=minia)
+assert_plan "$p" abacas_minia run
+assert_plan "$p" quast_assembly_minia run
+assert_plan "$p" abacas_unicycler skip
 
 echo "==> plan: skip_fastp=true"
 p=$(plan skip_fastp --arg skip_fastp=true)

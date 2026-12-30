@@ -55,7 +55,7 @@ def make_tgz(path, files):
 BEDTOOLS_ENGINE_STUB = r"""
 import json, os, sys
 args = sys.argv[1:]
-log = os.environ.get("STUB_ARGS_LOG")
+log = os.environ.get("STUB_BEDTOOLS_LOG")
 if log:
     with open(log, "a") as fh:
         fh.write(json.dumps(["bedtools", *args]) + "\n")
@@ -93,7 +93,7 @@ open(fo, "w").write("".join(out))
 BOWTIE2_BUILD_ENGINE_STUB = r"""
 import json, os, sys
 args = sys.argv[1:]
-log = os.environ.get("STUB_ARGS_LOG")
+log = os.environ.get("STUB_BOWTIE2_BUILD_LOG")
 if log:
     with open(log, "a") as fh:
         fh.write(json.dumps(["bowtie2-build", *args]) + "\n")
@@ -1466,8 +1466,12 @@ def scenario_reference_prep_gates(tmp):
 def scenario_index_and_mosdepth_wgs_gates(tmp):
     tmp = Path(tmp) / "index_wgs"
     run = MinimalRun(tmp / "primer_index_enabled")
-    log = run.root / "tools.log"
-    run.env["STUB_ARGS_LOG"] = str(log)
+    # The two rules run in parallel; give each tool its own append-only log so
+    # exact argument assertions never depend on rule completion order.
+    bedtools_log = run.root / "bedtools.log"
+    bowtie2_log = run.root / "bowtie2_build.log"
+    run.env["STUB_BEDTOOLS_LOG"] = str(bedtools_log)
+    run.env["STUB_BOWTIE2_BUILD_LOG"] = str(bowtie2_log)
     run.write_stub("bedtools", BEDTOOLS_ENGINE_STUB, python=True)
     run.write_stub("bowtie2-build", BOWTIE2_BUILD_ENGINE_STUB, python=True)
     run.write("reference/genome.fa", ">chr1\nAAAACCCCGGGGTTTT\n")
@@ -1482,18 +1486,28 @@ def scenario_index_and_mosdepth_wgs_gates(tmp):
     ]
     for rel in index_outputs:
         assert run.exists(rel) and run.path(rel).stat().st_size > 0, rel
-    calls = [json.loads(line) for line in log.read_text().splitlines()]
-    assert calls == [
-        ["bedtools", "getfasta", "-s", "-nameOnly",
-         "-fi", "reference/genome.fa", "-bed", "reference/primers.bed",
-         "-fo", "reference/primers.fa"],
-        ["bowtie2-build", "--seed", "1", "--threads", "1",
-         "reference/genome.fa", "reference/bowtie2/genome.fa"],
-    ], calls
+    bedtools_calls = [
+        json.loads(line) for line in bedtools_log.read_text().splitlines()
+    ]
+    assert bedtools_calls == [[
+        "bedtools", "getfasta", "-s", "-nameOnly",
+        "-fi", "reference/genome.fa", "-bed", "reference/primers.bed",
+        "-fo", "reference/primers.fa",
+    ]], bedtools_calls
+    bowtie2_calls = [
+        json.loads(line) for line in bowtie2_log.read_text().splitlines()
+    ]
+    assert bowtie2_calls == [[
+        "bowtie2-build", "--seed", "1", "--threads", "1",
+        "reference/genome.fa", "reference/bowtie2/genome.fa",
+    ]], bowtie2_calls
     print("PASS engine get_primer_fasta + build_bowtie2_index enabled")
 
     off = MinimalRun(tmp / "primer_index_off")
-    off.env["STUB_ARGS_LOG"] = str(off.root / "tools.log")
+    off_bedtools_log = off.root / "bedtools.log"
+    off_bowtie2_log = off.root / "bowtie2_build.log"
+    off.env["STUB_BEDTOOLS_LOG"] = str(off_bedtools_log)
+    off.env["STUB_BOWTIE2_BUILD_LOG"] = str(off_bowtie2_log)
     off.write_stub("bedtools", BEDTOOLS_ENGINE_STUB, python=True)
     off.write_stub("bowtie2-build", BOWTIE2_BUILD_ENGINE_STUB, python=True)
     wf = off.workflow(["get_primer_fasta", "build_bowtie2_index"])
@@ -1502,7 +1516,8 @@ def scenario_index_and_mosdepth_wgs_gates(tmp):
     assert not off.exists("reference/primers.fa")
     for rel in index_outputs:
         assert not off.exists(rel), rel
-    assert not off.exists("tools.log")
+    assert not off_bedtools_log.exists()
+    assert not off_bowtie2_log.exists()
     print("PASS engine primer/index rules skipped by skip_cutadapt/skip_variants")
 
     wgs_outputs = [

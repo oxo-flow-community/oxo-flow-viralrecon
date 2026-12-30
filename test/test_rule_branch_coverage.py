@@ -308,6 +308,25 @@ class UntarKraken2DbTests(BranchCoverageTestBase):
         )
         self.assert_no_path("reference/kraken2_db/stale.k2d")
 
+    def test_refuses_to_delete_input_inside_output_directory(self):
+        rel = "reference/kraken2_db/input.tar.gz"
+        (self.wd.root / rel).parent.mkdir(parents=True, exist_ok=True)
+        make_tgz(self.wd.root / rel, {"human/hash.k2d": "HASH\n"})
+        self.write("reference/kraken2_db/stale.k2d", "STALE\n")
+        absolute = os.path.realpath(self.wd.root / rel)
+        for spec in (rel, absolute):
+            with self.subTest(input_path=spec):
+                proc, _, _ = self.assert_run_fails(
+                    "untar_kraken2_db", config={"kraken2_db": spec}
+                )
+                self.assertIn(
+                    "refusing to clear output directory", proc.stderr
+                )
+                self.assertTrue(self.wd.exists(rel), rel)
+                self.assertEqual(
+                    self.wd.read("reference/kraken2_db/stale.k2d"), "STALE\n"
+                )
+
 
 class Kraken2BuildTests(BranchCoverageTestBase):
     def _setup(self):
@@ -349,6 +368,20 @@ class Kraken2BuildTests(BranchCoverageTestBase):
         )
         self.assert_no_path("reference/kraken2_db/stale.k2d")
         self.assertEqual(len(self.read_calls(log)), 3)
+
+    def test_uses_declared_output_path(self):
+        log, env = self._setup()
+        custom = "reference/custom_kraken2_db"
+        self.write(f"{custom}/stale.k2d", "STALE\n")
+        _, _, outputs = self.assert_run_ok(
+            "kraken2_build", config={"kraken2_db": ""},
+            output_override={0: custom}, env_extra=env,
+        )
+        self.assertEqual(outputs, [custom])
+        self.assert_no_path(f"{custom}/stale.k2d")
+        self.assertEqual(self.wd.read(f"{custom}/hash.k2d"), "HASH\n")
+        calls = self.read_calls(log)
+        self.assertEqual([c[1] for c in calls], [custom, custom, custom])
 
 
 class GetPrimerFastaTests(BranchCoverageTestBase):
@@ -506,6 +539,23 @@ class PangolinUpdateDataTests(BranchCoverageTestBase):
             "pangolin_updatedata", config={"pango_database": ""}, env_extra=env
         )
         self.assert_no_path("reference/pangolin_db/stale.txt")
+
+    def test_uses_declared_output_path(self):
+        log, env = self._setup()
+        custom = "reference/custom_pangolin_db"
+        self.write(f"{custom}/stale.txt", "STALE\n")
+        _, _, outputs = self.assert_run_ok(
+            "pangolin_updatedata", config={"pango_database": ""},
+            output_override={0: custom}, env_extra=env,
+        )
+        self.assertEqual(outputs, [custom])
+        self.assert_no_path(f"{custom}/stale.txt")
+        self.assertEqual(
+            self.wd.read(f"{custom}/pangolin_data.csv"),
+            "lineage,description\nB.1,stub\n",
+        )
+        calls = self.read_calls(log)
+        self.assertEqual(calls[0]["args"][-1], custom)
 
 
 class NextcladeCladeMqcTests(BranchCoverageTestBase):

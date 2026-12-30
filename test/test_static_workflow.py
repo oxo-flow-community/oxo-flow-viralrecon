@@ -451,29 +451,37 @@ class BranchCoverageGuardTests(unittest.TestCase):
         "gunzip_fasta": 'rm -f "{output[0]}"',
         "gunzip_gff": 'rm -f "{output[0]}"',
         "gunzip_primer_bed": 'rm -f "{output[0]}"',
-        "untar_kraken2_db": "rm -rf reference/kraken2_db",
-        "kraken2_build": "rm -rf reference/kraken2_db",
+        "untar_kraken2_db": 'rm -rf -- "$out"',
+        "kraken2_build": 'rm -rf -- "{output[0]}"',
         "get_primer_fasta": 'rm -f "{output[0]}"',
         "build_bowtie2_index":
             "rm -f {output[0]} {output[1]} {output[2]} {output[3]} "
             "{output[4]} {output[5]}",
         "mosdepth_genome_wgs":
             "rm -f {output[0]} {output[1]} {output[2]} {output[3]}",
-        "pangolin_updatedata": "rm -rf reference/pangolin_db",
+        "pangolin_updatedata": 'rm -rf -- "{output[0]}"',
         "nextclade_clade_mqc": 'rm -f "{output[0]}"',
     }
 
     @classmethod
     def reference_text(cls):
+        # Textual reference check only (never proof of executed coverage).
+        # Exclude this static-guard file so it cannot satisfy itself.
         files = [
             path for path in (REPO / "test").rglob("*")
             if path.is_file()
             and "__pycache__" not in path.parts
+            and path.name != Path(__file__).name
             and path.suffix in (".py", ".sh")
         ]
         return "\n".join(path.read_text(errors="replace") for path in files)
 
-    def test_every_rule_name_appears_in_test_references(self):
+    def test_every_rule_name_has_a_textual_test_reference(self):
+        """Textual guard: each rule name appears in some other test file.
+
+        This is intentionally weak: it does not prove the referenced branch is
+        executed. Executed coverage is asserted by the rule/engine suites.
+        """
         text = self.reference_text()
         missing = [
             name for name in sorted(RULES)
@@ -482,15 +490,15 @@ class BranchCoverageGuardTests(unittest.TestCase):
         ]
         self.assertEqual(
             missing, [],
-            "rule(s) with no test reference (add executed branch coverage): "
-            + ", ".join(missing),
+            "rule(s) with no textual test reference (add executed branch "
+            "coverage): " + ", ".join(missing),
         )
 
-    def test_stale_output_guards_present_before_tools(self):
+    def _assert_stale_guards_present_before_tools(self, rules):
         tools = ("gzip -cd", "tar -C", "kraken2-build", "bedtools",
                  "bowtie2-build", "mosdepth", "pangolin", "python3 -")
         for name, line in self.STALE_CLEAR_LINES.items():
-            lines = RULES[name]["shell"].splitlines()
+            lines = rules[name]["shell"].splitlines()
             clear_idx = next((i for i, text in enumerate(lines)
                               if text.strip() == line), None)
             self.assertIsNotNone(clear_idx, f"{name}: missing {line}")
@@ -499,12 +507,39 @@ class BranchCoverageGuardTests(unittest.TestCase):
             self.assertIsNotNone(tool_idx, f"{name}: no tool command")
             self.assertLess(clear_idx, tool_idx, name)
 
+    def test_stale_output_guards_present_before_tools(self):
+        self._assert_stale_guards_present_before_tools(RULES)
+
+    def test_directory_cleanup_uses_declared_outputs_and_guards_input(self):
+        for name in ("untar_kraken2_db", "kraken2_build",
+                     "pangolin_updatedata"):
+            shell = RULES[name]["shell"]
+            self.assertNotIn("rm -rf reference/", shell, name)
+        self.assertIn('"{output[0]}"', self.STALE_CLEAR_LINES["kraken2_build"])
+        self.assertIn('"{output[0]}"',
+                      self.STALE_CLEAR_LINES["pangolin_updatedata"])
+        shell = RULES["untar_kraken2_db"]["shell"]
+        lines = [line.strip() for line in shell.splitlines()]
+        self.assertIn('out="{output[0]}"', lines)
+        self.assertIn('in="{input[0]}"', lines)
+        self.assertIn('rm -rf -- "$out"', lines)
+        guard_idx = next(
+            i for i, line in enumerate(lines)
+            if line.startswith('case "$in_rel" in')
+        )
+        self.assertLess(guard_idx, lines.index('rm -rf -- "$out"'))
+        self.assertIn("refusing to clear output directory", shell)
+
     def test_stale_guard_removal_mutation_is_detected(self):
         for name, line in self.STALE_CLEAR_LINES.items():
             shell = RULES[name]["shell"]
             mutated = shell.replace(line + "\n", "", 1)
             self.assertNotEqual(mutated, shell, name)
             self.assertNotIn(line, mutated, name)
+            mutated_rules = dict(RULES)
+            mutated_rules[name] = dict(RULES[name], shell=mutated)
+            with self.assertRaises(AssertionError, msg=name):
+                self._assert_stale_guards_present_before_tools(mutated_rules)
 
 
 class UsabilityDocumentationTests(unittest.TestCase):

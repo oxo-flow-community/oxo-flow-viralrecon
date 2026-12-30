@@ -395,16 +395,32 @@ description = "Extract the Kraken2 database tarball (upstream UNTAR_KRAKEN2_DB)"
 when = "!config.skip_kraken2 && config.kraken2_db != ''"
 shell = """
 set -euo pipefail
+out="{output[0]}"
+in="{input[0]}"
 # clear this rule's declared output dir: a failed/partial extraction or a
-# different tarball on rerun must never mix stale database files with fresh
-rm -rf reference/kraken2_db
-mkdir -p reference/kraken2_db
+# different tarball on rerun must never mix stale database files with fresh.
+# Never delete an input that lives under that output directory.
+pwd_now=$(pwd -P)
+in_rel="$in"
+out_rel="$out"
+case "$in_rel" in "$pwd_now"/*) in_rel="${in_rel#"$pwd_now"/}" ;; esac
+case "$out_rel" in "$pwd_now"/*) out_rel="${out_rel#"$pwd_now"/}" ;; esac
+in_rel="${in_rel#./}"
+out_rel="${out_rel#./}"
+case "$in_rel" in
+    "$out_rel"|"$out_rel"/*)
+        echo "refusing to clear output directory $out: input $in is inside it" >&2
+        exit 1
+        ;;
+esac
+rm -rf -- "$out"
+mkdir -p -- "$out"
 # --no-same-owner = upstream UNTAR ext.args2 (applied to all PREPARE_GENOME
 # UNTAR_* processes); matters when extracting as root from a non-root tarball
 if [[ $(tar -taf {input[0]} | grep -o -P "^.*?\\/" | uniq | wc -l) -eq 1 ]]; then
-    tar -C reference/kraken2_db --no-same-owner --strip-components 1 -xavf {input[0]}
+    tar -C "$out" --no-same-owner --strip-components 1 -xavf {input[0]}
 else
-    tar -C reference/kraken2_db --no-same-owner -xavf {input[0]}
+    tar -C "$out" --no-same-owner -xavf {input[0]}
 fi
 """
 
@@ -431,11 +447,11 @@ set -euo pipefail
 # builds straight into the canonical reference/kraken2_db dir instead.
 # clear the declared output dir so a failed build or rerun cannot leave
 # stale DB files behind
-rm -rf reference/kraken2_db
-mkdir -p reference/kraken2_db
-kraken2-build --db reference/kraken2_db --threads {threads} --download-taxonomy
-kraken2-build --db reference/kraken2_db --threads {threads} --download-library {config.kraken2_db_name}
-kraken2-build --db reference/kraken2_db --threads {threads} --build
+rm -rf -- "{output[0]}"
+mkdir -p -- "{output[0]}"
+kraken2-build --db "{output[0]}" --threads {threads} --download-taxonomy
+kraken2-build --db "{output[0]}" --threads {threads} --download-library {config.kraken2_db_name}
+kraken2-build --db "{output[0]}" --threads {threads} --build
 """
 
 [rules.resources]
@@ -2828,12 +2844,12 @@ set -euo pipefail
 export XDG_CACHE_HOME=/tmp/.cache
 # clear the declared output dir so a failed update or rerun cannot leave
 # stale data files behind
-rm -rf reference/pangolin_db
-mkdir -p reference/pangolin_db
+rm -rf -- "{output[0]}"
+mkdir -p -- "{output[0]}"
 pangolin \\
     --update-data \\
     --threads {threads} \\
-    --datadir reference/pangolin_db
+    --datadir "{output[0]}"
 """
 
 [rules.resources]
