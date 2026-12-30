@@ -21,6 +21,25 @@ import tempfile
 from pathlib import Path
 
 from engine_minimal import MinimalRun
+from test_rule_branch_coverage_phase2 import (
+    ABACAS_STUB,
+    BANDAGE_STUB,
+    MAKEBLASTDB_STUB,
+    QUAST_STUB,
+    RSCRIPT_BASE_DENSITY_STUB,
+    SAMTOOLS_FAIDX_STUB,
+    SNPEFF_BUILD_STUB,
+)
+
+PHASE2_STUBS = {
+    "samtools": SAMTOOLS_FAIDX_STUB,
+    "snpEff": SNPEFF_BUILD_STUB,
+    "makeblastdb": MAKEBLASTDB_STUB,
+    "Bandage": BANDAGE_STUB,
+    "quast.py": QUAST_STUB,
+    "abacas.pl": ABACAS_STUB,
+    "Rscript": RSCRIPT_BASE_DENSITY_STUB,
+}
 
 HERE = Path(__file__).resolve().parent
 
@@ -1630,6 +1649,487 @@ def scenario_pangolin_update_and_nextclade_clade(tmp):
         print(f"PASS engine nextclade_clade_mqc gate skip: {flag}")
 
 
+def phase2_run(tmp, name):
+    run = MinimalRun(Path(tmp) / name)
+    run.path("tmp").mkdir()
+    run.env["TMPDIR"] = str(run.path("tmp"))
+    run.write("reference/genome.fa", ">chr1\nACGTACGTAC\n>chr2\nTTTT\n")
+    run.write("reference/genome.gff",
+              "##gff-version 3\nchr1\tx\tgene\t1\t4\t.\t+\t.\tID=g1\n")
+    return run
+
+
+def phase2_stub(run, *names):
+    log = run.root / "stub.log"
+    run.env["STUB_ARGS_LOG"] = str(log)
+    for name in names:
+        run.write_stub(name, PHASE2_STUBS[name], python=True)
+    return log
+
+
+def phase2_calls(log):
+    return [json.loads(line) for line in log.read_text().splitlines()]
+
+
+def phase2_scratch_clean(run):
+    assert list(run.path("tmp").iterdir()) == [], (
+        "scratch leftover", sorted(p.name for p in run.path("tmp").iterdir()))
+    dot_tmp = run.path(".tmp")
+    if dot_tmp.exists():
+        assert list(dot_tmp.iterdir()) == [], (
+            "dot scratch leftover", sorted(p.name for p in dot_tmp.iterdir()))
+
+
+def phase2_assembly_inputs(run, samples=("S1",)):
+    for s in samples:
+        gfa = "H\tVN:Z:1.0\nS\t1\tACGT\n"
+        fa = f">c_{s}\nACGTACGTAC\n"
+        write_gz(run.path(f"assembly/spades/rnaviral/{s}.scaffolds.fa.gz"), fa)
+        write_gz(run.path(f"assembly/spades/rnaviral/{s}.assembly.gfa.gz"), gfa)
+        write_gz(run.path(f"assembly/unicycler/{s}.scaffolds.fa.gz"), fa)
+        write_gz(run.path(f"assembly/unicycler/{s}.assembly.gfa.gz"), gfa)
+        run.write(f"assembly/minia/{s}.contigs.fa", fa)
+
+
+def scenario_reference_and_assembly_rules(tmp):
+    tmp = Path(tmp) / "phase2_ref_assembly"
+
+    run = phase2_run(tmp, "prepare_genome")
+    log = phase2_stub(run, "samtools")
+    run_ok(run, run.workflow(["prepare_genome"]), samples="first:1")
+    assert run.read("reference/genome.fa.fai") == (
+        "chr1\t10\t6\t10\t11\nchr2\t4\t23\t4\t5\n")
+    assert run.read("reference/genome.sizes") == "chr1\t10\nchr2\t4\n"
+    calls = phase2_calls(log)
+    assert len(calls) == 1 and calls[0]["args"] == [
+        "faidx", "reference/genome.fa"], calls
+    phase2_scratch_clean(run)
+    print("PASS engine prepare_genome exact index/sizes")
+
+    run = phase2_run(tmp, "build_snpeff_db")
+    log = phase2_stub(run, "snpEff")
+    run_ok(run, run.workflow(["build_snpeff_db"]), samples="first:1")
+    assert run.read("reference/snpeff.config") == "genome.genome : genome\n"
+    assert run.read(
+        "reference/snpeff_db/genome/snpEffectPredictor.bin") == "PREDICTOR\tgenome\n"
+    assert os.path.realpath(run.path("reference/snpeff_db/genome/genes.gff")) == \
+        os.path.realpath(run.path("reference/genome.gff"))
+    assert os.path.realpath(run.path("reference/snpeff_db/genomes/genome.fa")) == \
+        os.path.realpath(run.path("reference/genome.fa"))
+    args = phase2_calls(log)[0]["args"]
+    assert args[0].startswith("-Xmx") and args[0].endswith("m"), args
+    assert args[1] == "build" and "-gff3" in args and args[-1] == "genome", args
+    phase2_scratch_clean(run)
+    print("PASS engine build_snpeff_db symlinked GFF3 database")
+
+    for flag in ("skip_snpeff=true", "skip_variants=true"):
+        off = phase2_run(tmp, f"build_snpeff_db_{flag.split('=')[0]}")
+        off_log = phase2_stub(off, "snpEff")
+        run_ok(off, off.workflow(["build_snpeff_db"]),
+               "--arg", flag, samples="first:1")
+        assert not off.exists("reference/snpeff_db"), flag
+        assert not off.exists("reference/snpeff.config"), flag
+        assert not off_log.exists(), flag
+        print(f"PASS engine build_snpeff_db gate skip: {flag}")
+
+    run = phase2_run(tmp, "make_blast_db")
+    log = phase2_stub(run, "makeblastdb")
+    run_ok(run, run.workflow(["make_blast_db"]), samples="first:1")
+    assert run.read("reference/blastdb/genome.fa.nin") == "NIN\t2\t14\n"
+    assert run.read("reference/blastdb/genome.fa.nsq") == "NSQ\t14\n"
+    assert run.read("reference/blastdb/genome.fa.nhr") == "NHR\t2\n"
+    assert run.exists("reference/blastdb/genome.fa.ndb")
+    args = phase2_calls(log)[0]["args"]
+    assert args[args.index("-in") + 1] == "reference/genome.fa", args
+    assert args[args.index("-dbtype") + 1] == "nucl", args
+    assert "-parse_seqids" in args, args
+    out = args[args.index("-out") + 1]
+    assert os.path.realpath(os.path.dirname(out)).startswith(
+        os.path.realpath(run.path("tmp"))), out
+    phase2_scratch_clean(run)
+    print("PASS engine make_blast_db exact BLAST nucleotide database")
+
+    for flag in ("skip_blast=true", "skip_assembly=true", "platform=nanopore"):
+        off = phase2_run(tmp, "make_blast_db_" + flag.split("=")[0])
+        off_log = phase2_stub(off, "makeblastdb")
+        run_ok(off, off.workflow(["make_blast_db"]),
+               "--arg", flag, samples="first:1")
+        assert not off.exists("reference/blastdb"), flag
+        assert not off_log.exists(), flag
+        print(f"PASS engine make_blast_db gate skip: {flag}")
+
+    run = phase2_run(tmp, "bandage")
+    phase2_assembly_inputs(run)
+    log = phase2_stub(run, "Bandage")
+    run_ok(run, run.workflow(["bandage"]), samples="first:1")
+    assert run.path("assembly/spades/rnaviral/bandage/S1.png").read_bytes().startswith(
+        b"\x89PNG")
+    svg = run.read("assembly/spades/rnaviral/bandage/S1.svg")
+    assert svg.startswith("<svg>") and "lines=2" in svg, svg
+    calls = phase2_calls(log)
+    assert len(calls) == 2, calls
+    for call in calls:
+        assert call["args"][0] == "image", call
+        assert call["args"][-2:] == ["--height", "1000"], call
+        assert os.path.realpath(os.path.dirname(call["args"][2])).startswith(
+            os.path.realpath(run.path("tmp"))), call
+        assert os.path.realpath(call["cwd"]) == os.path.realpath(
+            os.path.dirname(call["args"][2])), call
+    phase2_scratch_clean(run)
+    print("PASS engine bandage spades PNG/SVG from scratch")
+
+    run = phase2_run(tmp, "bandage_unicycler")
+    phase2_assembly_inputs(run)
+    log = phase2_stub(run, "Bandage")
+    run_ok(run, run.workflow(["bandage_unicycler"]),
+           "--arg", "assemblers=unicycler", samples="first:1")
+    assert run.exists("assembly/unicycler/bandage/S1.png")
+    assert run.exists("assembly/unicycler/bandage/S1.svg")
+    assert len(phase2_calls(log)) == 2
+    phase2_scratch_clean(run)
+    print("PASS engine bandage_unicycler unicycler PNG/SVG")
+
+    for name, rule, extra in (
+        ("bandage_wrong_asm", "bandage", ("--arg", "assemblers=unicycler")),
+        ("bandage_skip_flag", "bandage", ("--arg", "skip_bandage=true")),
+        ("bandage_skip_asm", "bandage", ("--arg", "skip_assembly=true")),
+        ("bandage_np", "bandage", ("--arg", "platform=nanopore")),
+        ("bandage_uni_wrong_asm", "bandage_unicycler", ()),
+        ("bandage_uni_skip_flag", "bandage_unicycler",
+         ("--arg", "assemblers=unicycler", "--arg", "skip_bandage=true")),
+    ):
+        off = phase2_run(tmp, name)
+        phase2_assembly_inputs(off)
+        off_log = phase2_stub(off, "Bandage")
+        run_ok(off, off.workflow([rule]), *extra, samples="first:1")
+        assert not off.exists(
+            "assembly/spades/rnaviral/bandage/S1.png"), name
+        assert not off.exists(
+            "assembly/unicycler/bandage/S1.png"), name
+        assert not off_log.exists(), name
+        print(f"PASS engine {name}: gate skip")
+
+    run = phase2_run(tmp, "quast_assembly")
+    phase2_assembly_inputs(run, samples=("S1", "S2"))
+    log = phase2_stub(run, "quast.py")
+    run_ok(run, run.workflow(["quast_assembly"]), samples="first:2")
+    report = run.read("assembly/spades/rnaviral/quast.spades/report.tsv")
+    assert report.splitlines()[0] == "Assembly\t# contigs\tTotal length", report
+    assert "S1.scaffolds.fa\t1\t10" in report, report
+    assert "S2.scaffolds.fa\t1\t10" in report, report
+    assert run.read("assembly/spades/rnaviral/quast.spades.tsv") == report
+    calls = phase2_calls(log)
+    assert len(calls) == 1, calls
+    args = calls[0]["args"]
+    assert args[0] == "--output-dir", args
+    assert args[args.index("-r") + 1] == "reference/genome.fa", args
+    assert args[args.index("--features") + 1] == "reference/genome.gff", args
+    assert args[args.index("--threads") + 1] == "1", args
+    quast_out_arg = args[args.index("--output-dir") + 1]
+    assert os.path.realpath(quast_out_arg).startswith(
+        os.path.realpath(run.root)), args
+    assert os.path.realpath(quast_out_arg) != os.path.realpath(
+        run.path("assembly/spades/rnaviral/quast.spades")), args
+    phase2_scratch_clean(run)
+    print("PASS engine quast_assembly multi-sample glob/report")
+
+    run = phase2_run(tmp, "quast_assembly_unicycler")
+    phase2_assembly_inputs(run)
+    log = phase2_stub(run, "quast.py")
+    run_ok(run, run.workflow(["quast_assembly_unicycler"]),
+           "--arg", "assemblers=unicycler", samples="first:1")
+    report = run.read("assembly/unicycler/quast.unicycler/report.tsv")
+    assert "S1.scaffolds.fa\t1\t10" in report, report
+    assert run.read("assembly/unicycler/quast.unicycler.tsv") == report
+    assert len(phase2_calls(log)) == 1
+    phase2_scratch_clean(run)
+    print("PASS engine quast_assembly_unicycler report")
+
+    run = phase2_run(tmp, "quast_assembly_minia")
+    phase2_assembly_inputs(run)
+    log = phase2_stub(run, "quast.py")
+    run_ok(run, run.workflow(["quast_assembly_minia"]),
+           "--arg", "assemblers=minia", samples="first:1")
+    report = run.read("assembly/minia/quast.minia/report.tsv")
+    assert "S1.contigs.fa\t1\t10" in report, report
+    assert run.read("assembly/minia/quast.minia.tsv") == report
+    assert len(phase2_calls(log)) == 1
+    phase2_scratch_clean(run)
+    print("PASS engine quast_assembly_minia report")
+
+    for name, rule, extra in (
+        ("quast_skip_quast_flag", "quast_assembly",
+         ("--arg", "skip_assembly_quast=true")),
+        ("quast_skip_asm", "quast_assembly", ("--arg", "skip_assembly=true")),
+        ("quast_np", "quast_assembly", ("--arg", "platform=nanopore")),
+        ("quast_wrong_asm", "quast_assembly",
+         ("--arg", "assemblers=unicycler")),
+        ("quast_uni_skip_quast_flag", "quast_assembly_unicycler",
+         ("--arg", "assemblers=unicycler", "--arg",
+          "skip_assembly_quast=true")),
+        ("quast_uni_wrong_asm", "quast_assembly_unicycler", ()),
+        ("quast_minia_skip_quast_flag", "quast_assembly_minia",
+         ("--arg", "assemblers=minia", "--arg", "skip_assembly_quast=true")),
+        ("quast_minia_wrong_asm", "quast_assembly_minia", ()),
+    ):
+        off = phase2_run(tmp, name)
+        phase2_assembly_inputs(off)
+        off_log = phase2_stub(off, "quast.py")
+        run_ok(off, off.workflow([rule]), *extra, samples="first:1")
+        assert not off_log.exists(), name
+        for rel in ("assembly/spades/rnaviral/quast.spades",
+                    "assembly/unicycler/quast.unicycler",
+                    "assembly/minia/quast.minia"):
+            assert not off.exists(rel), (name, rel)
+        print(f"PASS engine {name}: gate skip")
+
+    run = phase2_run(tmp, "abacas")
+    phase2_assembly_inputs(run)
+    log = phase2_stub(run, "abacas.pl")
+    run_ok(run, run.workflow(["abacas"]), samples="first:1")
+    outdir = "assembly/spades/rnaviral/abacas"
+    assert run.read(f"{outdir}/S1.abacas.bin") == "c1\t0\t10\nc2\t10\t20\n"
+    assert run.exists(f"{outdir}/S1.abacas.nucmer.delta")
+    assert run.exists(f"{outdir}/S1.abacas.nucmer.filtered.delta")
+    assert run.exists(f"{outdir}/S1.abacas.nucmer.tiling")
+    assert run.read(f"{outdir}/S1.abacas.unused.contigs.out") == "unused\t0\n"
+    calls = phase2_calls(log)
+    assert len(calls) == 1, calls
+    args = calls[0]["args"]
+    assert args[args.index("-o") + 1] == "S1.abacas", args
+    assert "-m" in args and args[args.index("-p") + 1] == "nucmer", args
+    assert os.path.realpath(args[args.index("-q") + 1]).startswith(
+        os.path.realpath(run.root)), args
+    assert os.path.realpath(calls[0]["cwd"]) != os.path.realpath(
+        run.path(outdir)), calls[0]
+    phase2_scratch_clean(run)
+    print("PASS engine abacas sorted bin and nucmer outputs")
+
+    run = phase2_run(tmp, "abacas_unicycler")
+    phase2_assembly_inputs(run)
+    log = phase2_stub(run, "abacas.pl")
+    run_ok(run, run.workflow(["abacas_unicycler"]),
+           "--arg", "assemblers=unicycler", samples="first:1")
+    assert run.read(
+        "assembly/unicycler/abacas/S1.abacas.bin") == "c1\t0\t10\nc2\t10\t20\n"
+    assert len(phase2_calls(log)) == 1
+    phase2_scratch_clean(run)
+    print("PASS engine abacas_unicycler abs paths")
+
+    run = phase2_run(tmp, "abacas_minia")
+    phase2_assembly_inputs(run)
+    log = phase2_stub(run, "abacas.pl")
+    run_ok(run, run.workflow(["abacas_minia"]),
+           "--arg", "assemblers=minia", samples="first:1")
+    assert run.read(
+        "assembly/minia/abacas/S1.abacas.bin") == "c1\t0\t10\nc2\t10\t20\n"
+    assert len(phase2_calls(log)) == 1
+    phase2_scratch_clean(run)
+    print("PASS engine abacas_minia uncompressed contigs")
+
+    for name, rule, extra in (
+        ("abacas_skip_flag", "abacas", ("--arg", "skip_abacas=true")),
+        ("abacas_skip_asm", "abacas", ("--arg", "skip_assembly=true")),
+        ("abacas_np", "abacas", ("--arg", "platform=nanopore")),
+        ("abacas_wrong_asm", "abacas", ("--arg", "assemblers=unicycler")),
+        ("abacas_uni_skip_flag", "abacas_unicycler",
+         ("--arg", "assemblers=unicycler", "--arg", "skip_abacas=true")),
+        ("abacas_uni_wrong_asm", "abacas_unicycler", ()),
+        ("abacas_minia_skip_flag", "abacas_minia",
+         ("--arg", "assemblers=minia", "--arg", "skip_abacas=true")),
+        ("abacas_minia_wrong_asm", "abacas_minia", ()),
+    ):
+        off = phase2_run(tmp, name)
+        phase2_assembly_inputs(off)
+        off_log = phase2_stub(off, "abacas.pl")
+        run_ok(off, off.workflow([rule]), *extra, samples="first:1")
+        assert not off_log.exists(), name
+        for rel in ("assembly/spades/rnaviral/abacas",
+                    "assembly/unicycler/abacas",
+                    "assembly/minia/abacas"):
+            assert not off.exists(rel), (name, rel)
+        print(f"PASS engine {name}: gate skip")
+
+    all_assembly = [
+        "bandage", "bandage_unicycler",
+        "quast_assembly", "quast_assembly_unicycler", "quast_assembly_minia",
+        "abacas", "abacas_unicycler", "abacas_minia",
+    ]
+    run = phase2_run(tmp, "assembly_combo_two")
+    phase2_assembly_inputs(run)
+    log = phase2_stub(run, "Bandage", "quast.py", "abacas.pl")
+    run_ok(run, run.workflow(all_assembly),
+           "--arg", "assemblers=spades,unicycler", samples="first:1")
+    for rel in (
+        "assembly/spades/rnaviral/bandage/S1.png",
+        "assembly/spades/rnaviral/bandage/S1.svg",
+        "assembly/unicycler/bandage/S1.png",
+        "assembly/unicycler/bandage/S1.svg",
+        "assembly/spades/rnaviral/quast.spades/report.tsv",
+        "assembly/spades/rnaviral/quast.spades.tsv",
+        "assembly/unicycler/quast.unicycler/report.tsv",
+        "assembly/unicycler/quast.unicycler.tsv",
+        "assembly/spades/rnaviral/abacas/S1.abacas.bin",
+        "assembly/unicycler/abacas/S1.abacas.bin",
+    ):
+        assert run.exists(rel), rel
+    assert not run.exists("assembly/minia/quast.minia"), "minia should skip"
+    assert not run.exists("assembly/minia/abacas"), "minia abacas should skip"
+    phase2_scratch_clean(run)
+    print("PASS engine assembly combo spades,unicycler")
+
+    run = phase2_run(tmp, "assembly_combo_three")
+    phase2_assembly_inputs(run)
+    phase2_stub(run, "Bandage", "quast.py", "abacas.pl")
+    run_ok(run, run.workflow(all_assembly),
+           "--arg", "assemblers=spades,unicycler,minia", samples="first:1")
+    for rel in (
+        "assembly/minia/quast.minia/report.tsv",
+        "assembly/minia/quast.minia.tsv",
+        "assembly/minia/abacas/S1.abacas.bin",
+    ):
+        assert run.exists(rel), rel
+    phase2_scratch_clean(run)
+    print("PASS engine assembly combo spades,unicycler,minia")
+
+    for name, extra, assemblers in (
+        ("assembly_skip_all", ("--arg", "skip_assembly=true"),
+         "spades,unicycler,minia"),
+        ("assembly_skip_bandage", ("--arg", "skip_bandage=true"),
+         "spades,unicycler,minia"),
+        ("assembly_skip_quast", ("--arg", "skip_assembly_quast=true"),
+         "spades,unicycler,minia"),
+        ("assembly_skip_abacas", ("--arg", "skip_abacas=true"),
+         "spades,unicycler,minia"),
+        ("assembly_np_all", ("--arg", "platform=nanopore"),
+         "spades,unicycler,minia"),
+    ):
+        off = phase2_run(tmp, name)
+        phase2_assembly_inputs(off)
+        off_log = phase2_stub(off, "Bandage", "quast.py", "abacas.pl")
+        rules = all_assembly if name == "assembly_skip_all" or \
+            name == "assembly_np_all" else None
+        if name == "assembly_skip_bandage":
+            rules = ["bandage", "bandage_unicycler"]
+        elif name == "assembly_skip_quast":
+            rules = ["quast_assembly", "quast_assembly_unicycler",
+                     "quast_assembly_minia"]
+        elif name == "assembly_skip_abacas":
+            rules = ["abacas", "abacas_unicycler", "abacas_minia"]
+        run_ok(off, off.workflow(rules),
+               "--arg", f"assemblers={assemblers}", *extra, samples="first:1")
+        assert not off_log.exists(), name
+        for rel in (
+            "assembly/spades/rnaviral/bandage/S1.png",
+            "assembly/unicycler/bandage/S1.png",
+            "assembly/spades/rnaviral/quast.spades",
+            "assembly/unicycler/quast.unicycler",
+            "assembly/minia/quast.minia",
+            "assembly/spades/rnaviral/abacas",
+            "assembly/unicycler/abacas",
+            "assembly/minia/abacas",
+        ):
+            assert not off.exists(rel), (name, rel)
+        print(f"PASS engine {name}: assembly gate skips")
+
+
+def scenario_plot_base_density_gates(tmp):
+    tmp = Path(tmp) / "phase2_plot"
+
+    def make_run(name, fasta_seq="AACCGGTTAACCCCGGGGNN",
+                 mapped=5000, records=10, reads=None):
+        run = phase2_run(tmp, name)
+        run.write("variants/ivar/consensus/bcftools/S1.consensus.fa",
+                  f">S1\n{fasta_seq}\n")
+        if mapped is not None:
+            run.write("variants/bowtie2/samtools_stats/S1.sorted.bam.flagstat",
+                      f"{mapped} + 0 mapped (100.00% : N/A)\n")
+        if records is not None:
+            run.write("variants/ivar/S1.bcftools_stats.txt",
+                      f"SN\t0\tnumber of records:\t{records}\n")
+        if reads is not None:
+            fastq_gz(run.path("fastq/S1.fastq.gz"), reads)
+        log = phase2_stub(run, "Rscript")
+        return run, log
+
+    run, log = make_run("illumina_enabled")
+    run_ok(run, run.workflow(["plot_base_density"]), samples="first:1")
+    base_tsv = (
+        "base\tfreq\tperc\nA\t4\t20\nC\t6\t30\nT\t2\t10\nG\t6\t30\n"
+        "N\t2\t10\n")
+    assert run.read(
+        "variants/ivar/consensus/bcftools/base_qc/S1.consensus.base_counts.tsv"
+    ) == base_tsv
+    assert run.read(
+        "variants/ivar/consensus/bcftools/base_qc/S1.consensus.N_run.tsv"
+    ) == "start\twidth\n19\t2\n"
+    for name in ("S1.consensus.base_counts.pdf",
+                 "S1.consensus.ACTG_density.pdf"):
+        p = run.path(
+            f"variants/ivar/consensus/bcftools/base_qc/{name}")
+        assert p.read_text().startswith("%PDF-1.4"), name
+    calls = phase2_calls(log)
+    assert len(calls) == 1, calls
+    args = calls[0]["args"]
+    assert args[args.index("--fasta_files") + 1] == (
+        "variants/ivar/consensus/bcftools/S1.consensus.fa"), args
+    assert args[args.index("--prefixes") + 1] == "S1.consensus", args
+    outdir = args[args.index("--output_dir") + 1]
+    assert os.path.realpath(outdir).startswith(
+        os.path.realpath(run.path("tmp"))), outdir
+    assert os.path.realpath(outdir) != os.path.realpath(
+        run.path("variants/ivar/consensus/bcftools/base_qc")), outdir
+    phase2_scratch_clean(run)
+    print("PASS engine plot_base_density exact base counts and N runs")
+
+    run, log = make_run("illumina_no_n", fasta_seq="ACGTACGT")
+    run_ok(run, run.workflow(["plot_base_density"]), samples="first:1")
+    no_n_tsv = run.read(
+        "variants/ivar/consensus/bcftools/base_qc/S1.consensus.base_counts.tsv")
+    assert "N\t" not in no_n_tsv and "A\t2\t25" in no_n_tsv, no_n_tsv
+    assert run.read(
+        "variants/ivar/consensus/bcftools/base_qc/S1.consensus.N_run.tsv"
+    ) == "start\twidth\n"
+    print("PASS engine plot_base_density accepts zero-N header-only table")
+
+    for name, extra, kwargs in (
+        ("skip_consensus", ("--arg", "skip_consensus=true"), {}),
+        ("skip_consensus_plots", ("--arg", "skip_consensus_plots=true"), {}),
+        ("mapped_equal_threshold", (),
+         {"mapped": 1000, "records": 10}),
+        ("variant_records_zero", (),
+         {"mapped": 5000, "records": 0}),
+    ):
+        off, off_log = make_run(name, **kwargs)
+        run_ok(off, off.workflow(["plot_base_density"]), *extra,
+               samples="first:1")
+        assert not off.exists(
+            "variants/ivar/consensus/bcftools/base_qc"), name
+        assert not off_log.exists(), name
+        print(f"PASS engine plot_base_density gate skip: {name}")
+
+    run, log = make_run("nanopore_enabled", mapped=None, records=None,
+                        reads=20)
+    run_ok(run, run.workflow(["plot_base_density"]),
+           "--arg", "platform=nanopore", "--arg", "min_guppyplex_reads=10",
+           samples="first:1")
+    assert run.read(
+        "variants/ivar/consensus/bcftools/base_qc/S1.consensus.base_counts.tsv"
+    ) == base_tsv
+    assert len(phase2_calls(log)) == 1
+    phase2_scratch_clean(run)
+    print("PASS engine plot_base_density nanopore reads gate enabled")
+
+    off, off_log = make_run("nanopore_equal_reads", mapped=None, records=None,
+                            reads=10)
+    run_ok(off, off.workflow(["plot_base_density"]),
+           "--arg", "platform=nanopore", "--arg", "min_guppyplex_reads=10",
+           samples="first:1")
+    assert not off.exists("variants/ivar/consensus/bcftools/base_qc")
+    assert not off_log.exists()
+    print("PASS engine plot_base_density nanopore strict reads threshold skip")
+
+
 def main():
     scenarios = [scenario_long_table_zero_mixed_skip,
                  scenario_long_table_all_candidates_absent,
@@ -1645,7 +2145,9 @@ def main():
                  scenario_plot_all_filtered,
                  scenario_reference_prep_gates,
                  scenario_index_and_mosdepth_wgs_gates,
-                 scenario_pangolin_update_and_nextclade_clade]
+                 scenario_pangolin_update_and_nextclade_clade,
+                 scenario_reference_and_assembly_rules,
+                 scenario_plot_base_density_gates]
     with tempfile.TemporaryDirectory(prefix="vr-engine-tests-") as tmp:
         for fn in scenarios:
             fn(tmp)

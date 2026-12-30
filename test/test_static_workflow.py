@@ -461,7 +461,37 @@ class BranchCoverageGuardTests(unittest.TestCase):
             "rm -f {output[0]} {output[1]} {output[2]} {output[3]}",
         "pangolin_updatedata": 'rm -rf -- "{output[0]}"',
         "nextclade_clade_mqc": 'rm -f "{output[0]}"',
+        "prepare_genome": 'rm -f -- "{output[0]}" "{output[1]}"',
+        "build_snpeff_db": 'rm -rf -- "{output[0]}" "{output[1]}"',
+        "make_blast_db": 'rm -rf -- "$root/reference/blastdb"',
+        "bandage": 'rm -f -- "$wd/{output[0]}" "$wd/{output[1]}"',
+        "bandage_unicycler":
+            'rm -f -- "$wd/{output[0]}" "$wd/{output[1]}"',
+        "quast_assembly": 'rm -rf -- "$outdir" "$outtsv"',
+        "quast_assembly_unicycler":
+            'rm -rf -- "$outdir" "$outtsv"',
+        "quast_assembly_minia": 'rm -rf -- "$outdir" "$outtsv"',
+        "abacas":
+            'rm -f -- "$wd/{output[0]}" "$wd/{output[1]}" '
+            '"$wd/{output[2]}" "$wd/{output[3]}" "$wd/{output[4]}"',
+        "abacas_unicycler":
+            'rm -f -- "$wd/{output[0]}" "$wd/{output[1]}" '
+            '"$wd/{output[2]}" "$wd/{output[3]}" "$wd/{output[4]}"',
+        "abacas_minia":
+            'rm -f -- "$wd/{output[0]}" "$wd/{output[1]}" '
+            '"$wd/{output[2]}" "$wd/{output[3]}" "$wd/{output[4]}"',
+        "plot_base_density":
+            'rm -f -- "{output[0]}" "{output[1]}" "{output[2]}" '
+            '"{output[3]}"',
     }
+
+    PHASE2_RULES = (
+        "prepare_genome", "build_snpeff_db", "make_blast_db",
+        "bandage", "bandage_unicycler", "quast_assembly",
+        "quast_assembly_unicycler", "quast_assembly_minia",
+        "abacas", "abacas_unicycler", "abacas_minia",
+        "plot_base_density",
+    )
 
     @classmethod
     def reference_text(cls):
@@ -496,7 +526,9 @@ class BranchCoverageGuardTests(unittest.TestCase):
 
     def _assert_stale_guards_present_before_tools(self, rules):
         tools = ("gzip -cd", "tar -C", "kraken2-build", "bedtools",
-                 "bowtie2-build", "mosdepth", "pangolin", "python3 -")
+                 "bowtie2-build", "mosdepth", "pangolin", "python3 -",
+                 "samtools", "snpEff", "makeblastdb", "Bandage",
+                 "quast.py", "abacas.pl", "Rscript")
         for name, line in self.STALE_CLEAR_LINES.items():
             lines = rules[name]["shell"].splitlines()
             clear_idx = next((i for i, text in enumerate(lines)
@@ -509,6 +541,46 @@ class BranchCoverageGuardTests(unittest.TestCase):
 
     def test_stale_output_guards_present_before_tools(self):
         self._assert_stale_guards_present_before_tools(RULES)
+
+    def _assert_phase2_rule_guards(self, rules, names):
+        for name in names:
+            shell = rules[name]["shell"]
+            lines = [line.strip() for line in shell.splitlines()]
+            self.assertIn("mktemp -d", shell, name)
+            self.assertIn("cleanup_scratch() {", shell, name)
+            self.assertIn("trap cleanup_scratch EXIT", shell, name)
+            guard_idx = next(
+                (i for i, line in enumerate(lines)
+                 if f'|| {{ echo "{name}:' in line), None)
+            self.assertIsNotNone(guard_idx, f"{name}: no fail-closed guard")
+            publish_idx = next(
+                (i for i, line in enumerate(lines)
+                 if line.startswith("mv -- ")), None)
+            self.assertIsNotNone(publish_idx, f"{name}: no guarded publish")
+            self.assertLess(guard_idx, publish_idx, name)
+
+    def test_phase2_rules_use_scratch_traps_and_fail_closed_guards(self):
+        self._assert_phase2_rule_guards(RULES, self.PHASE2_RULES)
+
+    def test_phase2_guard_removal_mutations_break_checks(self):
+        # Removing every fail-closed guard line for one rule must make the
+        # static helper fail (the helper requires a guard before publish).
+        # Individual guards are exercised at runtime by the branch/output-guard
+        # mutation tests in test_rule_branch_coverage_phase2.py.
+        for name in self.PHASE2_RULES:
+            shell = RULES[name]["shell"]
+            guard_lines = [line for line in shell.splitlines(keepends=True)
+                           if f'|| {{ echo "{name}:' in line]
+            self.assertTrue(guard_lines, name)
+            mutated = "".join(
+                ":\n" if line in guard_lines else line
+                for line in shell.splitlines(keepends=True)
+            )
+            self.assertNotIn(guard_lines[0], mutated, name)
+            mutated_rules = dict(RULES)
+            mutated_rules[name] = dict(RULES[name], shell=mutated)
+            with self.assertRaises(AssertionError, msg=name):
+                self._assert_phase2_rule_guards(mutated_rules, (name,))
 
     def test_directory_cleanup_uses_declared_outputs_and_guards_input(self):
         for name in ("untar_kraken2_db", "kraken2_build",
@@ -535,7 +607,8 @@ class BranchCoverageGuardTests(unittest.TestCase):
             shell = RULES[name]["shell"]
             mutated = shell.replace(line + "\n", "", 1)
             self.assertNotEqual(mutated, shell, name)
-            self.assertNotIn(line, mutated, name)
+            self.assertNotIn(line, [text.strip() for text in
+                                    mutated.splitlines()], name)
             mutated_rules = dict(RULES)
             mutated_rules[name] = dict(RULES[name], shell=mutated)
             with self.assertRaises(AssertionError, msg=name):
@@ -622,7 +695,7 @@ class UsabilityDocumentationTests(unittest.TestCase):
             and "EXIT" in rule.get("shell", "")
         )
         self.assertEqual(strict, len(RULES))
-        self.assertEqual(scratch, 63)
+        self.assertEqual(scratch, 68)
         flat_readme = re.sub(r"\s+", " ", README)
         self.assertIn(
             f"{scratch} of {len(RULES)} use per-run `mktemp -d` scratch with an `EXIT` trap",
