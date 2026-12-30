@@ -444,6 +444,69 @@ class WorkflowStructureTests(unittest.TestCase):
         self.assertNotIn("_assembly_metrics_mqc.csv", np_block)
 
 
+class BranchCoverageGuardTests(unittest.TestCase):
+    """Static guards so gated rules and fail-closed stale clears stay tested."""
+
+    STALE_CLEAR_LINES = {
+        "gunzip_fasta": 'rm -f "{output[0]}"',
+        "gunzip_gff": 'rm -f "{output[0]}"',
+        "gunzip_primer_bed": 'rm -f "{output[0]}"',
+        "untar_kraken2_db": "rm -rf reference/kraken2_db",
+        "kraken2_build": "rm -rf reference/kraken2_db",
+        "get_primer_fasta": 'rm -f "{output[0]}"',
+        "build_bowtie2_index":
+            "rm -f {output[0]} {output[1]} {output[2]} {output[3]} "
+            "{output[4]} {output[5]}",
+        "mosdepth_genome_wgs":
+            "rm -f {output[0]} {output[1]} {output[2]} {output[3]}",
+        "pangolin_updatedata": "rm -rf reference/pangolin_db",
+        "nextclade_clade_mqc": 'rm -f "{output[0]}"',
+    }
+
+    @classmethod
+    def reference_text(cls):
+        files = [
+            path for path in (REPO / "test").rglob("*")
+            if path.is_file()
+            and "__pycache__" not in path.parts
+            and path.suffix in (".py", ".sh")
+        ]
+        return "\n".join(path.read_text(errors="replace") for path in files)
+
+    def test_every_rule_name_appears_in_test_references(self):
+        text = self.reference_text()
+        missing = [
+            name for name in sorted(RULES)
+            if not re.search(r"(?<![A-Za-z0-9_])" + re.escape(name)
+                             + r"(?![A-Za-z0-9_])", text)
+        ]
+        self.assertEqual(
+            missing, [],
+            "rule(s) with no test reference (add executed branch coverage): "
+            + ", ".join(missing),
+        )
+
+    def test_stale_output_guards_present_before_tools(self):
+        tools = ("gzip -cd", "tar -C", "kraken2-build", "bedtools",
+                 "bowtie2-build", "mosdepth", "pangolin", "python3 -")
+        for name, line in self.STALE_CLEAR_LINES.items():
+            lines = RULES[name]["shell"].splitlines()
+            clear_idx = next((i for i, text in enumerate(lines)
+                              if text.strip() == line), None)
+            self.assertIsNotNone(clear_idx, f"{name}: missing {line}")
+            tool_idx = next((i for i, text in enumerate(lines)
+                             if text.strip().startswith(tools)), None)
+            self.assertIsNotNone(tool_idx, f"{name}: no tool command")
+            self.assertLess(clear_idx, tool_idx, name)
+
+    def test_stale_guard_removal_mutation_is_detected(self):
+        for name, line in self.STALE_CLEAR_LINES.items():
+            shell = RULES[name]["shell"]
+            mutated = shell.replace(line + "\n", "", 1)
+            self.assertNotEqual(mutated, shell, name)
+            self.assertNotIn(line, mutated, name)
+
+
 class UsabilityDocumentationTests(unittest.TestCase):
     """Guards for the usability PR's output-root, recipe, and scratch claims."""
 

@@ -316,6 +316,7 @@ description = "Uncompress the reference FASTA (upstream GUNZIP_FASTA)"
 when = "config.fasta_ends_gz"
 shell = """
 set -euo pipefail
+rm -f "{output[0]}"
 gzip -cd {input[0]} > {output[0]}
 """
 
@@ -335,6 +336,7 @@ description = "Uncompress the GFF annotation (upstream GUNZIP_GFF)"
 when = "config.gff_ends_gz"
 shell = """
 set -euo pipefail
+rm -f "{output[0]}"
 gzip -cd {input[0]} > {output[0]}
 """
 
@@ -354,6 +356,7 @@ description = "Uncompress the primer BED file (upstream GUNZIP_PRIMER_BED)"
 when = "config.primer_bed_ends_gz"
 shell = """
 set -euo pipefail
+rm -f "{output[0]}"
 gzip -cd {input[0]} > {output[0]}
 """
 
@@ -392,6 +395,9 @@ description = "Extract the Kraken2 database tarball (upstream UNTAR_KRAKEN2_DB)"
 when = "!config.skip_kraken2 && config.kraken2_db != ''"
 shell = """
 set -euo pipefail
+# clear this rule's declared output dir: a failed/partial extraction or a
+# different tarball on rerun must never mix stale database files with fresh
+rm -rf reference/kraken2_db
 mkdir -p reference/kraken2_db
 # --no-same-owner = upstream UNTAR ext.args2 (applied to all PREPARE_GENOME
 # UNTAR_* processes); matters when extracting as root from a non-root tarball
@@ -422,7 +428,10 @@ when = "!config.skip_kraken2 && config.kraken2_db == ''"
 shell = """
 set -euo pipefail
 # network download; the upstream module builds into ./kraken2_db, the port
-# builds straight into the canonical reference/kraken2_db dir instead
+# builds straight into the canonical reference/kraken2_db dir instead.
+# clear the declared output dir so a failed build or rerun cannot leave
+# stale DB files behind
+rm -rf reference/kraken2_db
 mkdir -p reference/kraken2_db
 kraken2-build --db reference/kraken2_db --threads {threads} --download-taxonomy
 kraken2-build --db reference/kraken2_db --threads {threads} --download-library {config.kraken2_db_name}
@@ -476,6 +485,7 @@ description = "Extract primer sequences from the reference (upstream BEDTOOLS_GE
 when = "config.protocol == 'amplicon' && !config.skip_assembly && !config.skip_cutadapt && config.platform != 'nanopore'"
 shell = """
 set -euo pipefail
+rm -f "{output[0]}"
 bedtools getfasta -s -nameOnly -fi {input[1]} -bed {input[0]} -fo {output[0]}
 """
 
@@ -503,6 +513,7 @@ when = "!config.skip_variants && config.platform != 'nanopore'"
 shell = """
 set -euo pipefail
 mkdir -p reference/bowtie2
+rm -f {output[0]} {output[1]} {output[2]} {output[3]} {output[4]} {output[5]}
 bowtie2-build --seed 1 --threads {threads} {input[0]} reference/bowtie2/genome.fa
 """
 
@@ -1462,6 +1473,7 @@ when = "!config.skip_variants && !config.skip_mosdepth && config.protocol == 'me
 shell = """
 set -euo pipefail
 mkdir -p variants/bowtie2/mosdepth/genome
+rm -f {output[0]} {output[1]} {output[2]} {output[3]}
 mosdepth \\
     --threads {threads} \\
     --fast-mode --by 200 \\
@@ -2814,6 +2826,9 @@ when = "!config.skip_consensus && !config.skip_pangolin && config.pango_database
 shell = """
 set -euo pipefail
 export XDG_CACHE_HOME=/tmp/.cache
+# clear the declared output dir so a failed update or rerun cannot leave
+# stale data files behind
+rm -rf reference/pangolin_db
 mkdir -p reference/pangolin_db
 pangolin \\
     --update-data \\
@@ -2920,6 +2935,7 @@ when = "!config.skip_consensus && !config.skip_nextclade"
 depends_on = ["nextclade"]
 shell = """
 set -euo pipefail
+rm -f "{output[0]}"
 python3 - <<'PY'
 import csv, glob, os
 rows = []

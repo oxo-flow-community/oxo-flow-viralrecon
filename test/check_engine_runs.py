@@ -11,10 +11,12 @@ validation. Requires OXO (default: oxo-flow on PATH); set OXO to the binary.
 
 import csv
 import gzip
+import io
 import json
 import os
 import shutil
 import sys
+import tarfile
 import tempfile
 from pathlib import Path
 
@@ -37,6 +39,115 @@ AMPLICON_BED_TEXT = "chr1\t1\t10\tamp1\t5\nchr1\t11\t20\tamp2\t7\n"
 def write_gz(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(gzip.compress(text.encode()))
+
+
+def make_tgz(path, files):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(path, "w:gz") as tf:
+        for name, content in files.items():
+            data = content.encode()
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            info.mode = 0o644
+            tf.addfile(info, io.BytesIO(data))
+
+
+BEDTOOLS_ENGINE_STUB = r"""
+import json, os, sys
+args = sys.argv[1:]
+log = os.environ.get("STUB_ARGS_LOG")
+if log:
+    with open(log, "a") as fh:
+        fh.write(json.dumps(["bedtools", *args]) + "\n")
+def opt(name):
+    return args[args.index(name) + 1]
+fi = opt("-fi")
+bed = opt("-bed")
+fo = opt("-fo")
+seqs = {}
+cur = None
+for line in open(fi):
+    line = line.strip()
+    if not line:
+        continue
+    if line.startswith(">"):
+        cur = line[1:].split()[0]
+        seqs[cur] = ""
+    else:
+        seqs[cur] += line.upper()
+comp = str.maketrans("ACGT", "TGCA")
+out = []
+for line in open(bed):
+    if not line.strip():
+        continue
+    f = line.rstrip("\n").split("\t")
+    chrom, start, end, primer = f[0], int(f[1]), int(f[2]), f[3]
+    seq = seqs[chrom][start:end]
+    if "-s" in args and len(f) > 5 and f[5] == "-":
+        seq = seq.translate(comp)[::-1]
+    header = primer if "-nameOnly" in args else f"{chrom}:{start}-{end}"
+    out.append(f">{header}\n{seq}\n")
+open(fo, "w").write("".join(out))
+"""
+
+BOWTIE2_BUILD_ENGINE_STUB = r"""
+import json, os, sys
+args = sys.argv[1:]
+log = os.environ.get("STUB_ARGS_LOG")
+if log:
+    with open(log, "a") as fh:
+        fh.write(json.dumps(["bowtie2-build", *args]) + "\n")
+prefix = args[-1]
+os.makedirs(os.path.dirname(prefix), exist_ok=True)
+for suffix in (".1.bt2", ".2.bt2", ".3.bt2", ".4.bt2",
+               ".rev.1.bt2", ".rev.2.bt2"):
+    open(prefix + suffix, "w").write("BT2 " + suffix + "\n")
+"""
+
+KRAKEN2_BUILD_ENGINE_STUB = r"""
+import json, os, sys
+args = sys.argv[1:]
+log = os.environ.get("STUB_KRAKEN2_BUILD_LOG")
+if log:
+    with open(log, "a") as fh:
+        fh.write(json.dumps(args) + "\n")
+if "--build" in args:
+    db = args[args.index("--db") + 1]
+    os.makedirs(db, exist_ok=True)
+    open(os.path.join(db, "hash.k2d"), "w").write("HASH\n")
+"""
+
+MOSDEPTH_WGS_ENGINE_STUB = r"""
+import gzip, json, os, sys
+args = sys.argv[1:]
+log = os.environ.get("STUB_ARGS_LOG")
+if log:
+    with open(log, "a") as fh:
+        fh.write(json.dumps(["mosdepth", *args]) + "\n")
+prefix = args[-2]
+os.makedirs(os.path.dirname(prefix), exist_ok=True)
+open(prefix + ".mosdepth.summary.txt", "w").write(
+    "chrom\tlength\tbases\tmean\tmin\tmax\nchr1\t16\t16\t1\t0\t2\n")
+open(prefix + ".mosdepth.global.dist.txt", "w").write("0\t1.00\n")
+open(prefix + ".per-base.bed.gz", "wb").write(gzip.compress(b"chr1\t1\t10\t5\n"))
+open(prefix + ".regions.bed.gz", "wb").write(gzip.compress(b"chr1\t1\t10\t5\n"))
+"""
+
+PANGOLIN_UPDATE_ENGINE_STUB = r"""
+import json, os, sys
+args = sys.argv[1:]
+log = os.environ.get("STUB_ARGS_LOG")
+if log:
+    with open(log, "a") as fh:
+        fh.write(json.dumps({
+            "args": args,
+            "XDG_CACHE_HOME": os.environ.get("XDG_CACHE_HOME"),
+        }) + "\n")
+datadir = args[args.index("--datadir") + 1]
+os.makedirs(datadir, exist_ok=True)
+open(os.path.join(datadir, "pangolin_data.csv"), "w").write(
+    "lineage,description\nB.1,stub\n")
+"""
 
 
 def show_failure(proc, label, root):
@@ -1255,6 +1366,255 @@ def scenario_plot_all_filtered(tmp):
         print(f"PASS engine {name}: nanopore stale all-filtered sentinel parity")
 
 
+def scenario_reference_prep_gates(tmp):
+    tmp = Path(tmp) / "prep_gates"
+    gz_cases = {
+        "reference/genome.fa.gz": (
+            ">chr1\nACGTACGTAC\n", "reference/genome.fa"),
+        "reference/genome.gff.gz": (
+            "##gff-version 3\nchr1\tx\tgene\t1\t4\t.\t+\t.\tID=g1\n",
+            "reference/genome.gff"),
+        "reference/primers.bed.gz": (
+            "chr1\t0\t4\tp1\t0\t+\n", "reference/primers.bed"),
+    }
+    args = [
+        "--arg", "fasta=reference/genome.fa.gz",
+        "--arg", "gff=reference/genome.gff.gz",
+        "--arg", "primer_bed=reference/primers.bed.gz",
+    ]
+    names = ["gunzip_fasta", "gunzip_gff", "gunzip_primer_bed"]
+
+    run = MinimalRun(tmp / "gz_enabled")
+    for rel, (text, out_rel) in gz_cases.items():
+        write_gz(run.path(rel), text)
+        if run.exists(out_rel):
+            run.path(out_rel).unlink()
+    wf = run.workflow(names)
+    run_ok(run, wf, *args, "--arg", "fasta_ends_gz=true",
+           "--arg", "gff_ends_gz=true", "--arg", "primer_bed_ends_gz=true",
+           samples="first:1")
+    for rel, (text, out_rel) in gz_cases.items():
+        assert run.exists(out_rel), out_rel
+        assert run.read(out_rel) == text, (out_rel, run.read(out_rel))
+    print("PASS engine gunzip_* enabled: decompressed gz references")
+
+    off = MinimalRun(tmp / "gz_disabled")
+    for rel, (text, out_rel) in gz_cases.items():
+        write_gz(off.path(rel), text)
+        if off.exists(out_rel):
+            off.path(out_rel).unlink()
+    wf = off.workflow(names)
+    run_ok(off, wf, *args, samples="first:1")
+    for rel, (text, out_rel) in gz_cases.items():
+        assert not off.exists(out_rel), out_rel
+    print("PASS engine gunzip_* gates off by default: rules skipped")
+
+    run = MinimalRun(tmp / "untar_single")
+    make_tgz(run.path("reference/k2_single.tar.gz"), {
+        "human/hash.k2d": "HASH\n",
+        "human/taxo.k2d": "TAXO\n",
+    })
+    run.write("reference/kraken2_db/stale.k2d", "STALE\n")
+    wf = run.workflow(["untar_kraken2_db"])
+    run_ok(run, wf, "--arg", "kraken2_db=reference/k2_single.tar.gz",
+           samples="first:1")
+    assert run.read("reference/kraken2_db/hash.k2d") == "HASH\n"
+    assert run.read("reference/kraken2_db/taxo.k2d") == "TAXO\n"
+    assert not run.exists("reference/kraken2_db/human/hash.k2d")
+    assert not run.exists("reference/kraken2_db/stale.k2d")
+    print("PASS engine untar_kraken2_db single-top-dir strip + stale clear")
+
+    run = MinimalRun(tmp / "untar_multi")
+    make_tgz(run.path("reference/k2_multi.tar.gz"), {
+        "db1/hash.k2d": "H1\n",
+        "db2/taxo.k2d": "T2\n",
+    })
+    wf = run.workflow(["untar_kraken2_db"])
+    run_ok(run, wf, "--arg", "kraken2_db=reference/k2_multi.tar.gz",
+           samples="first:1")
+    assert run.read("reference/kraken2_db/db1/hash.k2d") == "H1\n"
+    assert run.read("reference/kraken2_db/db2/taxo.k2d") == "T2\n"
+    assert not run.exists("reference/kraken2_db/hash.k2d")
+    print("PASS engine untar_kraken2_db multi-top-dir structure preserved")
+
+    run = MinimalRun(tmp / "kraken2_build")
+    log = run.root / "kraken2_build.log"
+    run.env["STUB_KRAKEN2_BUILD_LOG"] = str(log)
+    run.write_stub("kraken2-build", KRAKEN2_BUILD_ENGINE_STUB, python=True)
+    wf = run.workflow(["kraken2_build"])
+    run_ok(run, wf, "--arg", "kraken2_db=", samples="first:1")
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert calls == [
+        ["--db", "reference/kraken2_db", "--threads", "1",
+         "--download-taxonomy"],
+        ["--db", "reference/kraken2_db", "--threads", "1",
+         "--download-library", "human"],
+        ["--db", "reference/kraken2_db", "--threads", "1", "--build"],
+    ], calls
+    assert run.exists("reference/kraken2_db/hash.k2d")
+    print("PASS engine kraken2_build default database name when kraken2_db empty")
+
+    off = MinimalRun(tmp / "kraken2_build_skip")
+    off.env["STUB_KRAKEN2_BUILD_LOG"] = str(off.root / "kraken2_build.log")
+    off.write_stub("kraken2-build", KRAKEN2_BUILD_ENGINE_STUB, python=True)
+    wf = off.workflow(["kraken2_build"])
+    run_ok(off, wf, samples="first:1")
+    assert not off.exists("kraken2_build.log")
+    print("PASS engine kraken2_build gate skipped when kraken2_db is set")
+
+
+def scenario_index_and_mosdepth_wgs_gates(tmp):
+    tmp = Path(tmp) / "index_wgs"
+    run = MinimalRun(tmp / "primer_index_enabled")
+    log = run.root / "tools.log"
+    run.env["STUB_ARGS_LOG"] = str(log)
+    run.write_stub("bedtools", BEDTOOLS_ENGINE_STUB, python=True)
+    run.write_stub("bowtie2-build", BOWTIE2_BUILD_ENGINE_STUB, python=True)
+    run.write("reference/genome.fa", ">chr1\nAAAACCCCGGGGTTTT\n")
+    run.write("reference/primers.bed",
+              "chr1\t0\t4\tp1\t0\t+\nchr1\t4\t8\tp2\t0\t-\n")
+    wf = run.workflow(["get_primer_fasta", "build_bowtie2_index"])
+    run_ok(run, wf, samples="first:1")
+    assert run.read("reference/primers.fa") == ">p1\nAAAA\n>p2\nGGGG\n"
+    index_outputs = [
+        f"reference/bowtie2/genome.fa{suffix}" for suffix in
+        (".1.bt2", ".2.bt2", ".3.bt2", ".4.bt2", ".rev.1.bt2", ".rev.2.bt2")
+    ]
+    for rel in index_outputs:
+        assert run.exists(rel) and run.path(rel).stat().st_size > 0, rel
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert calls == [
+        ["bedtools", "getfasta", "-s", "-nameOnly",
+         "-fi", "reference/genome.fa", "-bed", "reference/primers.bed",
+         "-fo", "reference/primers.fa"],
+        ["bowtie2-build", "--seed", "1", "--threads", "1",
+         "reference/genome.fa", "reference/bowtie2/genome.fa"],
+    ], calls
+    print("PASS engine get_primer_fasta + build_bowtie2_index enabled")
+
+    off = MinimalRun(tmp / "primer_index_off")
+    off.env["STUB_ARGS_LOG"] = str(off.root / "tools.log")
+    off.write_stub("bedtools", BEDTOOLS_ENGINE_STUB, python=True)
+    off.write_stub("bowtie2-build", BOWTIE2_BUILD_ENGINE_STUB, python=True)
+    wf = off.workflow(["get_primer_fasta", "build_bowtie2_index"])
+    run_ok(off, wf, "--arg", "skip_cutadapt=true", "--arg", "skip_variants=true",
+           samples="first:1")
+    assert not off.exists("reference/primers.fa")
+    for rel in index_outputs:
+        assert not off.exists(rel), rel
+    assert not off.exists("tools.log")
+    print("PASS engine primer/index rules skipped by skip_cutadapt/skip_variants")
+
+    wgs_outputs = [
+        "variants/bowtie2/mosdepth/genome/S1.mosdepth.mosdepth.summary.txt",
+        "variants/bowtie2/mosdepth/genome/S1.mosdepth.mosdepth.global.dist.txt",
+        "variants/bowtie2/mosdepth/genome/S1.mosdepth.per-base.bed.gz",
+        "variants/bowtie2/mosdepth/genome/S1.mosdepth.regions.bed.gz",
+    ]
+
+    def wgs_run(name):
+        r = MinimalRun(tmp / name)
+        r.env["STUB_ARGS_LOG"] = str(r.root / "mosdepth.log")
+        r.write_stub("mosdepth", MOSDEPTH_WGS_ENGINE_STUB, python=True)
+        r.write("variants/bowtie2/S1.sorted.bam", "BAM\n")
+        return r
+
+    run = wgs_run("wgs_enabled")
+    run.write("variants/bowtie2/samtools_stats/S1.sorted.bam.flagstat",
+              "101 + 0 mapped (100.00% : N/A)\n")
+    wf = run.workflow(["mosdepth_genome_wgs"])
+    run_ok(run, wf, "--arg", "protocol=metagenomic",
+           "--arg", "min_mapped_reads=100", samples="first:1")
+    for rel in wgs_outputs:
+        assert run.exists(rel) and run.path(rel).stat().st_size > 0, rel
+    calls = [json.loads(line) for line in
+             (run.root / "mosdepth.log").read_text().splitlines()]
+    assert calls == [[
+        "mosdepth", "--threads", "1", "--fast-mode", "--by", "200",
+        "variants/bowtie2/mosdepth/genome/S1.mosdepth",
+        "variants/bowtie2/S1.sorted.bam",
+    ]], calls
+    print("PASS engine mosdepth_genome_wgs metagenomic enabled")
+
+    gate_cases = [
+        ("wgs_equal_threshold", "metagenomic", 100, []),
+        ("wgs_amplicon", "amplicon", 500, []),
+        ("wgs_skip_mosdepth", "metagenomic", 500,
+         ["--arg", "skip_mosdepth=true"]),
+        ("wgs_skip_variants", "metagenomic", 500,
+         ["--arg", "skip_variants=true"]),
+    ]
+    for name, protocol, mapped, extra in gate_cases:
+        r = wgs_run(name)
+        r.write("variants/bowtie2/samtools_stats/S1.sorted.bam.flagstat",
+                f"{mapped} + 0 mapped (100.00% : N/A)\n")
+        wf = r.workflow(["mosdepth_genome_wgs"])
+        run_ok(r, wf, "--arg", f"protocol={protocol}",
+               "--arg", "min_mapped_reads=100", *extra, samples="first:1")
+        for rel in wgs_outputs:
+            assert not r.exists(rel), (name, rel)
+        assert not r.exists("mosdepth.log"), name
+        print(f"PASS engine mosdepth_genome_wgs gate skip: {name}")
+
+
+def scenario_pangolin_update_and_nextclade_clade(tmp):
+    tmp = Path(tmp) / "pango_nextclade"
+    run = MinimalRun(tmp / "pango_update")
+    log = run.root / "pangolin.log"
+    run.env["STUB_ARGS_LOG"] = str(log)
+    run.write_stub("pangolin", PANGOLIN_UPDATE_ENGINE_STUB, python=True)
+    run.write("reference/pangolin_db/stale.txt", "STALE\n")
+    wf = run.workflow(["pangolin_updatedata"])
+    run_ok(run, wf, "--arg", "pango_database=", samples="first:1")
+    assert run.read("reference/pangolin_db/pangolin_data.csv") == (
+        "lineage,description\nB.1,stub\n")
+    assert not run.exists("reference/pangolin_db/stale.txt")
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert calls == [{
+        "args": ["--update-data", "--threads", "1",
+                 "--datadir", "reference/pangolin_db"],
+        "XDG_CACHE_HOME": "/tmp/.cache",
+    }], calls
+    print("PASS engine pangolin_updatedata update-data args + stale clear")
+
+    for name, extra in (
+        ("pango_default_db", []),
+        ("pango_skip_flag", ["--arg", "pango_database=",
+                             "--arg", "skip_pangolin=true"]),
+        ("pango_skip_consensus", ["--arg", "pango_database=",
+                                  "--arg", "skip_consensus=true"]),
+    ):
+        off = MinimalRun(tmp / name)
+        off.env["STUB_ARGS_LOG"] = str(off.root / "pangolin.log")
+        off.write_stub("pangolin", PANGOLIN_UPDATE_ENGINE_STUB, python=True)
+        wf = off.workflow(["pangolin_updatedata"])
+        run_ok(off, wf, *extra, samples="first:1")
+        assert not off.exists("pangolin.log"), name
+        assert not off.exists("reference/pangolin_db"), name
+        print(f"PASS engine pangolin_updatedata gate skip: {name}")
+
+    clade_dir = "variants/ivar/consensus/bcftools/nextclade"
+    out = f"{clade_dir}/nextclade_clade_mqc.tsv"
+    run = MinimalRun(tmp / "clade_enabled")
+    run.write(f"{clade_dir}/S1.csv",
+              "seqName;clade;nextclade_pango\nS1;20I (Alpha, V1);B.1\n")
+    run.write(f"{clade_dir}/S2.csv", "seqName;clade\nS2;\n")
+    run.write(out, "Sample\tclade\nSTALE\tSTALE\n")
+    wf = run.workflow(["nextclade_clade_mqc"])
+    run_ok(run, wf, samples="first:2")
+    assert run.read(out) == "Sample\tclade\nS1\t20I (Alpha, V1)\nS2\t\n", (
+        run.read(out))
+    print("PASS engine nextclade_clade_mqc semicolon CSV + empty clade")
+
+    for flag in ("skip_nextclade", "skip_consensus"):
+        off = MinimalRun(tmp / f"clade_skip_{flag}")
+        off.write(f"{clade_dir}/S1.csv", "seqName;clade\nS1;20I\n")
+        wf = off.workflow(["nextclade_clade_mqc"])
+        run_ok(off, wf, "--arg", f"{flag}=true", samples="first:1")
+        assert not off.exists(out), flag
+        print(f"PASS engine nextclade_clade_mqc gate skip: {flag}")
+
+
 def main():
     scenarios = [scenario_long_table_zero_mixed_skip,
                  scenario_long_table_all_candidates_absent,
@@ -1267,7 +1627,10 @@ def main():
                  scenario_nanopore_mosdepth_outputs,
                  scenario_nanopore_plot_outputs,
                  scenario_illumina_plot_outputs,
-                 scenario_plot_all_filtered]
+                 scenario_plot_all_filtered,
+                 scenario_reference_prep_gates,
+                 scenario_index_and_mosdepth_wgs_gates,
+                 scenario_pangolin_update_and_nextclade_clade]
     with tempfile.TemporaryDirectory(prefix="vr-engine-tests-") as tmp:
         for fn in scenarios:
             fn(tmp)
