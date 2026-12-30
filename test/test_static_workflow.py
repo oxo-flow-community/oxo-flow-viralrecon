@@ -563,6 +563,10 @@ class BranchCoverageGuardTests(unittest.TestCase):
         self._assert_phase2_rule_guards(RULES, self.PHASE2_RULES)
 
     def test_phase2_guard_removal_mutations_break_checks(self):
+        # Removing every fail-closed guard line for one rule must make the
+        # static helper fail (the helper requires a guard before publish).
+        # Individual guards are exercised at runtime by the branch/output-guard
+        # mutation tests in test_rule_branch_coverage_phase2.py.
         for name in self.PHASE2_RULES:
             shell = RULES[name]["shell"]
             guard_lines = [line for line in shell.splitlines(keepends=True)

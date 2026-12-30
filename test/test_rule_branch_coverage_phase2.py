@@ -234,11 +234,16 @@ for path in inputs:
             n += 1
         else:
             length += len(line)
+    # Real QUAST drops zero-byte/empty assemblies from multi-input runs and
+    # exits nonzero only when no valid assembly remains (quast_libs/qutils.py
+    # parallel_correct_contigs).
     if n == 0:
-        sys.exit(6)
-    contigs_dir = os.path.join(out, "contigs_reports")
-    os.makedirs(contigs_dir, exist_ok=True)
+        continue
     rows.append((name, n, length))
+if not rows:
+    sys.exit(6)
+contigs_dir = os.path.join(out, "contigs_reports")
+os.makedirs(contigs_dir, exist_ok=True)
 if os.environ.get("STUB_QUAST_OMIT") == "1":
     sys.exit(0)
 if os.environ.get("STUB_QUAST_EMPTY") == "1":
@@ -886,6 +891,11 @@ class QuastAssemblyTests(Phase2Base):
         return ("Assembly\t# contigs\tTotal length\n"
                 f"{name1}\t2\t12\n{name2}\t1\t6\n")
 
+    def _report_single_valid(self, gz):
+        name1 = "S1.scaffolds.fa" if gz else "S1.contigs.fa"
+        return ("Assembly\t# contigs\tTotal length\n"
+                f"{name1}\t2\t12\n")
+
     def test_args_multi_input_report_and_stale_replace(self):
         for rule, indir, suffix, gz, outbase in self.CASES:
             with self.subTest(rule=rule):
@@ -981,6 +991,73 @@ class QuastAssemblyTests(Phase2Base):
                     self.assert_no_path(f"{outbase}.tsv")
                     self.assertFalse(log.exists())
                     self.assert_scratch_clean(".tmp")
+
+    def test_single_empty_assembly_fails_after_quast(self):
+        for rule, indir, suffix, gz, outbase in self.CASES:
+            with self.subTest(rule=rule):
+                self.reset()
+                log, env = self._setup(rule, indir, suffix, gz, outbase)
+                p1 = self.wd.root / f"{indir}/S1{suffix}"
+                if gz:
+                    make_gz_text(p1, "")
+                else:
+                    p1.write_text("")
+                p2 = self.wd.root / f"{indir}/S2{suffix}"
+                if p2.exists():
+                    p2.unlink()
+                self.write(f"{outbase}/old/stale.txt", "STALE\n")
+                self.write(f"{outbase}.tsv", "STALE_TSV\n")
+                self.assert_run_fails(rule, env_extra=env)
+                self.assert_no_path(outbase)
+                self.assert_no_path(f"{outbase}.tsv")
+                self.assertTrue(log.exists(), "QUAST stub should be invoked")
+                calls = [json.loads(line) for line in log.read_text().splitlines()]
+                self.assertEqual(len(calls), 1)
+                args = calls[0]["args"]
+                inputs = args[args.index("--threads") + 2:]
+                self.assertEqual(len(inputs), 1)
+                self.assertTrue(inputs[0].endswith(
+                    "S1.scaffolds.fa" if gz else "S1.contigs.fa"), inputs)
+                self.assert_scratch_clean(".tmp")
+
+    def test_multi_sample_one_empty_publishes_only_valid_report(self):
+        for rule, indir, suffix, gz, outbase in self.CASES:
+            with self.subTest(rule=rule):
+                self.reset()
+                log, env = self._setup(rule, indir, suffix, gz, outbase)
+                p2 = self.wd.root / f"{indir}/S2{suffix}"
+                if gz:
+                    make_gz_text(p2, "")
+                else:
+                    p2.write_text("")
+                self.write(f"{outbase}/old/stale.txt", "STALE\n")
+                self.write(f"{outbase}.tsv", "STALE_TSV\n")
+                expected = self._report_single_valid(gz)
+                proc, _, outputs = self.assert_run_ok(rule, env_extra=env)
+                self.assertEqual(outputs, [outbase, f"{outbase}.tsv"])
+                self.assert_no_path(f"{outbase}/old/stale.txt")
+                self.assertEqual(self.wd.read(f"{outbase}.tsv"), expected)
+                self.assertEqual(self.wd.read(f"{outbase}/report.tsv"), expected)
+                self.assertNotIn("S2", self.wd.read(f"{outbase}/report.tsv"))
+                self.assertTrue(self.wd.exists(f"{outbase}/contigs_reports"))
+                calls = [json.loads(line) for line in log.read_text().splitlines()]
+                self.assertEqual(len(calls), 1)
+                args = calls[0]["args"]
+                inputs = args[args.index("--threads") + 2:]
+                self.assertEqual(len(inputs), 2)
+                names = sorted(os.path.basename(x) for x in inputs)
+                expect = (["S1.scaffolds.fa", "S2.scaffolds.fa"] if gz
+                          else ["S1.contigs.fa", "S2.contigs.fa"])
+                self.assertEqual(names, expect)
+                # Rerun: stale files nested in the published dir and stale TSV
+                # must be replaced by the valid-only report.
+                self.write(f"{outbase}/stale.extra", "STALE\n")
+                self.write(f"{outbase}.tsv", "OLD\n")
+                self.assert_run_ok(rule, env_extra=env)
+                self.assert_no_path(f"{outbase}/stale.extra")
+                self.assertEqual(self.wd.read(f"{outbase}.tsv"), expected)
+                self.assertEqual(self.wd.read(f"{outbase}/report.tsv"), expected)
+                self.assert_scratch_clean(".tmp")
 
     def test_stale_clear_mutation_leaves_stale_on_failure(self):
         for rule, indir, suffix, gz, outbase in self.CASES:
