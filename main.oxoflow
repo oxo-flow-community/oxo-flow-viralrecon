@@ -4222,7 +4222,10 @@ trap cleanup_scratch EXIT
 for f in {sample}.abacas.bin nucmer.delta nucmer.filtered.delta nucmer.tiling unused_contigs.out; do
     [ -f "$tmp/$f" ] || { echo "abacas: abacas.pl produced no $f for {sample}" 1>&2; exit 1; }
 done
-[ -s "$tmp/{sample}.abacas.bin" ] || { echo "abacas: empty .bin for {sample}" 1>&2; exit 1; }
+# A zero-byte .abacas.bin is legitimate (real abacas.pl writes an empty bin
+# when the assembly needs no gaps, e.g. a single contig); presence is checked
+# above and empty unused_contigs.out is legitimate too.
+
 mv -- "$tmp/{sample}.abacas.bin" "$wd/{output[0]}"
 mv -- "$tmp/nucmer.delta" "$wd/{output[1]}"
 mv -- "$tmp/nucmer.filtered.delta" "$wd/{output[2]}"
@@ -4504,7 +4507,10 @@ trap cleanup_scratch EXIT
 for f in {sample}.abacas.bin nucmer.delta nucmer.filtered.delta nucmer.tiling unused_contigs.out; do
     [ -f "$tmp/$f" ] || { echo "abacas_unicycler: abacas.pl produced no $f for {sample}" 1>&2; exit 1; }
 done
-[ -s "$tmp/{sample}.abacas.bin" ] || { echo "abacas_unicycler: empty .bin for {sample}" 1>&2; exit 1; }
+# A zero-byte .abacas.bin is legitimate (real abacas.pl writes an empty bin
+# when the assembly needs no gaps, e.g. a single contig); presence is checked
+# above and empty unused_contigs.out is legitimate too.
+
 mv -- "$tmp/{sample}.abacas.bin" "$wd/{output[0]}"
 mv -- "$tmp/nucmer.delta" "$wd/{output[1]}"
 mv -- "$tmp/nucmer.filtered.delta" "$wd/{output[2]}"
@@ -4722,7 +4728,10 @@ trap cleanup_scratch EXIT
 for f in {sample}.abacas.bin nucmer.delta nucmer.filtered.delta nucmer.tiling unused_contigs.out; do
     [ -f "$tmp/$f" ] || { echo "abacas_minia: abacas.pl produced no $f for {sample}" 1>&2; exit 1; }
 done
-[ -s "$tmp/{sample}.abacas.bin" ] || { echo "abacas_minia: empty .bin for {sample}" 1>&2; exit 1; }
+# A zero-byte .abacas.bin is legitimate (real abacas.pl writes an empty bin
+# when the assembly needs no gaps, e.g. a single contig); presence is checked
+# above and empty unused_contigs.out is legitimate too.
+
 mv -- "$tmp/{sample}.abacas.bin" "$wd/{output[0]}"
 mv -- "$tmp/nucmer.delta" "$wd/{output[1]}"
 mv -- "$tmp/nucmer.filtered.delta" "$wd/{output[2]}"

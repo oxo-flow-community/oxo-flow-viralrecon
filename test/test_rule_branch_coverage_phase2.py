@@ -1184,14 +1184,13 @@ class AbacasTests(Phase2Base):
                 for out in outputs[:4]:
                     self.assertGreater(self.wd.path(out).stat().st_size, 0)
 
-    def test_failure_partial_missing_and_empty_bin_clear_outputs(self):
+    def test_failure_partial_and_missing_outputs_clear_outputs(self):
         for rule, inp, gz, outdir, _, _, _ in self.CASES:
             for env_flag, needle in (
                 ({"STUB_ABACAS_FAIL": "1"}, None),
                 ({"STUB_ABACAS_FAIL_AFTER": "1"}, None),
                 ({"STUB_ABACAS_OMIT": "S1.abacas.bin"}, None),
                 ({"STUB_ABACAS_OMIT": "nucmer.tiling"}, "produced no"),
-                ({"STUB_ABACAS_EMPTY_BIN": "1"}, "empty .bin"),
             ):
                 with self.subTest(rule=rule, flags=env_flag):
                     self.reset()
@@ -1254,20 +1253,28 @@ class AbacasTests(Phase2Base):
                 for out in self._outputs(outdir):
                     self.assertEqual(self.wd.read(out), "STALE\n")
 
-    def test_output_guard_mutation_accepts_empty_bin(self):
+    def test_empty_bin_is_accepted(self):
+        # Real abacas.pl writes a zero-byte .abacas.bin when the assembly
+        # needs no gaps (single contig; observed in the bench live run), so an
+        # empty bin must succeed and replace stale outputs.  (Regression:
+        # a fail-closed `[ -s .bin ]` guard broke the viralrecon live run.)
         for rule, inp, gz, outdir, _, _, _ in self.CASES:
             with self.subTest(rule=rule):
                 self.reset()
                 log, env = self._setup(inp, gz)
                 env["STUB_ABACAS_EMPTY_BIN"] = "1"
-                shell = self.expand_shell(rule)
-                mutated, removed = self.remove_guard_lines(shell, rule)
-                self.assertGreaterEqual(removed, 2)
-                proc = self.run_custom_shell(mutated, env)
-                self.assertEqual(proc.returncode, 0, proc.stderr)
-                out = f"{outdir}/S1.abacas.bin"
-                self.assertTrue(self.wd.exists(out))
-                self.assertEqual(self.wd.path(out).stat().st_size, 0)
+                for out in self._outputs(outdir):
+                    self.write(out, "STALE\n")
+                proc, _, outputs = self.assert_run_ok(rule, env_extra=env)
+                self.assertEqual(outputs, self._outputs(outdir))
+                self.assertEqual(self.wd.path(outputs[0]).stat().st_size, 0)
+                self.assertEqual(self.wd.read(outputs[4]), "unused\t0\n")
+                for out in self._outputs(outdir)[1:]:
+                    self.assertGreater(self.wd.path(out).stat().st_size, 0, out)
+                    self.assertNotIn("STALE", self.wd.read(out), out)
+                leftovers = [p.name for p in (self.wd.root / outdir).iterdir()]
+                self.assertEqual(sorted(leftovers), sorted(self.OUT_NAMES))
+                self.assert_scratch_clean()
 
 
 # ---------------------------------------------------------------------------
