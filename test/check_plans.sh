@@ -96,6 +96,33 @@ assert_plan "$p" build_snpeff_db_additional skip
 assert_plan "$p" additional_annotation skip
 assert_plan "$p" assemble_unicycler skip
 assert_plan "$p" assemble_minia skip
+assert_plan "$p" prepare_genome run
+assert_plan "$p" build_snpeff_db run
+assert_plan "$p" make_blast_db run
+assert_plan "$p" bandage run
+assert_plan "$p" quast_assembly run
+assert_plan "$p" abacas run
+assert_plan "$p" plot_base_density run
+assert_plan "$p" gunzip_fasta skip
+assert_plan "$p" gunzip_gff skip
+assert_plan "$p" gunzip_primer_bed skip
+assert_plan "$p" untar_kraken2_db run
+assert_plan "$p" kraken2_build skip
+assert_plan "$p" get_primer_fasta run
+assert_plan "$p" build_bowtie2_index run
+assert_plan "$p" mosdepth_genome_wgs skip
+assert_plan "$p" pangolin_updatedata skip
+assert_plan "$p" nextclade_clade_mqc run
+
+echo "==> plan: unicycler and minia assembly outputs"
+p=$(plan assemblers_unicycler --arg assemblers=unicycler)
+assert_plan "$p" abacas_unicycler run
+assert_plan "$p" abacas_minia skip
+assert_plan "$p" quast_assembly_minia skip
+p=$(plan assemblers_minia --arg assemblers=minia)
+assert_plan "$p" abacas_minia run
+assert_plan "$p" quast_assembly_minia run
+assert_plan "$p" abacas_unicycler skip
 
 echo "==> plan: skip_fastp=true"
 p=$(plan skip_fastp --arg skip_fastp=true)
@@ -200,7 +227,7 @@ assert_plan "$p" freyja_boot_updated skip
 assert_plan "$p" multiqc_nanopore run
 assert_plan "$p" multiqc skip
 assert_plan "$p" nanopore_variants_reads_kraken2 skip
-for rule in fastp fastp_passthrough align_bowtie2 align_bowtie2_hostfiltered assembly_fastq assembly_kraken2_reads prepare_primer_fasta cutadapt assemble_spades assemble_unicycler assemble_minia plasmidid bandage_unicycler call_variants_bcftools call_variants_bcftools_wgs variants_long_table_bcftools; do
+for rule in fastp fastp_passthrough align_bowtie2 align_bowtie2_hostfiltered assembly_fastq assembly_kraken2_reads prepare_primer_fasta cutadapt get_primer_fasta build_bowtie2_index assemble_spades assemble_unicycler assemble_minia plasmidid bandage_unicycler call_variants_bcftools call_variants_bcftools_wgs variants_long_table_bcftools; do
     assert_plan "$p" "$rule" skip
 done
 
@@ -237,7 +264,7 @@ for rule in mosdepth_genome_nanopore mosdepth_amplicon_nanopore plot_mosdepth_ge
 done
 # Illumina gates the mosdepth chain on !skip_variants && !skip_mosdepth.
 p=$(plan ill_skip_variants --arg skip_variants=true)
-for rule in mosdepth_genome mosdepth_amplicon plot_mosdepth_genome plot_mosdepth_amplicon; do
+for rule in mosdepth_genome mosdepth_amplicon plot_mosdepth_genome plot_mosdepth_amplicon build_bowtie2_index mosdepth_genome_wgs; do
     assert_plan "$p" "$rule" skip
 done
 p=$(plan ill_skip_mosdepth --arg skip_mosdepth=true)
@@ -258,17 +285,48 @@ assert_plan "$p" consensus_ivar run
 assert_plan "$p" consensus_call skip
 assert_plan "$p" consensus_filter skip
 p=$(plan metagenomic --arg protocol=metagenomic)
-for rule in call_variants_bcftools_wgs norm_vcf_bcftools consensus_filter_bcftools consensus_call_wgs variants_long_table_bcftools; do
+for rule in call_variants_bcftools_wgs norm_vcf_bcftools consensus_filter_bcftools consensus_call_wgs variants_long_table_bcftools mosdepth_genome_wgs; do
     assert_plan "$p" "$rule" run
 done
-for rule in call_variants_bcftools call_variants_ivar cutadapt prepare_primer_fasta; do
+for rule in call_variants_bcftools call_variants_ivar cutadapt prepare_primer_fasta get_primer_fasta mosdepth_genome mosdepth_amplicon; do
     assert_plan "$p" "$rule" skip
 done
+p=$(plan metagenomic_skip_mosdepth --arg protocol=metagenomic --arg skip_mosdepth=true)
+assert_plan "$p" mosdepth_genome_wgs skip
+p=$(plan metagenomic_skip_variants --arg protocol=metagenomic --arg skip_variants=true)
+assert_plan "$p" mosdepth_genome_wgs skip
 p=$(plan np_bcftools --arg platform=nanopore --arg variant_caller=bcftools)
 for rule in call_variants_bcftools call_variants_bcftools_wgs norm_vcf_bcftools variants_long_table_bcftools variants_long_table; do
     assert_plan "$p" "$rule" skip
 done
 assert_plan "$p" artic_minion run
+
+gzip -c reference/genome.fa > "$tmpdir/genome.fa.gz"
+gzip -c reference/genome.gff > "$tmpdir/genome.gff.gz"
+gzip -c reference/primers.bed > "$tmpdir/primers.bed.gz"
+echo "==> plan: gated reference-prep, build and clade rules"
+p=$(plan gzrefs --arg fasta="$tmpdir/genome.fa.gz" --arg gff="$tmpdir/genome.gff.gz" --arg primer_bed="$tmpdir/primers.bed.gz" --arg fasta_ends_gz=true --arg gff_ends_gz=true --arg primer_bed_ends_gz=true)
+assert_plan "$p" gunzip_fasta run
+assert_plan "$p" gunzip_gff run
+assert_plan "$p" gunzip_primer_bed run
+p=$(plan k2build --arg kraken2_db=)
+assert_plan "$p" untar_kraken2_db skip
+assert_plan "$p" kraken2_build run
+p=$(plan pangolin_staged)
+assert_plan "$p" pangolin_updatedata skip
+assert_plan "$p" pangolin run
+assert_plan "$p" pangolin_run_updated skip
+p=$(plan pangolin_updated --arg pango_database=)
+assert_plan "$p" pangolin_updatedata run
+assert_plan "$p" pangolin skip
+assert_plan "$p" pangolin_run_updated run
+p=$(plan skip_nextclade --arg skip_nextclade=true)
+assert_plan "$p" nextclade_clade_mqc skip
+assert_plan "$p" nextclade skip
+assert_plan "$p" get_nextclade_dataset skip
+p=$(plan skip_cutadapt --arg skip_cutadapt=true)
+assert_plan "$p" get_primer_fasta skip
+assert_plan "$p" cutadapt skip
 
 echo "==> debug: expanded commands and resolved inputs"
 debug_rule main.oxoflow align_bowtie2_cohort_S1
