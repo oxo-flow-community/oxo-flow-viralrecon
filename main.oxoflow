@@ -375,8 +375,15 @@ output = ["reference/genome.fa.fai", "reference/genome.sizes"]
 description = "Index the reference and create the chromosome sizes file (upstream CUSTOM_GETCHROMSIZES)"
 shell = """
 set -euo pipefail
-samtools faidx {input[0]}
-cut -f 1,2 {input[0]}.fai > {output[1]}
+rm -f -- "{output[0]}" "{output[1]}"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/prepare_genome.XXXXXX")
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
+samtools faidx "{input[0]}"
+[ -s "{output[0]}" ] || { echo "prepare_genome: samtools faidx produced no index for {input[0]}" 1>&2; rm -f -- "{output[0]}"; exit 1; }
+cut -f 1,2 "{input[0]}.fai" > "$tmp/genome.sizes"
+[ -s "$tmp/genome.sizes" ] || { echo "prepare_genome: empty chromosome sizes from {output[0]}" 1>&2; rm -f -- "{output[0]}" "{output[1]}"; exit 1; }
+mv -- "$tmp/genome.sizes" "{output[1]}"
 """
 
 [rules.resources]
@@ -598,11 +605,30 @@ description = "Build the BLAST nucleotide database from the reference (upstream 
 when = "!config.skip_assembly && !config.skip_blast && config.platform != 'nanopore'"
 shell = """
 set -euo pipefail
-mkdir -p reference/blastdb
+root="$PWD"
+# clear the rule-scoped BLAST database dir so a failed build or rerun cannot
+# leave stale database files alongside fresh ones
+rm -rf -- "$root/reference/blastdb"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/make_blast_db.XXXXXX")
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
+outbase="$tmp/genome.fa"
 makeblastdb \\
-    -in {input[0]} \\
-    -out reference/blastdb/genome.fa \\
+    -in "{input[0]}" \\
+    -out "$outbase" \\
     -parse_seqids -dbtype nucl
+for suffix in nin nsq nhr; do
+    [ -s "$outbase.$suffix" ] || { echo "make_blast_db: makeblastdb produced no .$suffix" 1>&2; exit 1; }
+done
+shopt -s nullglob
+db_files=("$tmp"/genome.fa.*)
+shopt -u nullglob
+[ "${#db_files[@]}" -ge 3 ] || { echo "make_blast_db: incomplete database file set" 1>&2; exit 1; }
+mkdir -p "$root/reference/blastdb"
+mv -- "${db_files[@]}" "$root/reference/blastdb/"
+for suffix in nin nsq nhr; do
+    [ -s "$root/reference/blastdb/genome.fa.$suffix" ] || { echo "make_blast_db: published .$suffix missing/empty" 1>&2; exit 1; }
+done
 """
 
 [rules.resources]
@@ -621,21 +647,45 @@ description = "Build the snpEff database from the reference (upstream SNPEFF_BUI
 when = "!config.skip_variants && !config.skip_snpeff"
 shell = """
 set -euo pipefail
-mkdir -p reference/snpeff_db/genomes/ reference/snpeff_db/genome/
-ln -sf ../../genome.fa reference/snpeff_db/genomes/genome.fa
-ln -sf ../../genome.gff reference/snpeff_db/genome/genes.gff
-echo "genome.genome : genome" > reference/snpeff.config
-# run from reference/ so -config/-dataDir resolve exactly like the
-# upstream SNPEFF_BUILD (config dir = cwd, no path doubling)
-cd reference
+root="$PWD"
+rm -rf -- "{output[0]}" "{output[1]}"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/build_snpeff_db.XXXXXX")
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
+# Stage a self-consistent layout in tmp: the relative links resolve while
+# snpEff builds and after the publish move into reference/.
+genome_src="{input[0]}"
+case "$genome_src" in /*) ;; *) genome_src="$root/$genome_src" ;; esac
+gff_src="{input[1]}"
+case "$gff_src" in /*) ;; *) gff_src="$root/$gff_src" ;; esac
+ln -sf "$genome_src" "$tmp/genome.fa"
+ln -sf "$gff_src" "$tmp/genome.gff"
+db="$tmp/snpeff_db"
+mkdir -p "$db/genomes" "$db/genome" "$tmp/work"
+ln -sf ../../genome.fa "$db/genomes/genome.fa"
+ln -sf ../../genome.gff "$db/genome/genes.gff"
+printf 'genome.genome : genome\\n' > "$tmp/snpeff.config"
+# run from a scratch work dir so -config/-dataDir resolve exactly like the
+# upstream SNPEFF_BUILD (absolute paths, no path doubling)
+cd "$tmp/work"
 snpEff \\
     -Xmx{effective_memory_mb}m \\
     build \\
-    -config snpeff.config \\
-    -dataDir ./snpeff_db \\
+    -config "$tmp/snpeff.config" \\
+    -dataDir "$db" \\
     -gff3 \\
     -v \\
     genome
+cd "$root"
+[ -s "$db/genome/snpEffectPredictor.bin" ] || { echo "build_snpeff_db: snpEff build produced no snpEffectPredictor.bin" 1>&2; exit 1; }
+[ -e "$db/genome/genes.gff" ] || { echo "build_snpeff_db: annotation link missing after build" 1>&2; exit 1; }
+[ -e "$db/genomes/genome.fa" ] || { echo "build_snpeff_db: genome link missing after build" 1>&2; exit 1; }
+mkdir -p "$root/reference"
+mv -- "$tmp/snpeff.config" "{output[1]}"
+mv -- "$db" "{output[0]}"
+[ -s "{output[0]}/genome/snpEffectPredictor.bin" ] || { echo "build_snpeff_db: published snpEffectPredictor.bin missing/empty" 1>&2; exit 1; }
+[ -e "{output[0]}/genome/genes.gff" ] || { echo "build_snpeff_db: published annotation link broken" 1>&2; exit 1; }
+[ -e "{output[0]}/genomes/genome.fa" ] || { echo "build_snpeff_db: published genome link broken" 1>&2; exit 1; }
 """
 
 [rules.resources]
@@ -2927,11 +2977,24 @@ when = "!config.skip_consensus && !config.skip_consensus_plots && ((config.platf
 depends_on = ["artic_minion", "bam_sort_index"]
 shell = """
 set -euo pipefail
-mkdir -p variants/ivar/consensus/bcftools/base_qc
+rm -f -- "{output[0]}" "{output[1]}" "{output[2]}" "{output[3]}"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/plot_base_density.XXXXXX")
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
 Rscript scripts/plot_base_density.r \\
     --fasta_files {input[0]} \\
     --prefixes {sample}.consensus \\
-    --output_dir variants/ivar/consensus/bcftools/base_qc/
+    --output_dir "$tmp/"
+for f in {sample}.consensus.base_counts.tsv {sample}.consensus.base_counts.pdf {sample}.consensus.N_run.tsv {sample}.consensus.ACTG_density.pdf; do
+    [ -s "$tmp/$f" ] || { echo "plot_base_density: missing/empty $f for {sample}" 1>&2; exit 1; }
+done
+head -n 1 "$tmp/{sample}.consensus.base_counts.tsv" | grep -q '^base' || { echo "plot_base_density: base_counts.tsv missing base header for {sample}" 1>&2; exit 1; }
+head -n 1 "$tmp/{sample}.consensus.N_run.tsv" | grep -q '^start' || { echo "plot_base_density: N_run.tsv missing start header for {sample}" 1>&2; exit 1; }
+mkdir -p variants/ivar/consensus/bcftools/base_qc
+mv -- "$tmp/{sample}.consensus.base_counts.tsv" "{output[0]}"
+mv -- "$tmp/{sample}.consensus.base_counts.pdf" "{output[1]}"
+mv -- "$tmp/{sample}.consensus.N_run.tsv" "{output[2]}"
+mv -- "$tmp/{sample}.consensus.ACTG_density.pdf" "{output[3]}"
 """
 
 [rules.resources]
@@ -3966,20 +4029,26 @@ when = "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_b
 shell = """
 set -euo pipefail
 wd=$(pwd)
-mkdir -p assembly/spades/rnaviral/bandage "$wd/.tmp"
+mkdir -p assembly/spades/rnaviral/bandage
+rm -f -- "$wd/{output[0]}" "$wd/{output[1]}"
 # per-instance temp dir for the decompressed graph: the spades/unicycler
 # branches share the {sample}.assembly.gfa scratch name when both assemble
-tmp=$(mktemp -d "$wd/.tmp/bandage_{sample}.XXXXXX")
-trap 'rm -rf "$tmp"' EXIT
-set -e
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/bandage_{sample}.XXXXXX")
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
 # Bandage 0.9.0 reads graphs with plain QFile and detects GFA by first-line
 # content; a .gz input is binary and fails with 'Could not load graph'.
 # Upstream therefore runs GUNZIP_GFA before BANDAGE_IMAGE.
 gzip -cd "$wd/{input[0]}" > "$tmp/{sample}.assembly.gfa"
-cd "$tmp"
-Bandage image {sample}.assembly.gfa "$wd/{output[0]}" --height 1000
-Bandage image {sample}.assembly.gfa "$wd/{output[1]}" --height 1000
-cd "$wd"
+(
+    cd "$tmp"
+    Bandage image {sample}.assembly.gfa "$tmp/{sample}.png" --height 1000
+    Bandage image {sample}.assembly.gfa "$tmp/{sample}.svg" --height 1000
+)
+[ -s "$tmp/{sample}.png" ] || { echo "bandage: Bandage produced no PNG for {sample}" 1>&2; exit 1; }
+[ -s "$tmp/{sample}.svg" ] || { echo "bandage: Bandage produced no SVG for {sample}" 1>&2; exit 1; }
+mv -- "$tmp/{sample}.png" "$wd/{output[0]}"
+mv -- "$tmp/{sample}.svg" "$wd/{output[1]}"
 """
 
 [rules.resources]
@@ -4066,26 +4135,42 @@ depends_on = ["assemble_spades"]
 shell = """
 set -euo pipefail
 wd=$(pwd)
+outdir="$wd/{output[0]}"
+outtsv="$wd/{output[1]}"
+rm -rf -- "$outdir" "$outtsv"
 mkdir -p "$wd/.tmp"
 # private staging dir: the per-assembler QUAST rules share the input
 # basenames, so a fixed quast_inputs/ dir would race when several assemblers
 # are enabled
 tmp=$(mktemp -d "$wd/.tmp/quast_assembly.XXXXXX")
-trap 'rm -rf "$tmp"' EXIT
-for f in {input[0]}; do
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
+shopt -s nullglob
+inputs=( {input[0]} )
+shopt -u nullglob
+[ "${#inputs[@]}" -gt 0 ] || { echo "quast_assembly: no assembly scaffolds matched {input[0]}" 1>&2; exit 1; }
+for f in "${inputs[@]}"; do
     gzip -cd "$f" > "$tmp/$(basename "$f" .fa.gz).fa"
 done
+shopt -s nullglob
+fas=("$tmp"/*.fa)
+shopt -u nullglob
+[ "${#fas[@]}" -gt 0 ] || { echo "quast_assembly: no decompressed assemblies staged" 1>&2; exit 1; }
 quast.py \\
-    --output-dir {output[0]} \\
-    -r {input[1]} \\
-    --features {input[2]} \\
+    --output-dir "$tmp/quast" \\
+    -r "{input[1]}" \\
+    --features "{input[2]}" \\
     --threads {threads} \\
-    "$tmp"/*.fa
-# a real copy, not a symlink: the engine's output validation does not
-# accept symlinked outputs (live: the valid symlink still failed
-# validation), and -f guards the resumption residue
-rm -f {output[1]}
-cp {output[0]}/report.tsv {output[1]}
+    "${fas[@]}"
+[ -s "$tmp/quast/report.tsv" ] || { echo "quast_assembly: QUAST produced no report.tsv" 1>&2; exit 1; }
+head -n 1 "$tmp/quast/report.tsv" | grep -q 'Assembly' || { echo "quast_assembly: report.tsv missing Assembly header" 1>&2; exit 1; }
+cp "$tmp/quast/report.tsv" "$tmp/report.tsv"
+[ -s "$tmp/report.tsv" ] || { echo "quast_assembly: report.tsv copy missing/empty" 1>&2; exit 1; }
+mkdir -p "$(dirname "$outdir")"
+mv -- "$tmp/quast" "$outdir"
+mv -- "$tmp/report.tsv" "$outtsv"
+[ -s "$outdir/report.tsv" ] || { echo "quast_assembly: published report.tsv missing/empty" 1>&2; exit 1; }
+[ -s "$outtsv" ] || { echo "quast_assembly: published report copy missing/empty" 1>&2; exit 1; }
 """
 
 [rules.resources]
@@ -4112,6 +4197,7 @@ shell = """
 set -euo pipefail
 wd=$(pwd)
 mkdir -p assembly/spades/rnaviral/abacas
+rm -f -- "$wd/{output[0]}" "$wd/{output[1]}" "$wd/{output[2]}" "$wd/{output[3]}" "$wd/{output[4]}"
 # abacas.pl writes fixed-name scratch files (nucmer.delta,
 # nucmer.filtered.delta, nucmer.tiling, unused_contigs.out, nucmer.error,
 # S*.abacas.*, ...) in its cwd; cohort instances run concurrently on one
@@ -4119,22 +4205,29 @@ mkdir -p assembly/spades/rnaviral/abacas
 # per-sample root path so the absolute paths recorded in nucmer.delta stay
 # identical to earlier runs (and blast_assembly no longer shares that name).
 gzip -cd "$wd/{input[0]}" > "$wd/{sample}.scaffolds.fa"
+[ -s "$wd/{sample}.scaffolds.fa" ] || { echo "abacas: empty assembly for {sample}" 1>&2; exit 1; }
 tmp=$(mktemp -d "$wd/assembly/spades/rnaviral/abacas/.tmp.{sample}.XXXXXX")
-trap 'rm -rf "$tmp"' EXIT
-set -e
-cd "$tmp"
-abacas.pl \\
-    -r "$wd/{input[1]}" \\
-    -q "$wd/{sample}.scaffolds.fa" \\
-    -m -p nucmer \\
-    -o {sample}.abacas
-sort "{sample}.abacas.bin" > "{sample}.abacas.bin.tmp" && mv "{sample}.abacas.bin.tmp" "{sample}.abacas.bin"
-mv {sample}.abacas.bin "$wd/{output[0]}"
-mv nucmer.delta "$wd/{output[1]}"
-mv nucmer.filtered.delta "$wd/{output[2]}"
-mv nucmer.tiling "$wd/{output[3]}"
-mv unused_contigs.out "$wd/{output[4]}"
-cd "$wd"
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
+(
+    cd "$tmp"
+    abacas.pl \\
+        -r "$wd/{input[1]}" \\
+        -q "$wd/{sample}.scaffolds.fa" \\
+        -m -p nucmer \\
+        -o {sample}.abacas
+    sort "{sample}.abacas.bin" > "{sample}.abacas.bin.tmp"
+    mv "{sample}.abacas.bin.tmp" "{sample}.abacas.bin"
+)
+for f in {sample}.abacas.bin nucmer.delta nucmer.filtered.delta nucmer.tiling unused_contigs.out; do
+    [ -f "$tmp/$f" ] || { echo "abacas: abacas.pl produced no $f for {sample}" 1>&2; exit 1; }
+done
+[ -s "$tmp/{sample}.abacas.bin" ] || { echo "abacas: empty .bin for {sample}" 1>&2; exit 1; }
+mv -- "$tmp/{sample}.abacas.bin" "$wd/{output[0]}"
+mv -- "$tmp/nucmer.delta" "$wd/{output[1]}"
+mv -- "$tmp/nucmer.filtered.delta" "$wd/{output[2]}"
+mv -- "$tmp/nucmer.tiling" "$wd/{output[3]}"
+mv -- "$tmp/unused_contigs.out" "$wd/{output[4]}"
 """
 
 [rules.resources]
@@ -4220,16 +4313,26 @@ when = "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_b
 shell = """
 set -euo pipefail
 wd=$(pwd)
-mkdir -p assembly/unicycler/bandage "$wd/.tmp"
-# per-instance temp dir for the decompressed graph (see bandage)
-tmp=$(mktemp -d "$wd/.tmp/bandage_unicycler_{sample}.XXXXXX")
-trap 'rm -rf "$tmp"' EXIT
-set -e
+mkdir -p assembly/unicycler/bandage
+rm -f -- "$wd/{output[0]}" "$wd/{output[1]}"
+# per-instance temp dir for the decompressed graph: the spades/unicycler
+# branches share the {sample}.assembly.gfa scratch name when both assemble
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/bandage_unicycler_{sample}.XXXXXX")
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
+# Bandage 0.9.0 reads graphs with plain QFile and detects GFA by first-line
+# content; a .gz input is binary and fails with 'Could not load graph'.
+# Upstream therefore runs GUNZIP_GFA before BANDAGE_IMAGE.
 gzip -cd "$wd/{input[0]}" > "$tmp/{sample}.assembly.gfa"
-cd "$tmp"
-Bandage image {sample}.assembly.gfa "$wd/{output[0]}" --height 1000
-Bandage image {sample}.assembly.gfa "$wd/{output[1]}" --height 1000
-cd "$wd"
+(
+    cd "$tmp"
+    Bandage image {sample}.assembly.gfa "$tmp/{sample}.png" --height 1000
+    Bandage image {sample}.assembly.gfa "$tmp/{sample}.svg" --height 1000
+)
+[ -s "$tmp/{sample}.png" ] || { echo "bandage_unicycler: Bandage produced no PNG for {sample}" 1>&2; exit 1; }
+[ -s "$tmp/{sample}.svg" ] || { echo "bandage_unicycler: Bandage produced no SVG for {sample}" 1>&2; exit 1; }
+mv -- "$tmp/{sample}.png" "$wd/{output[0]}"
+mv -- "$tmp/{sample}.svg" "$wd/{output[1]}"
 """
 
 [rules.resources]
@@ -4314,26 +4417,42 @@ depends_on = ["assemble_unicycler"]
 shell = """
 set -euo pipefail
 wd=$(pwd)
+outdir="$wd/{output[0]}"
+outtsv="$wd/{output[1]}"
+rm -rf -- "$outdir" "$outtsv"
 mkdir -p "$wd/.tmp"
 # private staging dir: the per-assembler QUAST rules share the input
 # basenames, so a fixed quast_inputs/ dir would race when several assemblers
 # are enabled
-tmp=$(mktemp -d "$wd/.tmp/quast_assembly.XXXXXX")
-trap 'rm -rf "$tmp"' EXIT
-for f in {input[0]}; do
+tmp=$(mktemp -d "$wd/.tmp/quast_assembly_unicycler.XXXXXX")
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
+shopt -s nullglob
+inputs=( {input[0]} )
+shopt -u nullglob
+[ "${#inputs[@]}" -gt 0 ] || { echo "quast_assembly_unicycler: no assembly scaffolds matched {input[0]}" 1>&2; exit 1; }
+for f in "${inputs[@]}"; do
     gzip -cd "$f" > "$tmp/$(basename "$f" .fa.gz).fa"
 done
+shopt -s nullglob
+fas=("$tmp"/*.fa)
+shopt -u nullglob
+[ "${#fas[@]}" -gt 0 ] || { echo "quast_assembly_unicycler: no decompressed assemblies staged" 1>&2; exit 1; }
 quast.py \\
-    --output-dir {output[0]} \\
-    -r {input[1]} \\
-    --features {input[2]} \\
+    --output-dir "$tmp/quast" \\
+    -r "{input[1]}" \\
+    --features "{input[2]}" \\
     --threads {threads} \\
-    "$tmp"/*.fa
-# a real copy, not a symlink: the engine's output validation does not
-# accept symlinked outputs (live: the valid symlink still failed
-# validation), and -f guards the resumption residue
-rm -f {output[1]}
-cp {output[0]}/report.tsv {output[1]}
+    "${fas[@]}"
+[ -s "$tmp/quast/report.tsv" ] || { echo "quast_assembly_unicycler: QUAST produced no report.tsv" 1>&2; exit 1; }
+head -n 1 "$tmp/quast/report.tsv" | grep -q 'Assembly' || { echo "quast_assembly_unicycler: report.tsv missing Assembly header" 1>&2; exit 1; }
+cp "$tmp/quast/report.tsv" "$tmp/report.tsv"
+[ -s "$tmp/report.tsv" ] || { echo "quast_assembly_unicycler: report.tsv copy missing/empty" 1>&2; exit 1; }
+mkdir -p "$(dirname "$outdir")"
+mv -- "$tmp/quast" "$outdir"
+mv -- "$tmp/report.tsv" "$outtsv"
+[ -s "$outdir/report.tsv" ] || { echo "quast_assembly_unicycler: published report.tsv missing/empty" 1>&2; exit 1; }
+[ -s "$outtsv" ] || { echo "quast_assembly_unicycler: published report copy missing/empty" 1>&2; exit 1; }
 """
 
 [rules.resources]
@@ -4360,25 +4479,37 @@ shell = """
 set -euo pipefail
 wd=$(pwd)
 mkdir -p assembly/unicycler/abacas
-# private temp dir for abacas.pl's fixed-name scratch files (see abacas);
-# branch-specific query name avoids colliding with the spades/minia branches
+rm -f -- "$wd/{output[0]}" "$wd/{output[1]}" "$wd/{output[2]}" "$wd/{output[3]}" "$wd/{output[4]}"
+# abacas.pl writes fixed-name scratch files (nucmer.delta,
+# nucmer.filtered.delta, nucmer.tiling, unused_contigs.out, nucmer.error,
+# S*.abacas.*, ...) in its cwd; cohort instances run concurrently on one
+# node, so each gets a private temp dir. The decompressed query keeps its
+# per-sample root path so the absolute paths recorded in nucmer.delta stay
+# identical to earlier runs (and blast_assembly no longer shares that name).
 gzip -cd "$wd/{input[0]}" > "$wd/{sample}.unicycler.scaffolds.fa"
+[ -s "$wd/{sample}.unicycler.scaffolds.fa" ] || { echo "abacas_unicycler: empty assembly for {sample}" 1>&2; exit 1; }
 tmp=$(mktemp -d "$wd/assembly/unicycler/abacas/.tmp.{sample}.XXXXXX")
-trap 'rm -rf "$tmp"' EXIT
-set -e
-cd "$tmp"
-abacas.pl \\
-    -r "$wd/{input[1]}" \\
-    -q "$wd/{sample}.unicycler.scaffolds.fa" \\
-    -m -p nucmer \\
-    -o {sample}.abacas
-sort "{sample}.abacas.bin" > "{sample}.abacas.bin.tmp" && mv "{sample}.abacas.bin.tmp" "{sample}.abacas.bin"
-mv {sample}.abacas.bin "$wd/{output[0]}"
-mv nucmer.delta "$wd/{output[1]}"
-mv nucmer.filtered.delta "$wd/{output[2]}"
-mv nucmer.tiling "$wd/{output[3]}"
-mv unused_contigs.out "$wd/{output[4]}"
-cd "$wd"
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
+(
+    cd "$tmp"
+    abacas.pl \\
+        -r "$wd/{input[1]}" \\
+        -q "$wd/{sample}.unicycler.scaffolds.fa" \\
+        -m -p nucmer \\
+        -o {sample}.abacas
+    sort "{sample}.abacas.bin" > "{sample}.abacas.bin.tmp"
+    mv "{sample}.abacas.bin.tmp" "{sample}.abacas.bin"
+)
+for f in {sample}.abacas.bin nucmer.delta nucmer.filtered.delta nucmer.tiling unused_contigs.out; do
+    [ -f "$tmp/$f" ] || { echo "abacas_unicycler: abacas.pl produced no $f for {sample}" 1>&2; exit 1; }
+done
+[ -s "$tmp/{sample}.abacas.bin" ] || { echo "abacas_unicycler: empty .bin for {sample}" 1>&2; exit 1; }
+mv -- "$tmp/{sample}.abacas.bin" "$wd/{output[0]}"
+mv -- "$tmp/nucmer.delta" "$wd/{output[1]}"
+mv -- "$tmp/nucmer.filtered.delta" "$wd/{output[2]}"
+mv -- "$tmp/nucmer.tiling" "$wd/{output[3]}"
+mv -- "$tmp/unused_contigs.out" "$wd/{output[4]}"
 """
 
 [rules.resources]
@@ -4512,17 +4643,35 @@ when = "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_a
 depends_on = ["assemble_minia"]
 shell = """
 set -euo pipefail
+wd=$(pwd)
+outdir="$wd/{output[0]}"
+outtsv="$wd/{output[1]}"
+rm -rf -- "$outdir" "$outtsv"
+mkdir -p "$wd/.tmp"
+# private staging dir for the QUAST output and report copy so a failed rerun
+# cannot leave stale reports or nest directories
+tmp=$(mktemp -d "$wd/.tmp/quast_assembly_minia.XXXXXX")
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
+shopt -s nullglob
+inputs=( {input[0]} )
+shopt -u nullglob
+[ "${#inputs[@]}" -gt 0 ] || { echo "quast_assembly_minia: no assembly contigs matched {input[0]}" 1>&2; exit 1; }
 quast.py \\
-    --output-dir {output[0]} \\
-    -r {input[1]} \\
-    --features {input[2]} \\
+    --output-dir "$tmp/quast" \\
+    -r "{input[1]}" \\
+    --features "{input[2]}" \\
     --threads {threads} \\
-    {input[0]}
-# a real copy, not a symlink: the engine's output validation does not
-# accept symlinked outputs (live: the valid symlink still failed
-# validation), and -f guards the resumption residue
-rm -f {output[1]}
-cp {output[0]}/report.tsv {output[1]}
+    "${inputs[@]}"
+[ -s "$tmp/quast/report.tsv" ] || { echo "quast_assembly_minia: QUAST produced no report.tsv" 1>&2; exit 1; }
+head -n 1 "$tmp/quast/report.tsv" | grep -q 'Assembly' || { echo "quast_assembly_minia: report.tsv missing Assembly header" 1>&2; exit 1; }
+cp "$tmp/quast/report.tsv" "$tmp/report.tsv"
+[ -s "$tmp/report.tsv" ] || { echo "quast_assembly_minia: report.tsv copy missing/empty" 1>&2; exit 1; }
+mkdir -p "$(dirname "$outdir")"
+mv -- "$tmp/quast" "$outdir"
+mv -- "$tmp/report.tsv" "$outtsv"
+[ -s "$outdir/report.tsv" ] || { echo "quast_assembly_minia: published report.tsv missing/empty" 1>&2; exit 1; }
+[ -s "$outtsv" ] || { echo "quast_assembly_minia: published report copy missing/empty" 1>&2; exit 1; }
 """
 
 [rules.resources]
@@ -4549,23 +4698,36 @@ shell = """
 set -euo pipefail
 wd=$(pwd)
 mkdir -p assembly/minia/abacas
-# private temp dir for abacas.pl's fixed-name scratch files (see abacas)
+rm -f -- "$wd/{output[0]}" "$wd/{output[1]}" "$wd/{output[2]}" "$wd/{output[3]}" "$wd/{output[4]}"
+# abacas.pl writes fixed-name scratch files (nucmer.delta,
+# nucmer.filtered.delta, nucmer.tiling, unused_contigs.out, nucmer.error,
+# S*.abacas.*, ...) in its cwd; cohort instances run concurrently on one
+# node, so each gets a private temp dir. The decompressed query keeps its
+# per-sample root path so the absolute paths recorded in nucmer.delta stay
+# identical to earlier runs (and blast_assembly no longer shares that name).
+[ -s "$wd/{input[0]}" ] || { echo "abacas_minia: empty assembly for {sample}" 1>&2; exit 1; }
 tmp=$(mktemp -d "$wd/assembly/minia/abacas/.tmp.{sample}.XXXXXX")
-trap 'rm -rf "$tmp"' EXIT
-set -e
-cd "$tmp"
-abacas.pl \\
-    -r "$wd/{input[1]}" \\
-    -q "$wd/{input[0]}" \\
-    -m -p nucmer \\
-    -o {sample}.abacas
-sort "{sample}.abacas.bin" > "{sample}.abacas.bin.tmp" && mv "{sample}.abacas.bin.tmp" "{sample}.abacas.bin"
-mv {sample}.abacas.bin "$wd/{output[0]}"
-mv nucmer.delta "$wd/{output[1]}"
-mv nucmer.filtered.delta "$wd/{output[2]}"
-mv nucmer.tiling "$wd/{output[3]}"
-mv unused_contigs.out "$wd/{output[4]}"
-cd "$wd"
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
+(
+    cd "$tmp"
+    abacas.pl \\
+        -r "$wd/{input[1]}" \\
+        -q "$wd/{input[0]}" \\
+        -m -p nucmer \\
+        -o {sample}.abacas
+    sort "{sample}.abacas.bin" > "{sample}.abacas.bin.tmp"
+    mv "{sample}.abacas.bin.tmp" "{sample}.abacas.bin"
+)
+for f in {sample}.abacas.bin nucmer.delta nucmer.filtered.delta nucmer.tiling unused_contigs.out; do
+    [ -f "$tmp/$f" ] || { echo "abacas_minia: abacas.pl produced no $f for {sample}" 1>&2; exit 1; }
+done
+[ -s "$tmp/{sample}.abacas.bin" ] || { echo "abacas_minia: empty .bin for {sample}" 1>&2; exit 1; }
+mv -- "$tmp/{sample}.abacas.bin" "$wd/{output[0]}"
+mv -- "$tmp/nucmer.delta" "$wd/{output[1]}"
+mv -- "$tmp/nucmer.filtered.delta" "$wd/{output[2]}"
+mv -- "$tmp/nucmer.tiling" "$wd/{output[3]}"
+mv -- "$tmp/unused_contigs.out" "$wd/{output[4]}"
 """
 
 [rules.resources]

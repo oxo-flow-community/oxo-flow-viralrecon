@@ -103,6 +103,11 @@ assert_plan "$p" bandage run
 assert_plan "$p" quast_assembly run
 assert_plan "$p" abacas run
 assert_plan "$p" plot_base_density run
+assert_plan "$p" bandage_unicycler skip
+assert_plan "$p" quast_assembly_unicycler skip
+assert_plan "$p" quast_assembly_minia skip
+assert_plan "$p" abacas_unicycler skip
+assert_plan "$p" abacas_minia skip
 assert_plan "$p" gunzip_fasta skip
 assert_plan "$p" gunzip_gff skip
 assert_plan "$p" gunzip_primer_bed skip
@@ -119,10 +124,74 @@ p=$(plan assemblers_unicycler --arg assemblers=unicycler)
 assert_plan "$p" abacas_unicycler run
 assert_plan "$p" abacas_minia skip
 assert_plan "$p" quast_assembly_minia skip
+assert_plan "$p" bandage_unicycler run
+assert_plan "$p" quast_assembly_unicycler run
+assert_plan "$p" bandage skip
+assert_plan "$p" quast_assembly skip
+assert_plan "$p" abacas skip
 p=$(plan assemblers_minia --arg assemblers=minia)
 assert_plan "$p" abacas_minia run
 assert_plan "$p" quast_assembly_minia run
 assert_plan "$p" abacas_unicycler skip
+assert_plan "$p" bandage skip
+assert_plan "$p" bandage_unicycler skip
+assert_plan "$p" quast_assembly skip
+assert_plan "$p" quast_assembly_unicycler skip
+assert_plan "$p" abacas skip
+echo "==> plan: combined assembler selections"
+p=$(plan assemblers_spades_unicycler --arg assemblers=spades,unicycler)
+for rule in bandage bandage_unicycler quast_assembly quast_assembly_unicycler abacas abacas_unicycler; do
+    assert_plan "$p" "$rule" run
+done
+for rule in quast_assembly_minia abacas_minia; do
+    assert_plan "$p" "$rule" skip
+done
+p=$(plan assemblers_all --arg assemblers=spades,unicycler,minia)
+for rule in bandage bandage_unicycler quast_assembly quast_assembly_unicycler quast_assembly_minia abacas abacas_unicycler abacas_minia; do
+    assert_plan "$p" "$rule" run
+done
+
+echo "==> plan: reference-build and assembly gate flags"
+p=$(plan skip_snpeff --arg skip_snpeff=true)
+assert_plan "$p" prepare_genome run
+assert_plan "$p" build_snpeff_db skip
+assert_plan "$p" make_blast_db run
+p=$(plan skip_variants_build --arg skip_variants=true)
+assert_plan "$p" prepare_genome run
+assert_plan "$p" build_snpeff_db skip
+assert_plan "$p" make_blast_db run
+p=$(plan skip_blast --arg skip_blast=true)
+assert_plan "$p" prepare_genome run
+assert_plan "$p" build_snpeff_db run
+assert_plan "$p" make_blast_db skip
+p=$(plan skip_assembly --arg skip_assembly=true)
+assert_plan "$p" prepare_genome run
+assert_plan "$p" build_snpeff_db run
+for rule in make_blast_db bandage bandage_unicycler quast_assembly quast_assembly_unicycler quast_assembly_minia abacas abacas_unicycler abacas_minia; do
+    assert_plan "$p" "$rule" skip
+done
+p=$(plan skip_abacas --arg skip_abacas=true)
+for rule in abacas abacas_unicycler abacas_minia; do
+    assert_plan "$p" "$rule" skip
+done
+assert_plan "$p" bandage run
+assert_plan "$p" quast_assembly run
+p=$(plan skip_bandage --arg skip_bandage=true)
+for rule in bandage bandage_unicycler; do
+    assert_plan "$p" "$rule" skip
+done
+assert_plan "$p" quast_assembly run
+assert_plan "$p" abacas run
+p=$(plan skip_assembly_quast --arg skip_assembly_quast=true)
+for rule in quast_assembly quast_assembly_unicycler quast_assembly_minia; do
+    assert_plan "$p" "$rule" skip
+done
+assert_plan "$p" bandage run
+assert_plan "$p" abacas run
+p=$(plan skip_consensus --arg skip_consensus=true)
+assert_plan "$p" plot_base_density skip
+p=$(plan skip_consensus_plots --arg skip_consensus_plots=true)
+assert_plan "$p" plot_base_density skip
 
 echo "==> plan: skip_fastp=true"
 p=$(plan skip_fastp --arg skip_fastp=true)
@@ -230,6 +299,11 @@ assert_plan "$p" nanopore_variants_reads_kraken2 skip
 for rule in fastp fastp_passthrough align_bowtie2 align_bowtie2_hostfiltered assembly_fastq assembly_kraken2_reads prepare_primer_fasta cutadapt get_primer_fasta build_bowtie2_index assemble_spades assemble_unicycler assemble_minia plasmidid bandage_unicycler call_variants_bcftools call_variants_bcftools_wgs variants_long_table_bcftools; do
     assert_plan "$p" "$rule" skip
 done
+assert_plan "$p" prepare_genome run
+assert_plan "$p" build_snpeff_db run
+for rule in make_blast_db bandage bandage_unicycler quast_assembly quast_assembly_unicycler quast_assembly_minia abacas abacas_unicycler abacas_minia; do
+    assert_plan "$p" "$rule" skip
+done
 
 echo "==> plan: nanopore host filter / skip kraken2"
 p=$(plan np_hf --arg platform=nanopore --arg kraken2_variants_host_filter=true)
@@ -245,7 +319,7 @@ assert_plan "$p" nanopore_variants_reads_kraken2 skip
 
 echo "==> plan: nanopore assemblers stay off; skip_mosdepth/skip_variants"
 p=$(plan np_unicycler --arg platform=nanopore --arg assemblers=unicycler)
-for rule in assemble_spades assemble_unicycler assemble_minia bandage_unicycler quast_assembly_unicycler plasmidid plasmidid_unicycler; do
+for rule in assemble_spades assemble_unicycler assemble_minia bandage_unicycler quast_assembly_unicycler plasmidid plasmidid_unicycler bandage quast_assembly abacas abacas_unicycler abacas_minia quast_assembly_minia; do
     assert_plan "$p" "$rule" skip
 done
 assert_plan "$p" artic_minion run

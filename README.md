@@ -516,10 +516,12 @@ versions for the default path; user-visible differences are summarized here:
   placeholder artifacts (`: > {sample}.scaffolds.fa`) stand in where upstream
   would drop an empty assembly; fail-mapped reporting
   (`fail_mapped_reads_mqc.tsv` / `fail_mapped_samples_mqc.tsv`) is emitted by
-  the MultiQC rule. All 104 rule shells use strict `set -euo pipefail`; 63 of
-  104 use per-run `mktemp -d` scratch with an `EXIT` trap (the remaining 41 do
+  the MultiQC rule. All 104 rule shells use strict `set -euo pipefail`; 68 of
+  104 use per-run `mktemp -d` scratch with an `EXIT` trap (the remaining 36 do
   not use a per-run scratch directory), and in-place compression uses
-  overwrite-safe `gzip -f`/`pigz -f`.
+  overwrite-safe `gzip -f`/`pigz -f`. Reference index/annotation/database and
+  assembly-QC rules clear stale outputs, stage into per-run scratch, and
+  validate tool outputs fail-closed before publishing.
 
 ## Test
 
