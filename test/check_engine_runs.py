@@ -1306,11 +1306,27 @@ def scenario_illumina_plot_outputs(tmp):
     print("PASS engine Illumina stale gate-failed beds sentinel")
 
 
+def _engine_pruned_rule(run, rule):
+    """True when the engine removed a rule as unreachable (runtime-gate
+    propagation). Engine 0.38.1 evaluates relative runtime-reader when
+    conditions against the run workdir at plan time and prunes downstream
+    rules whose upstream is when-gated false; older engines defer those
+    gates and run the statically-gated plot rule to its empty-channel
+    sentinel path. The scenario asserts the contract for either behavior."""
+    log = run.root / ".oxo-flow" / "logs" / "oxo-flow.log"
+    if not log.exists():
+        return False
+    text = log.read_text(errors="replace")
+    return f"rule '{rule}' is unreachable" in text
+
+
 def scenario_plot_all_filtered(tmp):
     """All samples fail min_mapped_reads: mosdepth rules are skipped by their
-    runtime gates, but the statically-gated plot rules still run and must emit
-    the upstream empty-channel sentinels instead of failing. Stale production
-    beds from an earlier run are present and must be ignored."""
+    runtime gates. Engines that defer runtime readers still run the
+    statically-gated plot rules and must emit the upstream empty-channel
+    sentinels instead of failing; engines that propagate runtime gates prune
+    the plot rules entirely. Stale production beds from an earlier run are
+    present and must be ignored in both cases."""
     for name, mosdepth_rule, plot_rule, subdir in (
         ("ill_genome_all_filtered", "mosdepth_genome", "plot_mosdepth_genome", "genome"),
         ("ill_amplicon_all_filtered", "mosdepth_amplicon", "plot_mosdepth_amplicon", "amplicon"),
@@ -1330,21 +1346,32 @@ def scenario_plot_all_filtered(tmp):
         run.write("reference/primers.collapsed.bed", "chr1\t1\t10\tamp1\n")
         wf = run.workflow([mosdepth_rule, plot_rule])
         run_ok(run, wf, "--arg", "min_mapped_reads=1000", samples="first:2")
-        for rel in (
-            f"{outdir}/all_samples.mosdepth.coverage.tsv",
-            f"{outdir}/all_samples.mosdepth.heatmap.tsv",
-            f"{outdir}/all_samples.mosdepth.heatmap.pdf",
-            f"{outdir}/NO_INPUTS.txt",
-        ):
-            assert run.exists(rel) and run.path(rel).stat().st_size > 0, rel
-        assert run.read(f"{outdir}/all_samples.mosdepth.heatmap.tsv") == "sample\tnote\n"
-        header = ("chrom\tstart\tend\tcoverage\tsample\n" if subdir == "genome"
-                  else "chrom\tstart\tend\tregion\tcoverage\tsample\n")
-        assert run.read(f"{outdir}/all_samples.mosdepth.coverage.tsv") == header
+        pruned = _engine_pruned_rule(run, plot_rule)
+        if pruned:
+            for rel in (
+                f"{outdir}/all_samples.mosdepth.coverage.tsv",
+                f"{outdir}/all_samples.mosdepth.heatmap.tsv",
+                f"{outdir}/all_samples.mosdepth.heatmap.pdf",
+                f"{outdir}/NO_INPUTS.txt",
+            ):
+                assert not run.exists(rel), rel
+        else:
+            for rel in (
+                f"{outdir}/all_samples.mosdepth.coverage.tsv",
+                f"{outdir}/all_samples.mosdepth.heatmap.tsv",
+                f"{outdir}/all_samples.mosdepth.heatmap.pdf",
+                f"{outdir}/NO_INPUTS.txt",
+            ):
+                assert run.exists(rel) and run.path(rel).stat().st_size > 0, rel
+            assert run.read(f"{outdir}/all_samples.mosdepth.heatmap.tsv") == "sample\tnote\n"
+            header = ("chrom\tstart\tend\tcoverage\tsample\n" if subdir == "genome"
+                      else "chrom\tstart\tend\tregion\tcoverage\tsample\n")
+            assert run.read(f"{outdir}/all_samples.mosdepth.coverage.tsv") == header
         assert not (markers / "rscript").exists(), "stale beds reached Rscript"
         for s in ("S1", "S2"):
             assert run.exists(f"{outdir}/{s}.mosdepth.regions.bed.gz")
-        print(f"PASS engine {name}: stale all-filtered beds dropped, plot sentinel emitted")
+        mode = "plot rule pruned" if pruned else "plot sentinel emitted"
+        print(f"PASS engine {name}: stale all-filtered beds dropped, {mode}")
 
     for name, suffix, mosdepth_rule, plot_rule in (
         ("np_genome_all_filtered", "reference", "mosdepth_genome_nanopore",
@@ -1370,7 +1397,12 @@ def scenario_plot_all_filtered(tmp):
         run_ok(run, wf, "--arg", "platform=nanopore", "--arg", "min_guppyplex_reads=5",
                "--arg", "min_mapped_reads=1", samples="first:2")
         assert not (markers / "rscript").exists(), "stale beds reached Rscript"
-        if suffix == "reference":
+        pruned = _engine_pruned_rule(run, plot_rule)
+        if pruned:
+            assert not run.exists("variants/mosdepth/genome/NO_INPUTS.txt")
+            assert not run.exists("variants/mosdepth/amplicon/NO_INPUTS.txt")
+            assert not run.exists("variants/mosdepth/all_samples_amplicon_coverage_mqc.tsv")
+        elif suffix == "reference":
             assert run.exists("variants/mosdepth/genome/NO_INPUTS.txt")
             assert not run.exists(
                 "variants/mosdepth/genome/all_samples.reference.coverage.tsv")
@@ -1382,7 +1414,8 @@ def scenario_plot_all_filtered(tmp):
             assert run.exists(f"variants/mosdepth/{s}.{suffix}.regions.bed.gz")
         assert not run.exists(f"variants/mosdepth/S1.{suffix}.mosdepth.summary.txt")
         assert not run.exists(f"variants/mosdepth/S2.{suffix}.mosdepth.summary.txt")
-        print(f"PASS engine {name}: nanopore stale all-filtered sentinel parity")
+        mode = "plot rule pruned" if pruned else "sentinel parity"
+        print(f"PASS engine {name}: nanopore stale all-filtered {mode}")
 
 
 def scenario_reference_prep_gates(tmp):
@@ -2130,6 +2163,617 @@ def scenario_plot_base_density_gates(tmp):
     print("PASS engine plot_base_density nanopore strict reads threshold skip")
 
 
+GATED_BCFTOOLS_STUB = r"""
+import gzip, json, os, sys
+args = sys.argv[1:]
+log = os.environ.get("STUB_ARGS_LOG")
+if log:
+    with open(log, "a") as fh:
+        fh.write(json.dumps({"tool": "bcftools", "args": args, "cwd": os.getcwd()}) + "\n")
+if not args:
+    sys.exit(2)
+sub = args[0]
+if os.environ.get("STUB_BCFTOOLS_FAIL_SUB") == sub:
+    sys.exit(1)
+if sub == "filter":
+    p = args[args.index("--output") + 1]
+    with gzip.open(p, "wt") as fh:
+        fh.write(
+            "##fileformat=VCFv4.2\n"
+            "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n"
+            "chr1\t241\t.\tC\tT\t.\tPASS\t.\n")
+    sys.exit(0)
+if sub == "view" and "-h" in args:
+    p = args[-1]
+    with gzip.open(p, "rt") as fh:
+        fh.readline()
+    print("##fileformat=VCFv4.2")
+    print("#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO")
+    sys.exit(0)
+if sub == "consensus":
+    sys.stdin.read()
+    print(">chr1")
+    print("ACGTACGTAC")
+    sys.exit(0)
+if sub == "stats":
+    p = args[-1]
+    if not os.path.isfile(p):
+        sys.exit(4)
+    gzip.open(p, "rb").read()
+    print("# This file was produced by bcftools stats")
+    print("SN\t0\tnumber of records:\t1")
+    sys.exit(0)
+sys.exit(2)
+"""
+
+GATED_SAMTOOLS_STUB = r"""
+import json, os, sys
+args = sys.argv[1:]
+log = os.environ.get("STUB_ARGS_LOG")
+if log:
+    with open(log, "a") as fh:
+        fh.write(json.dumps({"tool": "samtools", "args": args, "cwd": os.getcwd()}) + "\n")
+if not args:
+    sys.exit(2)
+if args[0] == "mpileup":
+    print("chr1\t5\t.\t3\t0\t3\t0\t0\t0\t0")
+    sys.exit(0)
+sys.exit(2)
+"""
+
+GATED_BEDTOOLS_STUB = r"""
+import json, os, sys
+args = sys.argv[1:]
+log = os.environ.get("STUB_ARGS_LOG")
+if log:
+    with open(log, "a") as fh:
+        fh.write(json.dumps({"tool": "bedtools", "args": args, "cwd": os.getcwd()}) + "\n")
+if not args:
+    sys.exit(2)
+if args[0] == "merge":
+    src = args[args.index("-i") + 1]
+    sys.stdout.write(open(src).read())
+elif args[0] == "maskfasta":
+    fi = args[args.index("-fi") + 1]
+    fo = args[args.index("-fo") + 1]
+    with open(fo, "w") as out, open(fi) as inp:
+        out.write(inp.read())
+else:
+    sys.exit(2)
+"""
+
+GATED_IVAR_STUB = r"""
+import json, os, sys
+args = sys.argv[1:]
+log = os.environ.get("STUB_ARGS_LOG")
+if log:
+    with open(log, "a") as fh:
+        fh.write(json.dumps({"tool": "ivar", "args": args, "cwd": os.getcwd()}) + "\n")
+if not args or args[0] != "consensus":
+    sys.exit(2)
+prefix = args[args.index("-p") + 1]
+sys.stdin.read()
+open(prefix + ".fa", "w").write(">chr1\nACGTACGTAC\n")
+"""
+
+
+def gated_fixture(root, *, mapped=5000, records=1, reads=20,
+                  precreate_filtered=True, precreate_consensus=True,
+                  precreate_snpeff=False):
+    from test_rule_branch_coverage_phase3 import (
+        SNPEFF_ANN_STUB as GATED_SNPEFF_STUB,
+        SNPSIFT_STUB as GATED_SNPSIFT_STUB,
+        BGZIP_STUB as GATED_BGZIP_STUB,
+        TABIX_STUB as GATED_TABIX_STUB,
+        PANGOLIN_STUB as GATED_PANGOLIN_STUB,
+        NEXTCLADE_STUB as GATED_NEXTCLADE_STUB,
+    )
+    run = MinimalRun(root)
+    run.path("tmp").mkdir(exist_ok=True)
+    run.env["TMPDIR"] = str(run.path("tmp"))
+    log = run.root / "stub.log"
+    run.env["STUB_ARGS_LOG"] = str(log)
+    stubs = {
+        "bcftools": GATED_BCFTOOLS_STUB,
+        "samtools": GATED_SAMTOOLS_STUB,
+        "bedtools": GATED_BEDTOOLS_STUB,
+        "ivar": GATED_IVAR_STUB,
+        "snpEff": GATED_SNPEFF_STUB,
+        "SnpSift": GATED_SNPSIFT_STUB,
+        "bgzip": GATED_BGZIP_STUB,
+        "tabix": GATED_TABIX_STUB,
+        "pangolin": GATED_PANGOLIN_STUB,
+        "nextclade": GATED_NEXTCLADE_STUB,
+        "Rscript": RSCRIPT_BASE_DENSITY_STUB,
+    }
+    for name, body in stubs.items():
+        run.write_stub(name, body, python=True)
+    run.write("reference/genome.fa", ">chr1\nACGTACGTAC\n")
+    run.write("reference/snpeff_db/genes.gff", "##gff\n")
+    run.write("reference/snpeff.config", "genome : stub\n")
+    run.write("reference/nextclade_db/versions.json", "{}\n")
+    run.write("test/fixtures/refs/pangolin_db/pangolin_data.csv",
+              "lineage\nB.1\n")
+    run.write("reference/pangolin_db/pangolin_data.csv", "lineage\nB.1\n")
+    run.write("variants/bowtie2/S1.ivar_trim.sorted.bam", "BAM\n")
+    run.write("variants/bowtie2/S1.sorted.bam", "BAM\n")
+    write_gz(
+        run.path("variants/ivar/S1.sorted.vcf.gz"),
+        "##fileformat=VCFv4.2\n"
+        "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n"
+        "chr1\t241\t.\tC\tT\t.\tPASS\t.\n")
+    if precreate_filtered:
+        write_gz(
+            run.path("variants/ivar/consensus/bcftools/S1.filtered.vcf.gz"),
+            "##fileformat=VCFv4.2\n"
+            "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n"
+            "chr1\t10\t.\tA\tT\t.\tPASS\t.\n")
+    if precreate_consensus:
+        run.write("variants/ivar/consensus/bcftools/S1.consensus.fa",
+                  ">S1\nAACCGGTTAACCCCGGGGNN\n")
+    if precreate_snpeff:
+        write_gz(
+            run.path("variants/ivar/snpeff/S1.snpeff.vcf.gz"),
+            "##fileformat=VCFv4.2\n"
+            "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n"
+            "chr1\t241\t.\tC\tT\t.\tPASS\tANN=T|missense_variant|MODERATE|S\n")
+    if mapped is not None:
+        run.write("variants/bowtie2/samtools_stats/S1.sorted.bam.flagstat",
+                  f"{mapped} + 0 mapped (100.00% : N/A)\n")
+    if records is not None:
+        run.write("variants/ivar/S1.bcftools_stats.txt",
+                  f"SN\t0\tnumber of records:\t{records}\n")
+    if reads is not None:
+        fastq_gz(run.path("fastq/S1.fastq.gz"), reads)
+    return run, log
+
+
+def gated_calls(log):
+    if not log.exists():
+        return []
+    return [json.loads(line) for line in log.read_text().splitlines()]
+
+
+def scenario_gated_variant_consensus_family(tmp):
+    tmp = Path(tmp) / "gated_family"
+    base_tsv = (
+        "base\tfreq\tperc\nA\t4\t20\nC\t6\t30\nT\t2\t10\nG\t6\t30\n"
+        "N\t2\t10\n")
+
+    # Illumina enabled branch: mapped > min_mapped_reads and
+    # bcftools_stats variant records > 0 enable the whole filtered family.
+    run, log = gated_fixture(tmp / "illumina_enabled")
+    wf = run.workflow(["consensus_filter", "snpeff_ann", "pangolin",
+                       "nextclade", "plot_base_density"])
+    run_ok(run, wf, samples="first:1", jobs="2")
+    with gzip.open(
+            run.path("variants/ivar/consensus/bcftools/S1.filtered.vcf.gz"),
+            "rt") as fh:
+        filtered = fh.read()
+    assert "##fileformat=VCFv4.2" in filtered, filtered
+    assert "chr1\t241" in filtered, filtered
+    assert run.exists(
+        "variants/ivar/consensus/bcftools/S1.filtered.vcf.gz.tbi")
+    with gzip.open(
+            run.path("variants/ivar/snpeff/S1.snpeff.vcf.gz"), "rt") as fh:
+        snpeff_vcf = fh.read()
+    assert "chr1\t241" in snpeff_vcf and "ANN=" in snpeff_vcf, snpeff_vcf
+    assert run.exists("variants/ivar/snpeff/S1.snpeff.vcf.gz.tbi")
+    assert "missense_variant (1)" in run.read(
+        "variants/ivar/snpeff/S1.snpeff.csv")
+    summary = run.read("variants/ivar/snpeff/S1.snpeff.summary.html")
+    assert "SnpEff: Variant analysis" in summary and "<table" in summary
+    assert "SN\t0\tnumber of records:\t1" in run.read(
+        "variants/ivar/snpeff/bcftools_stats/S1.snpeff.bcftools_stats.txt")
+    assert run.read(
+        "variants/ivar/consensus/bcftools/pangolin/S1.pangolin.csv"
+    ) == "taxon,lineage,conflict,notes\nS1,B.1.617.2,0.99,stub\n"
+    assert run.read(
+        "variants/ivar/consensus/bcftools/nextclade/S1.csv"
+    ) == "seqName;clade;qc.overallScore\nS1;20I;0.99\n"
+    assert run.read(
+        "variants/ivar/consensus/bcftools/base_qc/S1.consensus.base_counts.tsv"
+    ) == base_tsv
+    assert run.read(
+        "variants/ivar/consensus/bcftools/base_qc/S1.consensus.N_run.tsv"
+    ) == "start\twidth\n19\t2\n"
+    for name in ("S1.consensus.base_counts.pdf",
+                 "S1.consensus.ACTG_density.pdf"):
+        assert run.read(
+            f"variants/ivar/consensus/bcftools/base_qc/{name}"
+        ).startswith("%PDF-1.4")
+    calls = gated_calls(log)
+    by_tool = {}
+    for call in calls:
+        tool = call.get("tool")
+        if tool is None and "--fasta_files" in call.get("args", []):
+            tool = "Rscript"
+        by_tool.setdefault(tool, []).append(call)
+    for tool in ("bcftools", "snpEff", "bgzip", "tabix", "pangolin",
+                 "nextclade", "Rscript"):
+        assert tool in by_tool, (tool, sorted(by_tool))
+    filt = [c for c in by_tool["bcftools"] if c["args"][:1] == ["filter"]]
+    assert len(filt) == 1, by_tool["bcftools"]
+    args = filt[0]["args"]
+    assert args[args.index("--include") + 1] == "FORMAT/ALT_FREQ >= 0.75", args
+    xdg = by_tool["pangolin"][0]["XDG_CACHE_HOME"]
+    assert os.path.realpath(xdg).startswith(
+        os.path.realpath(run.path("tmp"))), xdg
+    assert not run.exists("snpEff_summary.html")
+    phase2_scratch_clean(run)
+    print("PASS engine illumina zero-variant family enabled branch")
+
+    # bcftools caller branch uses the AD/DP include expression.
+    run, log = gated_fixture(tmp / "filter_bcftools")
+    run_ok(run, run.workflow(["consensus_filter_bcftools"]),
+           "--arg", "variant_caller=bcftools", samples="first:1")
+    with gzip.open(
+            run.path("variants/ivar/consensus/bcftools/S1.filtered.vcf.gz"),
+            "rt") as fh:
+        assert "chr1\t241" in fh.read()
+    assert run.exists(
+        "variants/ivar/consensus/bcftools/S1.filtered.vcf.gz.tbi")
+    filt = [c for c in gated_calls(log)
+            if c["tool"] == "bcftools" and c["args"][:1] == ["filter"]]
+    assert filt and filt[0]["args"][filt[0]["args"].index("--include") + 1] == (
+        "FORMAT/AD[:1] / FORMAT/DP >= 0.75"), filt
+    phase2_scratch_clean(run)
+    print("PASS engine consensus_filter_bcftools bcftools caller branch")
+
+    # consensus_call / consensus_call_wgs (bcftools consensus caller).
+    for name, extra in (
+        ("consensus_call", []),
+        ("consensus_call_wgs", ["--arg", "protocol=metagenomic"]),
+    ):
+        run, log = gated_fixture(tmp / name)
+        run_ok(run, run.workflow([name]), *extra, samples="first:1")
+        assert run.read(
+            "variants/ivar/consensus/bcftools/S1.consensus.fa"
+        ) == ">S1 chr1\nACGTACGTAC\n"
+        assert not run.exists("S1.lowcov_positions.txt")
+        assert not run.exists("S1.masked.fa")
+        phase2_scratch_clean(run)
+        print(f"PASS engine {name} consensus FASTA and scratch")
+
+    # consensus_ivar / consensus_ivar_wgs (ivar consensus caller).
+    for name, extra in (
+        ("consensus_ivar", ["--arg", "consensus_caller=ivar"]),
+        ("consensus_ivar_wgs",
+         ["--arg", "consensus_caller=ivar", "--arg", "protocol=metagenomic"]),
+    ):
+        run, log = gated_fixture(tmp / name)
+        run_ok(run, run.workflow([name]), *extra, samples="first:1")
+        assert run.read(
+            "variants/ivar/consensus/bcftools/S1.consensus.fa"
+        ) == ">chr1\nACGTACGTAC\n"
+        phase2_scratch_clean(run)
+        print(f"PASS engine {name} ivar consensus FASTA and scratch")
+
+    # snpsift_extract is a separate run because its input is snpeff_ann's
+    # output path.
+    run, log = gated_fixture(tmp / "snpsift_extract",
+                             precreate_snpeff=True)
+    run_ok(run, run.workflow(["snpsift_extract"]), samples="first:1")
+    assert run.read("variants/ivar/snpeff/S1.snpsift.txt") == (
+        "CHROM\tPOS\tREF\tALT\tANN[*].GENE\tANN[*].GENEID\tANN[*].IMPACT\n"
+        "chr1\t241\tC\tT\tS\tgene-S\tMODERATE\n")
+    phase2_scratch_clean(run)
+    print("PASS engine snpsift_extract annotation table and scratch")
+
+    # pangolin_run_updated branch (pango_database empty -> reference DB).
+    run, log = gated_fixture(tmp / "pangolin_run_updated")
+    run_ok(run, run.workflow(["pangolin_run_updated"]),
+           "--arg", "pango_database=", samples="first:1")
+    assert run.read(
+        "variants/ivar/consensus/bcftools/pangolin/S1.pangolin.csv"
+    ) == "taxon,lineage,conflict,notes\nS1,B.1.617.2,0.99,stub\n"
+    pcalls = [c for c in gated_calls(log) if c["tool"] == "pangolin"]
+    assert pcalls and pcalls[0]["args"][1:3] == [
+        "--datadir", "reference/pangolin_db"], pcalls
+    phase2_scratch_clean(run)
+    print("PASS engine pangolin_run_updated updated-data branch")
+
+    # Zero-variant branch: all five gated-off rules skip, no tool invoked,
+    # and no declared output is produced.
+    run, log = gated_fixture(tmp / "zero_variant_skip", records=0)
+    wf = run.workflow(["snpeff_ann", "snpsift_extract", "pangolin",
+                       "nextclade", "plot_base_density"])
+    run_ok(run, wf, samples="first:1")
+    for out in (
+        "variants/ivar/snpeff/S1.snpeff.vcf.gz",
+        "variants/ivar/snpeff/S1.snpsift.txt",
+        "variants/ivar/consensus/bcftools/pangolin/S1.pangolin.csv",
+        "variants/ivar/consensus/bcftools/nextclade/S1.csv",
+        "variants/ivar/consensus/bcftools/base_qc/S1.consensus.base_counts.tsv",
+    ):
+        assert not run.exists(out), out
+    assert not log.exists(), gated_calls(log)
+    print("PASS engine illumina zero-variant skip branch")
+
+    # Mutation self-test: remove the runtime variant-records atom from
+    # snpeff_ann's when expression; the same zero-variant fixture must then
+    # run snpeff_ann, proving the skip assertions detect gate removal.
+    run, log = gated_fixture(tmp / "zero_variant_gate_mutation", records=0)
+    wf = run.workflow(["snpeff_ann"])
+    text = wf.read_text()
+    marker = " && regex_extract('variants/ivar/{sample}.bcftools_stats.txt'"
+    start = text.find(marker)
+    assert start != -1, text
+    close = text.find('"', start)
+    assert close != -1, text
+    mutated = text[:start] + text[close:]
+    assert mutated != text
+    mut_wf = run.path("mutated_variant_gate.oxoflow")
+    mut_wf.write_text(mutated)
+    run_ok(run, mut_wf, samples="first:1")
+    assert run.exists("variants/ivar/snpeff/S1.snpeff.vcf.gz")
+    assert log.exists() and gated_calls(log), "mutated snpeff_ann did not run"
+    print("PASS engine runtime variant-record gate-removal mutation detected")
+
+    run, log = gated_fixture(tmp / "consensus_filter_zero_skip", records=0,
+                             precreate_filtered=False)
+    run_ok(run, run.workflow(["consensus_filter"]), samples="first:1")
+    assert not run.exists(
+        "variants/ivar/consensus/bcftools/S1.filtered.vcf.gz")
+    assert not log.exists()
+    print("PASS engine consensus_filter zero-variant skip branch")
+
+    run, log = gated_fixture(tmp / "consensus_call_zero_skip", records=0,
+                             precreate_consensus=False)
+    run_ok(run, run.workflow(["consensus_call"]), samples="first:1")
+    assert not run.exists(
+        "variants/ivar/consensus/bcftools/S1.consensus.fa")
+    assert not log.exists()
+    print("PASS engine consensus_call zero-variant skip branch")
+
+    run, log = gated_fixture(tmp / "consensus_filter_bcftools_zero_skip",
+                             records=0, precreate_filtered=False)
+    run_ok(run, run.workflow(["consensus_filter_bcftools"]),
+           "--arg", "variant_caller=bcftools", samples="first:1")
+    assert not run.exists(
+        "variants/ivar/consensus/bcftools/S1.filtered.vcf.gz")
+    assert not log.exists()
+    print("PASS engine consensus_filter_bcftools zero-variant skip branch")
+
+    run, log = gated_fixture(tmp / "consensus_call_wgs_zero_skip", records=0,
+                             precreate_consensus=False)
+    run_ok(run, run.workflow(["consensus_call_wgs"]),
+           "--arg", "protocol=metagenomic", samples="first:1")
+    assert not run.exists(
+        "variants/ivar/consensus/bcftools/S1.consensus.fa")
+    assert not log.exists()
+    print("PASS engine consensus_call_wgs zero-variant skip branch")
+
+    run, log = gated_fixture(tmp / "pangolin_run_updated_zero_skip",
+                             records=0)
+    run_ok(run, run.workflow(["pangolin_run_updated"]),
+           "--arg", "pango_database=", samples="first:1")
+    assert not run.exists(
+        "variants/ivar/consensus/bcftools/pangolin/S1.pangolin.csv")
+    assert not log.exists()
+    print("PASS engine pangolin_run_updated zero-variant skip branch")
+
+    # Strict mapped threshold: mapped == min_mapped_reads skips.
+    run, log = gated_fixture(tmp / "mapped_equal_skip", mapped=1000,
+                             records=1)
+    wf = run.workflow(["snpeff_ann", "snpsift_extract", "pangolin",
+                       "nextclade", "plot_base_density"])
+    run_ok(run, wf, samples="first:1")
+    assert not run.exists("variants/ivar/snpeff/S1.snpeff.vcf.gz")
+    assert not run.exists("variants/ivar/consensus/bcftools/pangolin/S1.pangolin.csv")
+    assert not log.exists()
+    print("PASS engine illumina mapped threshold equality skip branch")
+
+    # Nanopore branch: reads_count > min_guppyplex_reads opens the OR gate
+    # without variant stats or mapped flagstat.
+    run, log = gated_fixture(tmp / "nanopore_enabled", mapped=None,
+                             records=None, reads=20)
+    wf = run.workflow(["snpeff_ann", "pangolin", "nextclade",
+                       "plot_base_density"])
+    run_ok(run, wf, "--arg", "platform=nanopore",
+           "--arg", "min_guppyplex_reads=10", samples="first:1")
+    assert run.exists("variants/ivar/snpeff/S1.snpeff.vcf.gz")
+    assert run.exists(
+        "variants/ivar/consensus/bcftools/pangolin/S1.pangolin.csv")
+    assert run.exists(
+        "variants/ivar/consensus/bcftools/nextclade/S1.csv")
+    assert run.read(
+        "variants/ivar/consensus/bcftools/base_qc/S1.consensus.base_counts.tsv"
+    ) == base_tsv
+    phase2_scratch_clean(run)
+    print("PASS engine nanopore reads-gate enabled family")
+
+    run, log = gated_fixture(tmp / "nanopore_snpsift", mapped=None,
+                             records=None, reads=20, precreate_snpeff=True)
+    run_ok(run, run.workflow(["snpsift_extract"]),
+           "--arg", "platform=nanopore",
+           "--arg", "min_guppyplex_reads=10", samples="first:1")
+    assert run.read("variants/ivar/snpeff/S1.snpsift.txt").startswith(
+        "CHROM\tPOS\tREF\tALT")
+    phase2_scratch_clean(run)
+    print("PASS engine nanopore snpsift_extract enabled branch")
+
+    run, log = gated_fixture(tmp / "nanopore_equal_skip", mapped=None,
+                             records=None, reads=10)
+    wf = run.workflow(["snpeff_ann", "pangolin", "nextclade",
+                       "plot_base_density"])
+    run_ok(run, wf, "--arg", "platform=nanopore",
+           "--arg", "min_guppyplex_reads=10", samples="first:1")
+    for out in (
+        "variants/ivar/snpeff/S1.snpeff.vcf.gz",
+        "variants/ivar/consensus/bcftools/pangolin/S1.pangolin.csv",
+        "variants/ivar/consensus/bcftools/nextclade/S1.csv",
+        "variants/ivar/consensus/bcftools/base_qc",
+    ):
+        assert not run.exists(out), out
+    assert not log.exists()
+    print("PASS engine nanopore strict reads threshold skip branch")
+
+
+KRAKEN2_READS_GATE_STUB = r"""
+import gzip, os, sys
+args = sys.argv[1:]
+def opt(name):
+    return args[args.index(name) + 1]
+open(opt("--report"), "w").write(
+    "100\t100\t0\tU\t0\tunclassified\n")
+for dest in (opt("--unclassified-out"), opt("--classified-out")):
+    for i in (1, 2):
+        with open(dest.replace("#", f"_{i}"), "w") as fh:
+            fh.write("@r1\nACGT\n+\nIIII\n")
+"""
+
+PIGZ_READS_GATE_STUB = r"""
+import gzip, os, sys
+args = sys.argv[1:]
+if "-t" in args:
+    with gzip.open(args[-1], "rb") as fh:
+        fh.read()
+    sys.exit(0)
+files = []
+skip = False
+for a in args:
+    if skip:
+        skip = False
+        continue
+    if a in ("-p",):
+        skip = True
+        continue
+    if a.startswith("-"):
+        continue
+    files.append(a)
+for p in files:
+    data = open(p, "rb").read()
+    open(p + ".gz", "wb").write(gzip.compress(data))
+    os.unlink(p)
+"""
+
+
+def _bowtie2_index(run):
+    for suffix in ("1.bt2", "2.bt2", "3.bt2", "4.bt2",
+                   "rev.1.bt2", "rev.2.bt2"):
+        run.write(f"reference/bowtie2/genome.fa.{suffix}", "idx")
+
+
+def scenario_fastp_empty_reads_gate(tmp):
+    """Production reads_count('fastp/...') > 0 gates, both branches.
+
+    Zero-record (valid gzip) fastp outputs must skip kraken2, align_bowtie2,
+    align_bowtie2_hostfiltered, assembly_fastq and assembly_kraken2_reads;
+    non-empty fastp outputs must open each gate and let the real shell run.
+    """
+    tmp = Path(tmp) / "fastp_reads_gate"
+
+    # False branch: empty gzip fastp outputs, one run per config branch.
+    run = MinimalRun(tmp / "empty_default")
+    markers = run.root / "markers"
+    markers.mkdir()
+    run.env["STUB_MARKER_DIR"] = str(markers)
+    for tool in ("kraken2", "bowtie2", "samtools", "pigz"):
+        run.write_stub(tool, MARKER_STUB, python=True)
+    fastq_gz(run.path("fastp/S1_1.fastp.fastq.gz"), 0)
+    fastq_gz(run.path("fastp/S1_2.fastp.fastq.gz"), 0)
+    run.write("reference/kraken2_db/hash.k2d", "HASH\n")
+    _bowtie2_index(run)
+    wf = run.workflow(["kraken2", "align_bowtie2",
+                       "assembly_kraken2_reads"])
+    proc = run_ok(run, wf, samples="first:1")
+    assert "condition evaluated to false" in (proc.stdout + proc.stderr)
+    assert list(markers.iterdir()) == [], [p.name for p in markers.iterdir()]
+    for rel in ("kraken2/S1.kraken2.report.txt",
+                "variants/bowtie2/S1.bam",
+                "assembly/reads/S1_1.fastq.gz"):
+        assert not run.exists(rel), rel
+    print("PASS engine empty fastp outputs skip kraken2/align/assembly reads")
+
+    run = MinimalRun(tmp / "empty_hostfiltered")
+    markers = run.root / "markers"
+    markers.mkdir()
+    run.env["STUB_MARKER_DIR"] = str(markers)
+    for tool in ("bowtie2", "samtools"):
+        run.write_stub(tool, MARKER_STUB, python=True)
+    fastq_gz(run.path("fastp/S1_1.fastp.fastq.gz"), 0)
+    fastq_gz(run.path("fastp/S1_2.fastp.fastq.gz"), 0)
+    # Stage the host-filter source inputs unconditionally: the rule is
+    # gated on fastp reads_count > 0, but engine v0.36.1 validates missing
+    # workflow source inputs before evaluating runtime gates, and this
+    # minimal workflow has no kraken2 producer rule.
+    fastq_gz(run.path("kraken2/S1.unclassified_1.fastq.gz"), 1)
+    fastq_gz(run.path("kraken2/S1.unclassified_2.fastq.gz"), 1)
+    _bowtie2_index(run)
+    run_ok(run, run.workflow(["align_bowtie2_hostfiltered"]),
+           "--arg", "kraken2_variants_host_filter=true", samples="first:1")
+    assert list(markers.iterdir()) == [], [p.name for p in markers.iterdir()]
+    assert not run.exists("variants/bowtie2/S1.bam")
+    print("PASS engine empty fastp outputs skip align_bowtie2_hostfiltered")
+
+    run = MinimalRun(tmp / "empty_assembly_fastq")
+    fastq_gz(run.path("fastp/S1_1.fastp.fastq.gz"), 0)
+    fastq_gz(run.path("fastp/S1_2.fastp.fastq.gz"), 0)
+    run_ok(run, run.workflow(["assembly_fastq"]),
+           "--arg", "kraken2_assembly_host_filter=false", samples="first:1")
+    assert not run.exists("assembly/reads/S1_1.fastq.gz")
+    print("PASS engine empty fastp outputs skip assembly_fastq")
+
+    # True branch: one-read fastp FASTQs open every gate and shells succeed.
+    run = MinimalRun(tmp / "nonempty_kraken2")
+    markers = run.root / "markers"
+    markers.mkdir()
+    run.env["STUB_MARKER_DIR"] = str(markers)
+    run.write_stub("kraken2", KRAKEN2_READS_GATE_STUB, python=True)
+    run.write_stub("pigz", PIGZ_READS_GATE_STUB, python=True)
+    fastq_gz(run.path("fastp/S1_1.fastp.fastq.gz"), 1)
+    fastq_gz(run.path("fastp/S1_2.fastp.fastq.gz"), 1)
+    run.write("reference/kraken2_db/hash.k2d", "HASH\n")
+    run_ok(run, run.workflow(["kraken2"]), samples="first:1")
+    assert run.exists("kraken2/S1.kraken2.report.txt")
+    assert run.exists("kraken2/S1.unclassified_1.fastq.gz")
+    assert gzip.decompress(
+        run.path("kraken2/S1.unclassified_2.fastq.gz").read_bytes()
+    ) == b"@r1\nACGT\n+\nIIII\n"
+    print("PASS engine nonempty fastp outputs run kraken2 gate branch")
+
+    for name, rule, extra in (
+        ("nonempty_align", "align_bowtie2", ()),
+        ("nonempty_hostfiltered", "align_bowtie2_hostfiltered",
+         ("--arg", "kraken2_variants_host_filter=true")),
+    ):
+        run = MinimalRun(tmp / name)
+        run.write_stub("bowtie2", BOWTIE2_STUB, python=True)
+        run.write_stub("samtools", SAMTOOLS_STUB, python=True)
+        fastq_gz(run.path("fastp/S1_1.fastp.fastq.gz"), 1)
+        fastq_gz(run.path("fastp/S1_2.fastp.fastq.gz"), 1)
+        fastq_gz(run.path("kraken2/S1.unclassified_1.fastq.gz"), 1)
+        fastq_gz(run.path("kraken2/S1.unclassified_2.fastq.gz"), 1)
+        _bowtie2_index(run)
+        run_ok(run, run.workflow([rule]), *extra, samples="first:1")
+        assert run.exists("variants/bowtie2/S1.bam"), name
+        assert run.exists("variants/bowtie2/log/S1.bowtie2.log"), name
+    print("PASS engine nonempty fastp outputs run both alignment gates")
+
+    run = MinimalRun(tmp / "nonempty_assembly_fastq")
+    fastq_gz(run.path("fastp/S1_1.fastp.fastq.gz"), 1)
+    fastq_gz(run.path("fastp/S1_2.fastp.fastq.gz"), 1)
+    run_ok(run, run.workflow(["assembly_fastq"]),
+           "--arg", "kraken2_assembly_host_filter=false", samples="first:1")
+    assert gzip.decompress(
+        run.path("assembly/reads/S1_1.fastq.gz").read_bytes()
+    ) == gzip.decompress(run.path("fastp/S1_1.fastp.fastq.gz").read_bytes())
+    assert run.exists("assembly/reads/S1_2.fastq.gz")
+    print("PASS engine nonempty fastp outputs run assembly_fastq gate branch")
+
+    run = MinimalRun(tmp / "nonempty_assembly_kraken2")
+    fastq_gz(run.path("fastp/S1_1.fastp.fastq.gz"), 1)
+    fastq_gz(run.path("fastp/S1_2.fastp.fastq.gz"), 1)
+    fastq_gz(run.path("kraken2/S1.unclassified_1.fastq.gz"), 1)
+    fastq_gz(run.path("kraken2/S1.unclassified_2.fastq.gz"), 1)
+    run_ok(run, run.workflow(["assembly_kraken2_reads"]), samples="first:1")
+    assert gzip.decompress(
+        run.path("assembly/reads/S1_2.fastq.gz").read_bytes()
+    ) == b"@r0\nACGTACGT\n+\nIIIIIIII\n"
+    print("PASS engine nonempty fastp outputs run assembly_kraken2_reads")
+
+
 def main():
     scenarios = [scenario_long_table_zero_mixed_skip,
                  scenario_long_table_all_candidates_absent,
@@ -2147,7 +2791,9 @@ def main():
                  scenario_index_and_mosdepth_wgs_gates,
                  scenario_pangolin_update_and_nextclade_clade,
                  scenario_reference_and_assembly_rules,
-                 scenario_plot_base_density_gates]
+                 scenario_plot_base_density_gates,
+                 scenario_gated_variant_consensus_family,
+                 scenario_fastp_empty_reads_gate]
     with tempfile.TemporaryDirectory(prefix="vr-engine-tests-") as tmp:
         for fn in scenarios:
             fn(tmp)
