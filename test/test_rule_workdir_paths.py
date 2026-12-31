@@ -7,14 +7,16 @@ abacas(+unicycler/minia), plasmidid(+unicycler/minia), and the two nanopore
 plot_mosdepth rules.
 
 Each rule is executed through the real shell with deterministic stubs for:
-relative paths, absolute input paths, absolute output paths containing
-spaces, stale-output clearing on injected failure, missing-input fail-closed,
-scratch cleanup, a mutation reverting the path fix to ``$wd/<abs>``, and a
-mutation disabling the input-inside-output clear guard.
+relative paths, absolute input paths (including spaces for glob-input rules),
+absolute output paths containing spaces, stale-output clearing on injected
+failure (including corrupt fastq/flagstat before clearing), missing-input
+fail-closed, scratch cleanup, and mutations reverting the path/glob fixes,
+reordering stale clearing, or disabling the input-inside-output clear guard.
 """
 
 import gzip
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -25,6 +27,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from rule_harness import RULES as WORKFLOW_RULES
 from rule_harness import RuleWorkdir
 from test_rule_branch_coverage_phase2 import (
     ABACAS_STUB,
@@ -75,6 +78,30 @@ DIR_OUTPUT_INDEXES = {
     "plot_mosdepth_genome_nanopore": {0},
     "plot_mosdepth_amplicon_nanopore": {1},
 }
+
+PLOT_RULES = (
+    "plot_mosdepth_genome_nanopore",
+    "plot_mosdepth_amplicon_nanopore",
+)
+
+GLOB_INPUT_RULES = (
+    "quast_consensus",
+    "quast_assembly",
+    "quast_assembly_unicycler",
+    "quast_assembly_minia",
+    "plot_mosdepth_genome_nanopore",
+    "plot_mosdepth_amplicon_nanopore",
+)
+
+AWK_FAIL_FLAGSTAT_STUB = r"""
+import os
+import sys
+
+if any(a.endswith(".mapped.sorted.bam.flagstat") for a in sys.argv[1:]):
+    sys.exit(2)
+real = os.environ["REAL_AWK"]
+os.execv(real, [real, *sys.argv[1:]])
+"""
 
 
 def gz_file(path, text):
@@ -372,20 +399,40 @@ class WorkdirPathSweepBase(unittest.TestCase):
     def abs_targets(wd, outputs):
         return [str(Path(o) if os.path.isabs(o) else wd.root / o) for o in outputs]
 
-    def absolute_inputs(self, root, wd, rule):
+    def absolute_inputs(self, root, wd, rule, tag="abs_input"):
         override = {}
-        abs_root = root / "abs_input"
+        abs_root = root / tag
+        raw_inputs = WORKFLOW_RULES[rule].get("input", [])
+        if isinstance(raw_inputs, dict):
+            raw_inputs = [raw_inputs]
         for idx, rels in CASE_SPECS[rule]["inputs"].items():
-            copied = []
-            for j, rel in enumerate(rels):
-                src = wd.root / rel
-                self.assertTrue(src.exists(), f"{rule}: seed missing {rel}")
-                dst = abs_root / f"in{idx}_{j}" / Path(rel).name
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, dst)
-                copied.append(str(dst))
-                src.unlink()
-            override[idx] = copied
+            item = raw_inputs[idx] if idx < len(raw_inputs) else ""
+            if isinstance(item, dict):
+                item = item.get("pattern", item.get("path", ""))
+            pattern_text = item if isinstance(item, str) else ""
+            if any(ch in pattern_text for ch in "*?["):
+                # Mirror the engine's literal glob input: copy every seeded
+                # file into one directory (whose path may contain spaces) and
+                # pass the absolute glob pattern as a single word.
+                dst_dir = abs_root / f"in{idx}"
+                dst_dir.mkdir(parents=True, exist_ok=True)
+                for rel in rels:
+                    src = wd.root / rel
+                    self.assertTrue(src.exists(), f"{rule}: seed missing {rel}")
+                    shutil.copy2(src, dst_dir / Path(rel).name)
+                    src.unlink()
+                override[idx] = [str(dst_dir / Path(pattern_text).name)]
+            else:
+                copied = []
+                for j, rel in enumerate(rels):
+                    src = wd.root / rel
+                    self.assertTrue(src.exists(), f"{rule}: seed missing {rel}")
+                    dst = abs_root / f"in{idx}_{j}" / Path(rel).name
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src, dst)
+                    copied.append(str(dst))
+                    src.unlink()
+                override[idx] = copied
         return override
 
     def absolute_outputs(self, root, wd, rule, tag="abs out"):
@@ -475,26 +522,37 @@ class WorkdirPathSweepBase(unittest.TestCase):
             missing = root / "missing" / "does_not_exist"
         return {0: [str(missing)]}
 
-    def guard_input(self, wd, rule, outputs):
-        targets = self.abs_targets(wd, outputs)
-        out0 = Path(targets[0])
-        if rule == "get_nextclade_dataset":
-            return out0 / "genome.fa"
-        if rule == "quast_consensus":
-            return out0 / "S1.consensus.fa"
-        if rule in ("quast_assembly", "quast_assembly_unicycler"):
-            return out0 / "S1.scaffolds.fa.gz"
-        if rule == "quast_assembly_minia":
-            return out0 / "S1.contigs.fa"
-        if rule in ("plasmidid", "plasmidid_unicycler"):
-            return out0 / "S1.scaffolds.fa.gz"
-        if rule == "plasmidid_minia":
-            return out0 / "S1.contigs.fa"
-        if rule == "plot_mosdepth_genome_nanopore":
-            return out0 / "S1.reference.regions.bed.gz"
-        if rule == "plot_mosdepth_amplicon_nanopore":
-            return Path(targets[1]) / "S1.amplicon.regions.bed.gz"
-        return out0
+    def guard_cases(self, rule, outputs):
+        """Return one (output_index, input_index, guard_path) per declared output."""
+        dir_names = {
+            "get_nextclade_dataset": "genome.fa",
+            "quast_consensus": "S1.consensus.fa",
+            "quast_assembly": "S1.scaffolds.fa.gz",
+            "quast_assembly_unicycler": "S1.scaffolds.fa.gz",
+            "quast_assembly_minia": "S1.contigs.fa",
+            "plasmidid": "S1.scaffolds.fa.gz",
+            "plasmidid_unicycler": "S1.scaffolds.fa.gz",
+            "plasmidid_minia": "S1.contigs.fa",
+            "plot_mosdepth_genome_nanopore": "S1.reference.regions.bed.gz",
+            "plot_mosdepth_amplicon_nanopore": "S1.amplicon.regions.bed.gz",
+        }
+        dir_outputs = DIR_OUTPUT_INDEXES.get(rule, set())
+        cases = []
+        for idx, target in enumerate(outputs):
+            out_path = Path(target)
+            if idx in dir_outputs:
+                guard_path = out_path / dir_names[rule]
+                input_idx = 0
+            else:
+                guard_path = out_path
+                # Exercise a reference input for the quast file outputs;
+                # other file outputs use the primary assembly/graph input.
+                if rule == "quast_consensus" or rule.startswith("quast_assembly"):
+                    input_idx = 1
+                else:
+                    input_idx = 0
+            cases.append((idx, input_idx, guard_path))
+        return cases
 
     def prepare_guard_path(self, wd, rule, path):
         p = Path(path)
@@ -532,6 +590,53 @@ class WorkdirPathSweepTests(WorkdirPathSweepBase):
                 self.check_success(wd, rule, outputs)
                 self.assert_scratch_clean(tmpdir)
 
+    def test_absolute_input_paths_with_spaces_succeed(self):
+        for rule in GLOB_INPUT_RULES:
+            with self.subTest(rule=rule):
+                root, wd, tmpdir, env = self.make_env(rule)
+                override = self.absolute_inputs(
+                    root, wd, rule, tag="abs input with spaces")
+                proc, _, outputs = self.run_rule(
+                    wd, rule, env, input_override=override)
+                self.assertEqual(proc.returncode, 0,
+                                 f"{rule}\n{proc.stderr}")
+                self.check_success(wd, rule, outputs)
+                self.assert_scratch_clean(tmpdir)
+
+    def test_unquoted_glob_array_mutation_breaks_spaced_absolute_inputs(self):
+        for rule in GLOB_INPUT_RULES:
+            with self.subTest(rule=rule):
+                root, wd, tmpdir, env = self.make_env(rule)
+                override = self.absolute_inputs(
+                    root, wd, rule, tag="abs glob mutation")
+                shell, _inputs, outputs, _cfg = wd.expand(
+                    rule, input_override=override)
+                pattern = re.compile(
+                    r'([A-Za-z_][A-Za-z0-9_]*)=\(\)\n'
+                    r'while IFS= read -r f; do\n'
+                    r'    \1\+=\("\$f"\)\n'
+                    r'done < <\(glob_matches "([^"]*)"\)\n')
+                match = pattern.search(shell)
+                self.assertIsNotNone(match, rule)
+                mutated = shell[:match.start()] + (
+                    "shopt -s nullglob\n"
+                    f"{match.group(1)}=( {match.group(2)} )\n"
+                    "shopt -u nullglob\n"
+                ) + shell[match.end():]
+                proc = self.run_custom(wd, mutated, env)
+                # The historical unquoted array splits the spaced absolute
+                # glob into words; it must not publish a valid result.
+                passed = proc.returncode == 0
+                if passed:
+                    try:
+                        self.check_success(wd, rule, outputs)
+                    except AssertionError:
+                        passed = False
+                self.assertFalse(
+                    passed,
+                    f"{rule}: unquoted glob mutation unexpectedly succeeded")
+                self.assert_scratch_clean(tmpdir)
+
     def test_absolute_output_paths_with_spaces_and_stale_clear(self):
         for rule in RULES:
             with self.subTest(rule=rule):
@@ -567,15 +672,78 @@ class WorkdirPathSweepTests(WorkdirPathSweepBase):
                                      f"{rule}: stale output survived failure: {out}")
                 self.assert_scratch_clean(tmpdir)
 
+    def test_plot_corrupt_inputs_clear_stale_outputs_before_failing(self):
+        for rule in PLOT_RULES:
+            for mode in ("corrupt-fastq", "flagstat-read-failure"):
+                with self.subTest(rule=rule, mode=mode):
+                    root, wd, tmpdir, env = self.make_env(rule)
+                    defaults = wd.expand(rule)[2]
+                    self.mark_stale(wd, rule, defaults)
+                    if mode == "corrupt-fastq":
+                        wd.write("fastq/S1.fastq.gz", "not a gzip file\n")
+                    else:
+                        real_awk = shutil.which("awk")
+                        self.assertTrue(real_awk)
+                        wd.write_stub(
+                            "awk", AWK_FAIL_FLAGSTAT_STUB, interpreter=PY)
+                        env = dict(env, REAL_AWK=real_awk)
+                    proc, _, outputs = self.run_rule(wd, rule, env)
+                    self.assertNotEqual(
+                        proc.returncode, 0,
+                        f"{rule} {mode}: failure injection unexpectedly passed")
+                    for out in self.abs_targets(wd, outputs):
+                        self.assertFalse(
+                            Path(out).exists(),
+                            f"{rule} {mode}: stale output survived: {out}")
+                    self.assertFalse((wd.root / ".tmp").exists(), rule)
+                    self.assert_scratch_clean(tmpdir)
+
+    def test_plot_clearing_order_mutation_leaves_stale_outputs_on_corrupt_fastq(self):
+        for rule in PLOT_RULES:
+            with self.subTest(rule=rule):
+                root, wd, tmpdir, env = self.make_env(rule)
+                defaults = wd.expand(rule)[2]
+                self.mark_stale(wd, rule, defaults)
+                wd.write("fastq/S1.fastq.gz", "not a gzip file\n")
+                shell, _, outputs, _ = wd.expand(rule)
+                clears = ['rm -rf -- "$outdir"\n']
+                if rule == "plot_mosdepth_amplicon_nanopore":
+                    clears.append('rm -f -- "$mqc"\n')
+                mutated = shell
+                for line in clears:
+                    self.assertIn(line, mutated, rule)
+                    mutated = mutated.replace(line, "", 1)
+                anchor = 'if [ "${#beds[@]}" -eq 0 ]; then'
+                self.assertIn(anchor, mutated, rule)
+                # Simulate reverting the clear to after the filtering loop
+                # (the previous buggy order).
+                mutated = mutated.replace(anchor, "".join(clears) + anchor, 1)
+                proc = self.run_custom(wd, mutated, env)
+                self.assertNotEqual(
+                    proc.returncode, 0,
+                    f"{rule}: corrupt fastq unexpectedly passed under mutation")
+                for out in self.abs_targets(wd, outputs):
+                    self.assertTrue(
+                        Path(out).exists(),
+                        f"{rule}: reverted clear order removed stale {out}")
+                self.assert_scratch_clean(tmpdir)
+
     def test_missing_input_fails_closed(self):
         for rule in RULES:
             with self.subTest(rule=rule):
                 root, wd, tmpdir, env = self.make_env(rule)
                 defaults = wd.expand(rule)[2]
                 self.mark_stale(wd, rule, defaults)
-                missing = self.missing_input_override(root, rule)
-                proc, _, outputs = self.run_rule(
-                    wd, rule, env, input_override=missing)
+                if rule == "get_nextclade_dataset":
+                    # The declared reference/genome.fa input is not consumed;
+                    # the dataset source is the real fail-closed input.
+                    proc, _, outputs = self.run_rule(
+                        wd, rule, env,
+                        config={"nextclade_dataset": str(root / "missing_dir")})
+                else:
+                    missing = self.missing_input_override(root, rule)
+                    proc, _, outputs = self.run_rule(
+                        wd, rule, env, input_override=missing)
                 self.assertNotEqual(proc.returncode, 0,
                                     f"{rule}: missing input unexpectedly passed")
                 for out in self.abs_targets(wd, outputs):
@@ -613,33 +781,49 @@ class WorkdirPathSweepTests(WorkdirPathSweepBase):
 
     def test_clear_guard_refuses_input_inside_output_and_mutation_disables(self):
         for rule in RULES:
-            with self.subTest(rule=rule):
-                root, wd, tmpdir, env = self.make_env(rule)
-                defaults = wd.expand(rule)[2]
-                outputs = [str(wd.root.resolve() / d) for d in defaults]
-                guard_path = self.guard_input(wd, rule, outputs)
-                self.prepare_guard_path(wd, rule, guard_path)
-                override = {0: [str(guard_path)]}
-                # Fixed shell refuses to clear an output containing the input.
-                proc, _, outs = self.run_rule(
-                    wd, rule, env, input_override=override)
-                self.assertNotEqual(proc.returncode, 0,
-                                    f"{rule}: guard did not refuse")
-                self.assertIn("refusing to clear output", proc.stderr, rule)
-                self.assertTrue(Path(guard_path).exists(),
-                                f"{rule}: guard path was removed")
-                # Disabling the guard makes the same run delete the input path.
-                shell, _inputs, _mouts, _cfg = wd.expand(
-                    rule, input_override=override)
-                mutated = shell.replace(
-                    "assert_not_input() {\n",
-                    "assert_not_input() {\n    return 0\n", 1)
-                self.assertNotEqual(mutated, shell, rule)
-                self.run_custom(wd, mutated, env)
-                self.assertFalse(
-                    Path(guard_path).exists(),
-                    f"{rule}: guard-disabled mutation did not clear {guard_path}")
-                self.assert_scratch_clean(tmpdir)
+            for out_idx in range(len(WORKFLOW_RULES[rule].get("output", []))):
+                with self.subTest(rule=rule, output_index=out_idx):
+                    root, wd, tmpdir, env = self.make_env(rule)
+                    defaults = wd.expand(rule)[2]
+                    outputs = [str(wd.root.resolve() / d) for d in defaults]
+                    cases = {
+                        idx: (input_idx, path)
+                        for idx, input_idx, path in self.guard_cases(
+                            rule, outputs)
+                    }
+                    input_idx, guard_path = cases[out_idx]
+                    self.prepare_guard_path(wd, rule, guard_path)
+                    original_bytes = Path(guard_path).read_bytes()
+                    override = {input_idx: [str(guard_path)]}
+                    # Fixed shell refuses to clear an output containing the input.
+                    proc, _, outs = self.run_rule(
+                        wd, rule, env, input_override=override)
+                    self.assertNotEqual(
+                        proc.returncode, 0,
+                        f"{rule} output[{out_idx}]: guard did not refuse")
+                    self.assertIn(
+                        "refusing to clear output", proc.stderr,
+                        f"{rule} output[{out_idx}]")
+                    self.assertTrue(
+                        Path(guard_path).exists(),
+                        f"{rule} output[{out_idx}]: guard path was removed")
+                    # Disabling the guard makes the same run delete or overwrite
+                    # the input path (a file output inside the input can be
+                    # recreated by the zero-input branch after clearing).
+                    shell, _inputs, _mouts, _cfg = wd.expand(
+                        rule, input_override=override)
+                    mutated = shell.replace(
+                        "assert_not_input() {\n",
+                        "assert_not_input() {\n    return 0\n", 1)
+                    self.assertNotEqual(mutated, shell, rule)
+                    self.run_custom(wd, mutated, env)
+                    mutated_guard = Path(guard_path)
+                    self.assertTrue(
+                        not mutated_guard.exists()
+                        or mutated_guard.read_bytes() != original_bytes,
+                        f"{rule} output[{out_idx}]: guard-disabled mutation "
+                        f"did not clear or replace {guard_path}")
+                    self.assert_scratch_clean(tmpdir)
 
 
 if __name__ == "__main__":

@@ -581,10 +581,13 @@ assert_not_input() {
 }
 in0=$(resolve_path "{input[0]}")
 out=$(resolve_path "{output[0]}")
+# input[0] (reference/genome.fa) is declared for workflow dependency
+# metadata but is not read by this dataset-only rule; do not require it to
+# exist (a pre-staged or downloaded dataset must succeed without it). Keep
+# the input-inside-output guard so clearing the output cannot delete it.
 assert_not_input "$out" "$in0"
 rm -rf -- "$out"
 mkdir -p -- "$(dirname "$out")"
-[ -s "$in0" ] || { echo "get_nextclade_dataset: missing/empty reference {input[0]}" 1>&2; exit 1; }
 tmp_parent=$(mktemp -d "${TMPDIR:-/tmp}/get_nextclade_dataset.XXXXXX")
 cleanup_scratch() { rm -rf -- "$tmp_parent"; }
 trap cleanup_scratch EXIT
@@ -3111,10 +3114,22 @@ outdir=$(resolve_path "{output[0]}")
 outtsv=$(resolve_path "{output[1]}")
 in1=$(resolve_path "{input[1]}")
 in2=$(resolve_path "{input[2]}")
-shopt -s nullglob
-consensus=( {input[0]} )
-shopt -u nullglob
+glob_matches() {
+    case "$1" in
+        *"*"*|*"?"*|*"["*)
+            compgen -G "$1" | LC_ALL=C sort
+            ;;
+        *)
+            printf '%s\n' "$1"
+            ;;
+    esac
+}
+consensus=()
+while IFS= read -r f; do
+    consensus+=("$f")
+done < <(glob_matches "{input[0]}")
 assert_not_input "$outdir" "${consensus[@]+"${consensus[@]}"}" "$in1" "$in2"
+assert_not_input "$outtsv" "${consensus[@]+"${consensus[@]}"}" "$in1" "$in2"
 rm -rf -- "$outdir"
 rm -f -- "$outtsv"
 if [ "${#consensus[@]}" -eq 0 ]; then
@@ -4606,9 +4621,20 @@ assert_not_input() {
 }
 outdir=$(resolve_path "{output[0]}")
 outtsv=$(resolve_path "{output[1]}")
-shopt -s nullglob
-inputs=( {input[0]} )
-shopt -u nullglob
+glob_matches() {
+    case "$1" in
+        *"*"*|*"?"*|*"["*)
+            compgen -G "$1" | LC_ALL=C sort
+            ;;
+        *)
+            printf '%s\n' "$1"
+            ;;
+    esac
+}
+inputs=()
+while IFS= read -r f; do
+    inputs+=("$f")
+done < <(glob_matches "{input[0]}")
 assert_not_input "$outdir" "${inputs[@]+"${inputs[@]}"}" "{input[1]}" "{input[2]}"
 assert_not_input "$outtsv" "${inputs[@]+"${inputs[@]}"}" "{input[1]}" "{input[2]}"
 rm -rf -- "$outdir" "$outtsv"
@@ -5017,9 +5043,20 @@ assert_not_input() {
 }
 outdir=$(resolve_path "{output[0]}")
 outtsv=$(resolve_path "{output[1]}")
-shopt -s nullglob
-inputs=( {input[0]} )
-shopt -u nullglob
+glob_matches() {
+    case "$1" in
+        *"*"*|*"?"*|*"["*)
+            compgen -G "$1" | LC_ALL=C sort
+            ;;
+        *)
+            printf '%s\n' "$1"
+            ;;
+    esac
+}
+inputs=()
+while IFS= read -r f; do
+    inputs+=("$f")
+done < <(glob_matches "{input[0]}")
 assert_not_input "$outdir" "${inputs[@]+"${inputs[@]}"}" "{input[1]}" "{input[2]}"
 assert_not_input "$outtsv" "${inputs[@]+"${inputs[@]}"}" "{input[1]}" "{input[2]}"
 rm -rf -- "$outdir" "$outtsv"
@@ -5348,9 +5385,20 @@ assert_not_input() {
 }
 outdir=$(resolve_path "{output[0]}")
 outtsv=$(resolve_path "{output[1]}")
-shopt -s nullglob
-inputs=( {input[0]} )
-shopt -u nullglob
+glob_matches() {
+    case "$1" in
+        *"*"*|*"?"*|*"["*)
+            compgen -G "$1" | LC_ALL=C sort
+            ;;
+        *)
+            printf '%s\n' "$1"
+            ;;
+    esac
+}
+inputs=()
+while IFS= read -r f; do
+    inputs+=("$f")
+done < <(glob_matches "{input[0]}")
 assert_not_input "$outdir" "${inputs[@]+"${inputs[@]}"}" "{input[1]}" "{input[2]}"
 assert_not_input "$outtsv" "${inputs[@]+"${inputs[@]}"}" "{input[1]}" "{input[2]}"
 rm -rf -- "$outdir" "$outtsv"
@@ -6306,9 +6354,26 @@ assert_not_input() {
 }
 outdir=$(resolve_path "{output[0]}")
 script=$(resolve_path "{input[1]}")
-shopt -s nullglob
-all_beds=( {input[0]} )
-shopt -u nullglob
+glob_matches() {
+    case "$1" in
+        *"*"*|*"?"*|*"["*)
+            compgen -G "$1" | LC_ALL=C sort
+            ;;
+        *)
+            printf '%s\n' "$1"
+            ;;
+    esac
+}
+all_beds=()
+while IFS= read -r f; do
+    all_beds+=("$f")
+done < <(glob_matches "{input[0]}")
+# Guard all declared outputs before clearing, and clear stale outputs before
+# reading any input content (flagstat/fastq/gzip failures must not leave a
+# previous run's outputs published).
+assert_not_input "$outdir" "${all_beds[@]+"${all_beds[@]}"}" "$script"
+rm -rf -- "$outdir"
+[ -s "$script" ] || { echo "plot_mosdepth_genome_nanopore: missing/empty plot script {input[1]}" 1>&2; exit 1; }
 # Mirror the upstream nanopore channel: consume only regions from currently
 # selected samples that pass min_mapped_reads (filtered primertrimmed BAM
 # flagstat) and min_guppyplex_reads (fastq record count); stale/unselected/
@@ -6337,9 +6402,6 @@ if [ "${#all_beds[@]}" -gt 0 ]; then
         fi
     done
 fi
-assert_not_input "$outdir" "${all_beds[@]+"${all_beds[@]}"}" "$script"
-rm -rf -- "$outdir"
-[ -s "$script" ] || { echo "plot_mosdepth_genome_nanopore: missing/empty plot script {input[1]}" 1>&2; exit 1; }
 if [ "${#beds[@]}" -eq 0 ]; then
     echo "plot_mosdepth_genome_nanopore: no reference regions inputs; upstream channel would be empty" 1>&2
     mkdir -p -- "$outdir"
@@ -6446,9 +6508,28 @@ assert_not_input() {
 outdir=$(resolve_path "{output[1]}")
 mqc=$(resolve_path "{output[0]}")
 script=$(resolve_path "{input[1]}")
-shopt -s nullglob
-all_beds=( {input[0]} )
-shopt -u nullglob
+glob_matches() {
+    case "$1" in
+        *"*"*|*"?"*|*"["*)
+            compgen -G "$1" | LC_ALL=C sort
+            ;;
+        *)
+            printf '%s\n' "$1"
+            ;;
+    esac
+}
+all_beds=()
+while IFS= read -r f; do
+    all_beds+=("$f")
+done < <(glob_matches "{input[0]}")
+# Guard all declared outputs before clearing, and clear stale outputs before
+# reading any input content (flagstat/fastq/gzip failures must not leave a
+# previous run's outputs published).
+assert_not_input "$outdir" "${all_beds[@]+"${all_beds[@]}"}" "$script"
+assert_not_input "$mqc" "${all_beds[@]+"${all_beds[@]}"}" "$script"
+rm -rf -- "$outdir"
+rm -f -- "$mqc"
+[ -s "$script" ] || { echo "plot_mosdepth_amplicon_nanopore: missing/empty plot script {input[1]}" 1>&2; exit 1; }
 # Mirror the upstream nanopore channel: consume only regions from currently
 # selected samples that pass min_mapped_reads (filtered primertrimmed BAM
 # flagstat) and min_guppyplex_reads (fastq record count); stale/unselected/
@@ -6477,11 +6558,6 @@ if [ "${#all_beds[@]}" -gt 0 ]; then
         fi
     done
 fi
-assert_not_input "$outdir" "${all_beds[@]+"${all_beds[@]}"}" "$script"
-assert_not_input "$mqc" "${all_beds[@]+"${all_beds[@]}"}" "$script"
-rm -rf -- "$outdir"
-rm -f -- "$mqc"
-[ -s "$script" ] || { echo "plot_mosdepth_amplicon_nanopore: missing/empty plot script {input[1]}" 1>&2; exit 1; }
 if [ "${#beds[@]}" -eq 0 ]; then
     echo "plot_mosdepth_amplicon_nanopore: no amplicon regions inputs; upstream channel would be empty" 1>&2
     mkdir -p -- "$outdir" "$(dirname "$mqc")"

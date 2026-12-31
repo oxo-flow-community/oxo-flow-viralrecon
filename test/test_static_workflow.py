@@ -622,7 +622,7 @@ class BranchCoverageGuardTests(unittest.TestCase):
                     if line.startswith("mv ")), name)
             # Input/output paths may be absolute (config.raw_dir, --arg
             # overrides); never blindly prefix them with $wd.
-            self.assertNotIn("$wd/{", shell, name)
+            self.assertIsNone(self.WD_PREFIX_RE.search(shell), name)
             path_rules = {
                 "fastqc_raw", "fastp", "fastqc_trim", "snpeff_ann",
                 "nextclade", "fastqc_primers", "assemble_spades",
@@ -682,28 +682,61 @@ class BranchCoverageGuardTests(unittest.TestCase):
         "plot_mosdepth_genome_nanopore", "plot_mosdepth_amplicon_nanopore",
     )
 
+    GLOB_INPUT_RULES = (
+        "quast_consensus", "quast_assembly", "quast_assembly_unicycler",
+        "quast_assembly_minia", "plot_mosdepth_genome_nanopore",
+        "plot_mosdepth_amplicon_nanopore",
+    )
+
+    # Catch the historical $wd placeholder prefix in literal, quoted and
+    # braced forms: $wd/{, "$wd"/{, ${wd}/{, "${wd}"/{, and $PWD variants.
+    WD_PREFIX_RE = re.compile(
+        r"""(\$\{?(?:wd|PWD)\}?)[\"']?/\{""")
+
     def _assert_no_wd_prefixed_placeholders(self, rules):
         for name, rule in rules.items():
             shell = rule.get("shell", "")
-            self.assertNotIn("$wd/{", shell, name)
-            self.assertNotIn("$PWD/{", shell, name)
+            match = self.WD_PREFIX_RE.search(shell)
+            self.assertIsNone(
+                match, f"{name}: {match.group(0) if match else ''}")
 
     def test_no_rule_prefixes_placeholder_paths_with_wd(self):
         self._assert_no_wd_prefixed_placeholders(RULES)
-        self.assertEqual(WORKFLOW_TEXT.count("$wd/{"), 0)
-        self.assertEqual(WORKFLOW_TEXT.count("$PWD/{"), 0)
+        self.assertIsNone(self.WD_PREFIX_RE.search(WORKFLOW_TEXT))
+
+    def test_glob_input_rules_expand_patterns_space_safely(self):
+        for name in self.GLOB_INPUT_RULES:
+            shell = RULES[name]["shell"]
+            self.assertIn("glob_matches() {", shell, name)
+            self.assertIn('compgen -G "$1"', shell, name)
+            self.assertIn('glob_matches "{input[0]}"', shell, name)
+            self.assertNotRegex(shell, r'\(\s*\{input\[0\]\}\s*\)', name)
 
     def test_wd_prefix_mutation_is_detected_for_whole_class(self):
         self.assertEqual(len(self.WD_PREFIXED_RULES), 18)
-        for name in self.WD_PREFIXED_RULES:
-            shell = RULES[name]["shell"]
-            self.assertIn('"{output[0]}"', shell, name)
-            mutated = shell.replace('"{output[0]}"', '"$wd/{output[0]}"', 1)
-            self.assertNotEqual(mutated, shell, name)
-            mutated_rules = dict(RULES)
-            mutated_rules[name] = dict(RULES[name], shell=mutated)
-            with self.assertRaises(AssertionError, msg=name):
-                self._assert_no_wd_prefixed_placeholders(mutated_rules)
+        # Exercise literal, quoted, $PWD and braced mutation forms across the
+        # whole class so the regex-based guard cannot regress to a literal
+        # substring check.
+        variants = (
+            '"$wd/{output[0]}"',
+            '"$PWD/{output[0]}"',
+            '"$wd"/{output[0]}"',
+            '"$PWD"/{output[0]}"',
+            '${wd}/{output[0]}',
+            '"${wd}"/{output[0]}',
+            '"${PWD}"/{output[0]}',
+        )
+        for variant in variants:
+            for name in self.WD_PREFIXED_RULES:
+                shell = RULES[name]["shell"]
+                self.assertIn('"{output[0]}"', shell, name)
+                mutated = shell.replace('"{output[0]}"', variant, 1)
+                self.assertNotEqual(mutated, shell, name)
+                mutated_rules = dict(RULES)
+                mutated_rules[name] = dict(RULES[name], shell=mutated)
+                with self.assertRaises(
+                        AssertionError, msg=f"{name}: {variant}"):
+                    self._assert_no_wd_prefixed_placeholders(mutated_rules)
         # Mutation of the shared helper/call style: a single phase-3 shell
         # reverted to the historical $wd prefix must fail the global guard.
         shell = RULES["nextclade"]["shell"]
