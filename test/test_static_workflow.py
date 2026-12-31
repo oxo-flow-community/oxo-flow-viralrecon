@@ -493,6 +493,16 @@ class BranchCoverageGuardTests(unittest.TestCase):
         "plot_base_density",
     )
 
+    PHASE3_RULES = (
+        "cat_fastq", "fastqc_raw", "fastp", "fastqc_trim", "kraken2",
+        "mosdepth_genome", "mosdepth_amplicon", "freyja_variants",
+        "freyja_variants_wgs", "freyja_update", "snpeff_ann",
+        "snpsift_extract", "pangolin", "pangolin_run_updated", "nextclade",
+        "fastqc_primers", "assemble_spades", "assemble_unicycler",
+        "assemble_minia", "barcode_qc_manifest", "pycoqc", "nanoplot",
+        "bcftools_stats_nanopore", "freyja_variants_nanopore",
+    )
+
     @classmethod
     def reference_text(cls):
         # Textual reference check only (never proof of executed coverage).
@@ -581,6 +591,115 @@ class BranchCoverageGuardTests(unittest.TestCase):
             mutated_rules[name] = dict(RULES[name], shell=mutated)
             with self.assertRaises(AssertionError, msg=name):
                 self._assert_phase2_rule_guards(mutated_rules, (name,))
+
+    def _assert_phase3_rule_guards(self, rules, names):
+        for name in names:
+            shell = rules[name]["shell"]
+            lines = [line.strip() for line in shell.splitlines()]
+            self.assertIn("set -euo pipefail", shell, name)
+            self.assertNotIn("|| true", shell, name)
+            self.assertNotIn("\\x28", shell, name)
+            self.assertIn(
+                f'mktemp -d "${{TMPDIR:-/tmp}}/{name}', shell, name)
+            self.assertIn('cleanup_scratch() { rm -rf -- "$tmp"; }', shell, name)
+            self.assertIn("trap cleanup_scratch EXIT", shell, name)
+            clear_lines = [line for line in lines
+                           if line.startswith("rm -f -- ")]
+            self.assertEqual(len(clear_lines), 1, name)
+            clear_line = clear_lines[0]
+            for idx in range(len(rules[name]["output"])):
+                self.assertIn(f"{{output[{idx}]}}", clear_line, name)
+            guard_idx = next(
+                (i for i, line in enumerate(lines)
+                 if f'|| {{ echo "{name}:' in line), None)
+            self.assertIsNotNone(guard_idx, f"{name}: no fail-closed guard")
+            publish = [i for i, line in enumerate(lines)
+                       if line.startswith("mv -- ") and "{output[" in line]
+            self.assertTrue(publish, f"{name}: no output publish")
+            self.assertGreater(min(publish), guard_idx, name)
+            self.assertTrue(
+                all(line.startswith("mv -- ") for line in lines
+                    if line.startswith("mv ")), name)
+            # Input/output paths may be absolute (config.raw_dir, --arg
+            # overrides); never blindly prefix them with $wd.
+            self.assertNotIn("$wd/{", shell, name)
+            path_rules = {
+                "fastqc_raw", "fastp", "fastqc_trim", "snpeff_ann",
+                "nextclade", "fastqc_primers", "assemble_spades",
+                "assemble_unicycler", "assemble_minia",
+            }
+            if name in path_rules:
+                self.assertIn("resolve_path() {", shell, name)
+                self.assertIn('case "$1" in', shell, name)
+                self.assertIn('in0=$(resolve_path "{input[0]}")', shell, name)
+            if name == "fastp":
+                # fastp legitimately emits 0-byte gzip outputs when no reads
+                # pass/write; require presence and validate only non-empty.
+                self.assertIn('[ -f "$tmp/$f" ]', shell, name)
+                self.assertIn('if [ -s "$tmp/$f" ]; then', shell, name)
+            if name == "snpeff_ann":
+                # Upstream snpEff summary is an HTML fragment (no <html>).
+                self.assertIn("grep -qi 'snpEff'", shell, name)
+                self.assertNotIn("grep -qi '<html'", shell, name)
+            if name == "cat_fastq":
+                self.assertIn("[ $((n % 4)) -eq 0 ]", shell, name)
+            if name in ("assemble_spades", "assemble_unicycler",
+                        "assemble_minia"):
+                self.assertNotIn("$wd/.tmp", shell, name)
+                self.assertIn('cd "$tmp" || exit 1', shell, name)
+            if name in ("pangolin", "pangolin_run_updated"):
+                self.assertIn('export XDG_CACHE_HOME="$tmp/xdg_cache"', shell, name)
+                self.assertIn('mkdir -p "$XDG_CACHE_HOME"', shell, name)
+                self.assertNotIn("/tmp/.cache", shell, name)
+            code = "\n".join(line for line in lines
+                             if not line.startswith("#"))
+            if name == "pycoqc":
+                self.assertNotIn("--json_output", code)
+                self.assertIn("--json_outfile", code)
+            if name == "nanoplot":
+                for bad in ("--N ", "--drop-outs", "--maxlength", "--tsv_stats"):
+                    self.assertNotIn(bad, code, name)
+                self.assertIn("--fastq", code)
+                self.assertIn("--outdir", code)
+                self.assertIn("--threads", code)
+            if name == "barcode_qc_manifest":
+                self.assertIn('if [ "$count" -ge {config.min_barcode_reads} ]; then',
+                              shell)
+                self.assertIn("FNR > 1 && $2 !~ /^[0-9]+$/", shell)
+                self.assertIsNone(
+                    re.search(r"(?<!F)NR > 1 && \$2 !~ /^[0-9]+$/", shell))
+
+    def test_phase3_rules_use_scratch_traps_and_fail_closed_guards(self):
+        self.assertEqual(len(self.PHASE3_RULES), 24)
+        self._assert_phase3_rule_guards(RULES, self.PHASE3_RULES)
+
+    def test_phase3_guard_removal_mutations_break_checks(self):
+        for name in self.PHASE3_RULES:
+            shell = RULES[name]["shell"]
+            guard_lines = [line for line in shell.splitlines(keepends=True)
+                           if f'|| {{ echo "{name}:' in line]
+            self.assertTrue(guard_lines, name)
+            mutated = "".join(
+                ":\n" if line in guard_lines else line
+                for line in shell.splitlines(keepends=True)
+            )
+            mutated_rules = dict(RULES)
+            mutated_rules[name] = dict(RULES[name], shell=mutated)
+            with self.assertRaises(AssertionError, msg=name):
+                self._assert_phase3_rule_guards(mutated_rules, (name,))
+
+    def test_phase3_clear_line_removal_mutations_break_checks(self):
+        for name in self.PHASE3_RULES:
+            shell = RULES[name]["shell"]
+            clear = [line for line in shell.splitlines(keepends=True)
+                     if line.startswith("rm -f -- ")]
+            self.assertEqual(len(clear), 1, name)
+            mutated = shell.replace(clear[0], ":\n", 1)
+            self.assertNotEqual(mutated, shell, name)
+            mutated_rules = dict(RULES)
+            mutated_rules[name] = dict(RULES[name], shell=mutated)
+            with self.assertRaises(AssertionError, msg=name):
+                self._assert_phase3_rule_guards(mutated_rules, (name,))
 
     def test_directory_cleanup_uses_declared_outputs_and_guards_input(self):
         for name in ("untar_kraken2_db", "kraken2_build",
@@ -695,7 +814,7 @@ class UsabilityDocumentationTests(unittest.TestCase):
             and "EXIT" in rule.get("shell", "")
         )
         self.assertEqual(strict, len(RULES))
-        self.assertEqual(scratch, 68)
+        self.assertEqual(scratch, 88)
         flat_readme = re.sub(r"\s+", " ", README)
         self.assertIn(
             f"{scratch} of {len(RULES)} use per-run `mktemp -d` scratch with an `EXIT` trap",

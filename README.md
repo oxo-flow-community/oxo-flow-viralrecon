@@ -516,12 +516,26 @@ versions for the default path; user-visible differences are summarized here:
   placeholder artifacts (`: > {sample}.scaffolds.fa`) stand in where upstream
   would drop an empty assembly; fail-mapped reporting
   (`fail_mapped_reads_mqc.tsv` / `fail_mapped_samples_mqc.tsv`) is emitted by
-  the MultiQC rule. All 104 rule shells use strict `set -euo pipefail`; 68 of
-  104 use per-run `mktemp -d` scratch with an `EXIT` trap (the remaining 36 do
+  the MultiQC rule. All 104 rule shells use strict `set -euo pipefail`; 88 of
+  104 use per-run `mktemp -d` scratch with an `EXIT` trap (the remaining 16 do
   not use a per-run scratch directory), and in-place compression uses
-  overwrite-safe `gzip -f`/`pigz -f`. Reference index/annotation/database and
-  assembly-QC rules clear stale outputs, stage into per-run scratch, and
-  validate tool outputs fail-closed before publishing.
+  overwrite-safe `gzip -f`/`pigz -f`. Reference index/annotation/database,
+  gated-read, assembly, and assembly-QC rules clear stale outputs, stage into
+  per-run scratch, and validate tool outputs fail-closed before publishing.
+  The gated phase-3 shells also correct upstream CLI/contract mismatches:
+  pycoQC uses `--json_outfile`, NanoPlot uses `--fastq`/`--outdir`/`--threads`,
+  unassigned barcodes are reported at `>= min_barcode_reads`, `cat_fastq`
+  requires each FASTQ's line count to be divisible by 4 (a line-count block
+  check, not full `@`/`+` record-structure validation) while accepting a
+  valid zero-record gzip, `fastp` accepts its legitimate 0-byte outputs when
+  no reads are written (validating gzip whenever non-empty), `snpeff_ann`
+  accepts the upstream HTML-fragment summary (no `<html>` wrapper), and
+  absolute input paths such as `--arg raw_dir=/data/project/reads` are
+  preserved rather than prefixed with the working directory. That absolute
+  path sweep covers the 24 phase-3 rules; 18 non-phase-3 rules still use
+  `$wd/{...}` placeholders. `freyja_update` publishes only its three declared
+  database outputs, discarding upstream extra files with the per-run scratch
+  directory.
 
 ## Test
 
