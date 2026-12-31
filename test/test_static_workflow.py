@@ -398,15 +398,15 @@ class WorkflowStructureTests(unittest.TestCase):
             self.assertIn("trap", shell, name)
             self.assertIn("exit 1", shell, name)
             if name == "quast_consensus":
-                self.assertIn('rm -rf "$outdir"', shell)
+                self.assertIn('rm -rf -- "$outdir"', shell)
             else:
                 self.assertRegex(shell, r"rm -f .*\{output\[0\]\}", name)
         for name in ("plasmidid", "plasmidid_unicycler", "plasmidid_minia"):
             shell = RULES[name]["shell"]
-            self.assertIn('rm -rf "$out"', shell, name)
+            self.assertIn('rm -rf -- "$out"', shell, name)
             self.assertIn("plasmidID produced no output directory", shell, name)
         nxt = RULES["get_nextclade_dataset"]["shell"]
-        self.assertIn('rm -rf "$out"', nxt)
+        self.assertIn('rm -rf -- "$out"', nxt)
         self.assertIn("mktemp -d", nxt)
         self.assertIn("produced no dataset", nxt)
         self.assertIn("--output-dir \"$tmp\"", nxt)
@@ -464,22 +464,22 @@ class BranchCoverageGuardTests(unittest.TestCase):
         "prepare_genome": 'rm -f -- "{output[0]}" "{output[1]}"',
         "build_snpeff_db": 'rm -rf -- "{output[0]}" "{output[1]}"',
         "make_blast_db": 'rm -rf -- "$root/reference/blastdb"',
-        "bandage": 'rm -f -- "$wd/{output[0]}" "$wd/{output[1]}"',
+        "bandage": 'rm -f -- "{output[0]}" "{output[1]}"',
         "bandage_unicycler":
-            'rm -f -- "$wd/{output[0]}" "$wd/{output[1]}"',
+            'rm -f -- "{output[0]}" "{output[1]}"',
         "quast_assembly": 'rm -rf -- "$outdir" "$outtsv"',
         "quast_assembly_unicycler":
             'rm -rf -- "$outdir" "$outtsv"',
         "quast_assembly_minia": 'rm -rf -- "$outdir" "$outtsv"',
         "abacas":
-            'rm -f -- "$wd/{output[0]}" "$wd/{output[1]}" '
-            '"$wd/{output[2]}" "$wd/{output[3]}" "$wd/{output[4]}"',
+            'rm -f -- "{output[0]}" "{output[1]}" '
+            '"{output[2]}" "{output[3]}" "{output[4]}"',
         "abacas_unicycler":
-            'rm -f -- "$wd/{output[0]}" "$wd/{output[1]}" '
-            '"$wd/{output[2]}" "$wd/{output[3]}" "$wd/{output[4]}"',
+            'rm -f -- "{output[0]}" "{output[1]}" '
+            '"{output[2]}" "{output[3]}" "{output[4]}"',
         "abacas_minia":
-            'rm -f -- "$wd/{output[0]}" "$wd/{output[1]}" '
-            '"$wd/{output[2]}" "$wd/{output[3]}" "$wd/{output[4]}"',
+            'rm -f -- "{output[0]}" "{output[1]}" '
+            '"{output[2]}" "{output[3]}" "{output[4]}"',
         "plot_base_density":
             'rm -f -- "{output[0]}" "{output[1]}" "{output[2]}" '
             '"{output[3]}"',
@@ -622,7 +622,7 @@ class BranchCoverageGuardTests(unittest.TestCase):
                     if line.startswith("mv ")), name)
             # Input/output paths may be absolute (config.raw_dir, --arg
             # overrides); never blindly prefix them with $wd.
-            self.assertNotIn("$wd/{", shell, name)
+            self.assertIsNone(self.WD_PREFIX_RE.search(shell), name)
             path_rules = {
                 "fastqc_raw", "fastp", "fastqc_trim", "snpeff_ann",
                 "nextclade", "fastqc_primers", "assemble_spades",
@@ -672,6 +672,80 @@ class BranchCoverageGuardTests(unittest.TestCase):
     def test_phase3_rules_use_scratch_traps_and_fail_closed_guards(self):
         self.assertEqual(len(self.PHASE3_RULES), 24)
         self._assert_phase3_rule_guards(RULES, self.PHASE3_RULES)
+
+    WD_PREFIXED_RULES = (
+        "get_nextclade_dataset", "quast_consensus", "bandage",
+        "bandage_unicycler", "blast_assembly", "blast_assembly_unicycler",
+        "blast_assembly_minia", "quast_assembly", "quast_assembly_unicycler",
+        "quast_assembly_minia", "abacas", "abacas_unicycler", "abacas_minia",
+        "plasmidid", "plasmidid_unicycler", "plasmidid_minia",
+        "plot_mosdepth_genome_nanopore", "plot_mosdepth_amplicon_nanopore",
+    )
+
+    GLOB_INPUT_RULES = (
+        "quast_consensus", "quast_assembly", "quast_assembly_unicycler",
+        "quast_assembly_minia", "plot_mosdepth_genome_nanopore",
+        "plot_mosdepth_amplicon_nanopore",
+    )
+
+    # Catch the historical $wd placeholder prefix in literal, quoted and
+    # braced forms: $wd/{, "$wd"/{, ${wd}/{, "${wd}"/{, and $PWD variants.
+    WD_PREFIX_RE = re.compile(
+        r"""(\$\{?(?:wd|PWD)\}?)[\"']?/\{""")
+
+    def _assert_no_wd_prefixed_placeholders(self, rules):
+        for name, rule in rules.items():
+            shell = rule.get("shell", "")
+            match = self.WD_PREFIX_RE.search(shell)
+            self.assertIsNone(
+                match, f"{name}: {match.group(0) if match else ''}")
+
+    def test_no_rule_prefixes_placeholder_paths_with_wd(self):
+        self._assert_no_wd_prefixed_placeholders(RULES)
+        self.assertIsNone(self.WD_PREFIX_RE.search(WORKFLOW_TEXT))
+
+    def test_glob_input_rules_expand_patterns_space_safely(self):
+        for name in self.GLOB_INPUT_RULES:
+            shell = RULES[name]["shell"]
+            self.assertIn("glob_matches() {", shell, name)
+            self.assertIn('compgen -G "$1"', shell, name)
+            self.assertIn('glob_matches "{input[0]}"', shell, name)
+            self.assertNotRegex(shell, r'\(\s*\{input\[0\]\}\s*\)', name)
+
+    def test_wd_prefix_mutation_is_detected_for_whole_class(self):
+        self.assertEqual(len(self.WD_PREFIXED_RULES), 18)
+        # Exercise literal, quoted, $PWD and braced mutation forms across the
+        # whole class so the regex-based guard cannot regress to a literal
+        # substring check.
+        variants = (
+            '"$wd/{output[0]}"',
+            '"$PWD/{output[0]}"',
+            '"$wd"/{output[0]}"',
+            '"$PWD"/{output[0]}"',
+            '${wd}/{output[0]}',
+            '"${wd}"/{output[0]}',
+            '"${PWD}"/{output[0]}',
+        )
+        for variant in variants:
+            for name in self.WD_PREFIXED_RULES:
+                shell = RULES[name]["shell"]
+                self.assertIn('"{output[0]}"', shell, name)
+                mutated = shell.replace('"{output[0]}"', variant, 1)
+                self.assertNotEqual(mutated, shell, name)
+                mutated_rules = dict(RULES)
+                mutated_rules[name] = dict(RULES[name], shell=mutated)
+                with self.assertRaises(
+                        AssertionError, msg=f"{name}: {variant}"):
+                    self._assert_no_wd_prefixed_placeholders(mutated_rules)
+        # Mutation of the shared helper/call style: a single phase-3 shell
+        # reverted to the historical $wd prefix must fail the global guard.
+        shell = RULES["nextclade"]["shell"]
+        mutated = shell.replace('"{input[0]}"', '"$wd/{input[0]}"', 1)
+        self.assertNotEqual(mutated, shell)
+        mutated_rules = dict(RULES)
+        mutated_rules["nextclade"] = dict(RULES["nextclade"], shell=mutated)
+        with self.assertRaises(AssertionError):
+            self._assert_no_wd_prefixed_placeholders(mutated_rules)
 
     def test_phase3_guard_removal_mutations_break_checks(self):
         for name in self.PHASE3_RULES:

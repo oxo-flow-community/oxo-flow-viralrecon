@@ -864,6 +864,12 @@ class QuastAssemblyTests(Phase2Base):
          "assembly/minia/quast.minia"),
     )
 
+    def assert_scratch_clean(self, rel=None):
+        super().assert_scratch_clean(rel)
+        if rel is None:
+            # scratch now lives under TMPDIR, not a workdir .tmp directory
+            self.assert_no_path(".tmp")
+
     def _setup(self, rule, indir, suffix, gz, outbase):
         self.py_stub("quast.py", QUAST_STUB)
         text1 = ">c1\nACGTACGT\n>c2\nTTTT\n"
@@ -926,7 +932,7 @@ class QuastAssemblyTests(Phase2Base):
                 expect = (["S1.scaffolds.fa", "S2.scaffolds.fa"] if gz
                           else ["S1.contigs.fa", "S2.contigs.fa"])
                 self.assertEqual(names, expect)
-                self.assert_scratch_clean(".tmp")
+                self.assert_scratch_clean()
 
     def test_rerun_removes_stale_files_and_replaces_report(self):
         for rule, indir, suffix, gz, outbase in self.CASES:
@@ -961,7 +967,7 @@ class QuastAssemblyTests(Phase2Base):
                         self.assertIn(msg, proc.stderr)
                     self.assert_no_path(outbase)
                     self.assert_no_path(f"{outbase}.tsv")
-                    self.assert_scratch_clean(".tmp")
+                    self.assert_scratch_clean()
 
     def test_missing_and_corrupt_inputs_fail_before_quast(self):
         for rule, indir, suffix, gz, outbase in self.CASES:
@@ -978,7 +984,7 @@ class QuastAssemblyTests(Phase2Base):
                 self.assert_no_path(outbase)
                 self.assert_no_path(f"{outbase}.tsv")
                 self.assertFalse(log.exists(), "stub should not have been called")
-                self.assert_scratch_clean(".tmp")
+                self.assert_scratch_clean()
             if gz:
                 with self.subTest(rule=rule, case="corrupt_gzip"):
                     self.reset()
@@ -990,7 +996,7 @@ class QuastAssemblyTests(Phase2Base):
                     self.assert_no_path(outbase)
                     self.assert_no_path(f"{outbase}.tsv")
                     self.assertFalse(log.exists())
-                    self.assert_scratch_clean(".tmp")
+                    self.assert_scratch_clean()
 
     def test_single_empty_assembly_fails_after_quast(self):
         for rule, indir, suffix, gz, outbase in self.CASES:
@@ -1018,7 +1024,7 @@ class QuastAssemblyTests(Phase2Base):
                 self.assertEqual(len(inputs), 1)
                 self.assertTrue(inputs[0].endswith(
                     "S1.scaffolds.fa" if gz else "S1.contigs.fa"), inputs)
-                self.assert_scratch_clean(".tmp")
+                self.assert_scratch_clean()
 
     def test_multi_sample_one_empty_publishes_only_valid_report(self):
         for rule, indir, suffix, gz, outbase in self.CASES:
@@ -1057,7 +1063,7 @@ class QuastAssemblyTests(Phase2Base):
                 self.assert_no_path(f"{outbase}/stale.extra")
                 self.assertEqual(self.wd.read(f"{outbase}.tsv"), expected)
                 self.assertEqual(self.wd.read(f"{outbase}/report.tsv"), expected)
-                self.assert_scratch_clean(".tmp")
+                self.assert_scratch_clean()
 
     def test_stale_clear_mutation_leaves_stale_on_failure(self):
         for rule, indir, suffix, gz, outbase in self.CASES:
@@ -1143,7 +1149,24 @@ class AbacasTests(Phase2Base):
                     self.assertNotIn("STALE", self.wd.read(out), out)
                 self.assertEqual(self.wd.read(outputs[0]),
                                  "c1\t0\t10\nc2\t10\t20\n")
-                abs_query = str((self.wd.root / query_rel).resolve())
+                calls = [json.loads(line) for line in log.read_text().splitlines()]
+                self.assertEqual(len(calls), 1)
+                args = calls[0]["args"]
+                query_arg = os.path.realpath(args[args.index("-q") + 1])
+                if rule == "abacas_minia":
+                    abs_query = str((self.wd.root / query_rel).resolve())
+                    self.assertEqual(query_arg, os.path.realpath(abs_query))
+                else:
+                    # Decompressed query must live in the per-run TMPDIR
+                    # scratch directory, never beside the inputs or in the
+                    # workdir root, and the TMPDIR must be empty after EXIT.
+                    self.assertTrue(query_arg.startswith(
+                        os.path.realpath(self.tmpdir) + os.sep), query_arg)
+                    self.assertEqual(os.path.basename(query_arg),
+                                     os.path.basename(query_rel))
+                    self.assertFalse((self.wd.root / query_rel).exists())
+                    self.assertFalse((self.wd.root / os.path.basename(query_rel)).exists())
+                    abs_query = query_arg
                 delta = self.wd.read(outputs[1]).splitlines()
                 self.assertEqual(delta[0].split(" ", 1)[0], "REF")
                 self.assertEqual(os.path.realpath(delta[0].split(" ", 1)[1]),
@@ -1155,13 +1178,9 @@ class AbacasTests(Phase2Base):
                 self.assertEqual(os.path.realpath(filtered.split(" ", 1)[1]), abs_query)
                 self.assertIn("TILING\t2", self.wd.read(outputs[3]))
                 self.assertEqual(self.wd.read(outputs[4]), "unused\t0\n")
-                calls = [json.loads(line) for line in log.read_text().splitlines()]
-                self.assertEqual(len(calls), 1)
-                args = calls[0]["args"]
                 self.assertEqual(os.path.realpath(args[args.index("-r") + 1]),
                                  os.path.realpath(self.wd.root / "reference/genome.fa"))
-                self.assertEqual(os.path.realpath(args[args.index("-q") + 1]),
-                                 abs_query)
+                self.assertEqual(query_arg, abs_query)
                 self.assertEqual(args[args.index("-o") + 1], "S1.abacas")
                 self.assertIn("-m", args)
                 self.assertEqual(args[args.index("-p") + 1], "nucmer")

@@ -943,6 +943,28 @@ class NextcladeAuditTests(G2Base):
         self.assertNotEqual(proc.returncode, 0)
         self.assertFalse(wd.exists(outputs[0]))
 
+    def test_dataset_only_run_does_not_require_reference_genome(self):
+        # The declared reference/genome.fa input is graph metadata, not read
+        # by this rule; pre-staged and downloaded datasets must work even if
+        # the reference is absent or empty.
+        for case, config in (
+            ("prestaged-missing", {"nextclade_dataset": "staged"}),
+            ("prestaged-empty", {"nextclade_dataset": "staged"}),
+            ("download-missing", None),
+        ):
+            with self.subTest(case=case):
+                wd = self.new_wd(("nextclade", NEXTCLADE_STUB))
+                wd.write("staged/genome.fasta", ">a\nACGT\n")
+                ref = wd.root / "reference/genome.fa"
+                if case.endswith("empty"):
+                    ref.write_text("")
+                else:
+                    ref.unlink()
+                proc, _, outputs = wd.run_rule(
+                    "get_nextclade_dataset", config=config)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertTrue(wd.exists(outputs[0] + "/genome.fasta"))
+
 
 if __name__ == "__main__":
     unittest.main()
