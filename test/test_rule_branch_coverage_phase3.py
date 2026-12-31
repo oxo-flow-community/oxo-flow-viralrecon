@@ -119,17 +119,28 @@ if not in1 or not os.path.isfile(in1) or not os.path.isfile(opts.get("--in2", ""
     sys.exit(5)
 with gzip.open(in1, "rt") as fh:
     n = sum(1 for _ in fh) // 4
-# Model fastp 1.0.1's lazy gzip writer: a clean sample writes no failed reads
-# (save_trimmed_fail=true still creates 0-byte fail files); an all-filtered
-# sample writes 0-byte trimmed files (upstream gates on reads_count > 0).
+# Model fastp 1.0.1's lazy gzip writer and paired-end failure routing
+# (peprocessor.cpp:533-580): both-fail pairs are not written to failedOut,
+# unpaired1, or unpaired2; only single-mate-pass pairs write the failed mate to
+# failedOut and the passing mate to unpaired1/2. A clean sample writes no
+# failed reads (save_trimmed_fail=true still creates 0-byte fail files); an
+# all-filtered sample (all pairs both-fail) writes 0-byte trimmed and
+# fail/unpaired files (upstream gates on reads_count > 0). The default models
+# one read1-pass/read2-fail pair plus n-1 passing pairs.
 clean = os.environ.get("STUB_FASTP_CLEAN") == "1"
 all_filtered = os.environ.get("STUB_FASTP_ALL_FILTERED") == "1"
 if all_filtered:
     out_n, fail_n = 0, n
+    failed_out_n = unpaired1_n = unpaired2_n = 0
 elif clean:
     out_n, fail_n = n, 0
+    failed_out_n = unpaired1_n = unpaired2_n = 0
 else:
     out_n, fail_n = max(n - 1, 0), 1
+    # One single-mate-pass pair: read1 passes, read2 fails.
+    failed_out_n = 1 if n > 0 else 0
+    unpaired1_n = 1 if n > 0 else 0
+    unpaired2_n = 0
 omit = os.environ.get("STUB_FASTP_OMIT", "")
 empty = os.environ.get("STUB_FASTP_EMPTY", "")
 corrupt = os.environ.get("STUB_FASTP_CORRUPT", "")
@@ -184,8 +195,10 @@ if not skip(htmlp, "empty") and not skip(htmlp, "corrupt"):
     open(htmlp, "w").write(
         f"<!DOCTYPE html><html><body>fastp processed {n} reads</body></html>\n")
 if opts.get("--failed_out"):
-    for k in ("--failed_out", "--unpaired1", "--unpaired2"):
-        emit_gz(opts[k], fail_n)
+    for key, count in (("--failed_out", failed_out_n),
+                       ("--unpaired1", unpaired1_n),
+                       ("--unpaired2", unpaired2_n)):
+        emit_gz(opts[key], count)
 if os.environ.get("STUB_FASTP_EMPTY_LOG") != "1":
     sys.stderr.write(f"fastp: processed {n} reads\n")
 """
@@ -1249,13 +1262,16 @@ class FastpTests(Phase3Base):
                 self.assertEqual(js["summary"]["after_filtering"]["total_reads"], 6)
                 self.assertIn("fastp processed 4 reads", self.wd.read(self.OUTS[3]))
                 self.assertIn("fastp: processed 4 reads", self.wd.read(self.OUTS[4]))
+                expected_fail = {
+                    "fastp/S1.paired.fail.fastq.gz": 1,  # failed mate (read2)
+                    "fastp/S1_1.fail.fastq.gz": 1,        # passing mate (read1)
+                    "fastp/S1_2.fail.fastq.gz": 0,        # read2 did not pass
+                }
                 for rel in self.OUTS[5:]:
                     with gzip.open(self.wd.root / rel, "rt") as fh:
                         text = fh.read()
-                    if save_fail:
-                        self.assertEqual(len(text.splitlines()) // 4, 1)
-                    else:
-                        self.assertEqual(text, "")
+                    expected = expected_fail[rel] if save_fail else 0
+                    self.assertEqual(len(text.splitlines()) // 4, expected, rel)
                 self.assert_scratch_clean()
 
     def test_absolute_input_paths(self):
@@ -1298,8 +1314,10 @@ class FastpTests(Phase3Base):
                 self.assertEqual(js["filtering_result"]["failed_reads"], 0)
                 self.assert_scratch_clean()
         # An all-filtered sample writes 0-byte trimmed outputs; upstream gates
-        # downstream rules on reads_count > 0. Both save_trimmed_fail branches
-        # must accept and publish these legitimate empty outputs.
+        # downstream rules on reads_count > 0. Both-fail pairs are not routed
+        # to failedOut/unpaired, so save_trimmed_fail=true also yields 0-byte
+        # fail/unpaired outputs. Both save_trimmed_fail branches must accept
+        # and publish these legitimate empty outputs.
         for save_fail in (False, True):
             for empty_gzip in (False, True):
                 with self.subTest(case="all-filtered", save_fail=save_fail,
@@ -1323,18 +1341,35 @@ class FastpTests(Phase3Base):
                     js = json.loads(self.wd.read(self.OUTS[2]))
                     self.assertEqual(js["summary"]["after_filtering"]["total_reads"], 0)
                     self.assertEqual(js["filtering_result"]["passed_filter_reads"], 0)
-                    if save_fail:
-                        for rel in self.OUTS[5:]:
+                    self.assertEqual(js["filtering_result"]["failed_reads"], 8)
+                    for rel in self.OUTS[5:]:
+                        if save_fail and not empty_gzip:
+                            self.assertEqual(
+                                self.wd.path(rel).stat().st_size, 0, rel)
+                        else:
                             with gzip.open(self.wd.root / rel, "rt") as fh:
-                                self.assertEqual(
-                                    len(fh.read().splitlines()) // 4, 4)
-                    else:
-                        for rel in self.OUTS[5:]:
-                            with gzip.open(self.wd.root / rel, "rt") as fh:
-                                self.assertEqual(fh.read(), "")
+                                self.assertEqual(fh.read(), "", rel)
                     for rel in self.OUTS:
                         self.assertTrue(self.wd.exists(rel), rel)
                     self.assert_scratch_clean()
+
+    def test_all_filtered_both_fail_zero_byte_fail_outputs(self):
+        # Both-fail pairs are dropped from all fastp PE writers; with
+        # save_trimmed_fail=true the fail/unpaired outputs are legitimate
+        # 0-byte files, not missing or corrupt outputs.
+        env, log = self._setup()
+        env["STUB_FASTP_ALL_FILTERED"] = "1"
+        for rel in self.OUTS:
+            self.write(rel, "STALE\n")
+        self.assert_run_ok("fastp", config={"save_trimmed_fail": True},
+                           env_extra=env)
+        for rel in self.OUTS[:2] + self.OUTS[5:]:
+            self.assertEqual(self.wd.path(rel).stat().st_size, 0, rel)
+        js = json.loads(self.wd.read(self.OUTS[2]))
+        self.assertEqual(js["summary"]["after_filtering"]["total_reads"], 0)
+        self.assertEqual(js["filtering_result"]["passed_filter_reads"], 0)
+        self.assertEqual(js["filtering_result"]["failed_reads"], 8)
+        self.assert_scratch_clean()
 
     def test_failure_clears_stale_outputs(self):
         env, log = self._setup()

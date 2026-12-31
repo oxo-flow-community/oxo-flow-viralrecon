@@ -525,14 +525,17 @@ versions for the default path; user-visible differences are summarized here:
   The gated phase-3 shells also correct upstream CLI/contract mismatches:
   pycoQC uses `--json_outfile`, NanoPlot uses `--fastq`/`--outdir`/`--threads`,
   unassigned barcodes are reported at `>= min_barcode_reads`, `cat_fastq`
-  requires complete 4-line FASTQ records while accepting a valid zero-record
-  gzip, `fastp` accepts its legitimate 0-byte outputs when no reads are
-  written (validating gzip whenever non-empty), `snpeff_ann` accepts the
-  upstream HTML-fragment summary (no `<html>` wrapper), and absolute input
-  paths such as `--arg raw_dir=/data/project/reads` are preserved rather than
-  prefixed with the working directory. `freyja_update` publishes only its
-  three declared database outputs, discarding upstream extra files with the
-  per-run scratch directory.
+  requires each FASTQ's line count to be divisible by 4 (a line-count block
+  check, not full `@`/`+` record-structure validation) while accepting a
+  valid zero-record gzip, `fastp` accepts its legitimate 0-byte outputs when
+  no reads are written (validating gzip whenever non-empty), `snpeff_ann`
+  accepts the upstream HTML-fragment summary (no `<html>` wrapper), and
+  absolute input paths such as `--arg raw_dir=/data/project/reads` are
+  preserved rather than prefixed with the working directory. That absolute
+  path sweep covers the 24 phase-3 rules; 18 non-phase-3 rules still use
+  `$wd/{...}` placeholders. `freyja_update` publishes only its three declared
+  database outputs, discarding upstream extra files with the per-run scratch
+  directory.
 
 ## Test
 
