@@ -557,11 +557,35 @@ when = "!config.skip_consensus && !config.skip_nextclade"
 shell = """
 set -euo pipefail
 wd=$(pwd)
-out="$wd/{output[0]}"
-rm -rf "$out"
-parent=$(dirname "$out")
-mkdir -p "$parent"
-tmp_parent=$(mktemp -d "$parent/.nextclade_db.XXXXXX")
+resolve_path() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) printf '%s' "$wd/$1" ;;
+    esac
+}
+assert_not_input() {
+    local out
+    out=$(resolve_path "$1")
+    shift
+    local inp
+    for inp in "$@"; do
+        [ -n "$inp" ] || continue
+        inp=$(resolve_path "$inp")
+        case "$inp" in
+            "$out"|"$out"/*)
+                echo "refusing to clear output $out: input $inp is inside it" 1>&2
+                exit 1
+                ;;
+        esac
+    done
+}
+in0=$(resolve_path "{input[0]}")
+out=$(resolve_path "{output[0]}")
+assert_not_input "$out" "$in0"
+rm -rf -- "$out"
+mkdir -p -- "$(dirname "$out")"
+[ -s "$in0" ] || { echo "get_nextclade_dataset: missing/empty reference {input[0]}" 1>&2; exit 1; }
+tmp_parent=$(mktemp -d "${TMPDIR:-/tmp}/get_nextclade_dataset.XXXXXX")
 cleanup_scratch() { rm -rf -- "$tmp_parent"; }
 trap cleanup_scratch EXIT
 tmp="$tmp_parent/dataset"
@@ -572,7 +596,7 @@ if [ -n '{config.nextclade_dataset}' ]; then
     src='{config.nextclade_dataset}'
     [ -d "$src" ] || { echo "nextclade_dataset is not a directory: $src" 1>&2; exit 1; }
     mkdir -p "$tmp"
-    cp -r "$src/." "$tmp/"
+    cp -r -- "$src/." "$tmp/"
 else
     nextclade dataset get \\
         --name {config.nextclade_dataset_name} \\
@@ -581,8 +605,8 @@ else
 fi
 [ -d "$tmp" ] || { echo "get_nextclade_dataset produced no dataset directory" 1>&2; exit 1; }
 [ -n "$(find "$tmp" -type f -print -quit)" ] || { echo "get_nextclade_dataset produced an empty dataset" 1>&2; exit 1; }
-rm -rf "$out"
-mv "$tmp" "$out"
+mkdir -p -- "$(dirname "$out")"
+mv -- "$tmp" "$out"
 """
 
 [rules.resources]
@@ -3061,37 +3085,64 @@ depends_on = ["consensus_call", "consensus_call_wgs", "consensus_ivar", "consens
 shell = """
 set -euo pipefail
 wd=$(pwd)
-outdir="$wd/{output[0]}"
-outtsv="$wd/{output[1]}"
-rm -rf "$outdir"
-rm -f "$outtsv"
+resolve_path() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) printf '%s' "$wd/$1" ;;
+    esac
+}
+assert_not_input() {
+    local out
+    out=$(resolve_path "$1")
+    shift
+    local inp
+    for inp in "$@"; do
+        [ -n "$inp" ] || continue
+        inp=$(resolve_path "$inp")
+        case "$inp" in
+            "$out"|"$out"/*)
+                echo "refusing to clear output $out: input $inp is inside it" 1>&2
+                exit 1
+                ;;
+        esac
+    done
+}
+outdir=$(resolve_path "{output[0]}")
+outtsv=$(resolve_path "{output[1]}")
+in1=$(resolve_path "{input[1]}")
+in2=$(resolve_path "{input[2]}")
 shopt -s nullglob
-consensus=(variants/ivar/consensus/bcftools/*.consensus.fa)
+consensus=( {input[0]} )
 shopt -u nullglob
+assert_not_input "$outdir" "${consensus[@]+"${consensus[@]}"}" "$in1" "$in2"
+rm -rf -- "$outdir"
+rm -f -- "$outtsv"
 if [ "${#consensus[@]}" -eq 0 ]; then
     # upstream channel-drop: with zero consensus sequences QUAST never runs
     # and multiqc tolerates its absence. Keep the declared contract with an
     # explicit empty report only after verifying the zero-input condition.
-    mkdir -p "$outdir"
+    mkdir -p -- "$outdir" "$(dirname "$outtsv")"
     printf 'Assembly\n' > "$outdir/report.tsv"
-    cp "$outdir/report.tsv" "$outtsv"
+    cp -- "$outdir/report.tsv" "$outtsv"
     exit 0
 fi
+[ -s "$in1" ] || { echo "quast_consensus: missing/empty reference {input[1]}" 1>&2; exit 1; }
+[ -s "$in2" ] || { echo "quast_consensus: missing/empty features {input[2]}" 1>&2; exit 1; }
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/oxo-vr-quast-consensus.XXXXXX")
 cleanup_scratch() { rm -rf -- "$tmp"; }
 trap cleanup_scratch EXIT
 quast.py \\
     --output-dir "$tmp/quast" \\
-    -r {input[1]} \\
-    --features {input[2]} \\
+    -r "$in1" \\
+    --features "$in2" \\
     --threads {threads} \\
     "${consensus[@]}"
 [ -s "$tmp/quast/report.tsv" ] || { echo "quast_consensus: QUAST produced no report.tsv" 1>&2; exit 1; }
 head -n 1 "$tmp/quast/report.tsv" | grep -q 'Assembly' || { echo "quast_consensus: report.tsv missing Assembly header" 1>&2; exit 1; }
-mkdir -p "$outdir"
-cp -a "$tmp/quast/." "$outdir/"
+mkdir -p -- "$outdir" "$(dirname "$outtsv")"
+cp -a -- "$tmp/quast/." "$outdir/"
 [ -s "$outdir/report.tsv" ] || { echo "quast_consensus: published report.tsv missing/empty" 1>&2; exit 1; }
-cp "$outdir/report.tsv" "$outtsv"
+cp -- "$outdir/report.tsv" "$outtsv"
 [ -s "$outtsv" ] || { echo "quast_consensus: published report copy missing/empty" 1>&2; exit 1; }
 """
 
@@ -4368,8 +4419,33 @@ when = "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_b
 shell = """
 set -euo pipefail
 wd=$(pwd)
-mkdir -p assembly/spades/rnaviral/bandage
-rm -f -- "$wd/{output[0]}" "$wd/{output[1]}"
+resolve_path() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) printf '%s' "$wd/$1" ;;
+    esac
+}
+assert_not_input() {
+    local out
+    out=$(resolve_path "$1")
+    shift
+    local inp
+    for inp in "$@"; do
+        [ -n "$inp" ] || continue
+        inp=$(resolve_path "$inp")
+        case "$inp" in
+            "$out"|"$out"/*)
+                echo "refusing to clear output $out: input $inp is inside it" 1>&2
+                exit 1
+                ;;
+        esac
+    done
+}
+in0=$(resolve_path "{input[0]}")
+assert_not_input "{output[0]}" "$in0"
+assert_not_input "{output[1]}" "$in0"
+mkdir -p -- "$(dirname "{output[0]}")" "$(dirname "{output[1]}")"
+rm -f -- "{output[0]}" "{output[1]}"
 # per-instance temp dir for the decompressed graph: the spades/unicycler
 # branches share the {sample}.assembly.gfa scratch name when both assemble
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/bandage_{sample}.XXXXXX")
@@ -4378,16 +4454,18 @@ trap cleanup_scratch EXIT
 # Bandage 0.9.0 reads graphs with plain QFile and detects GFA by first-line
 # content; a .gz input is binary and fails with 'Could not load graph'.
 # Upstream therefore runs GUNZIP_GFA before BANDAGE_IMAGE.
-gzip -cd "$wd/{input[0]}" > "$tmp/{sample}.assembly.gfa"
+[ -s "$in0" ] || { echo "bandage: missing/empty assembly graph {input[0]}" 1>&2; exit 1; }
+gzip -cd "$in0" > "$tmp/{sample}.assembly.gfa"
+[ -s "$tmp/{sample}.assembly.gfa" ] || { echo "bandage: empty assembly graph for {sample}" 1>&2; exit 1; }
 (
     cd "$tmp"
-    Bandage image {sample}.assembly.gfa "$tmp/{sample}.png" --height 1000
-    Bandage image {sample}.assembly.gfa "$tmp/{sample}.svg" --height 1000
+    Bandage image "{sample}.assembly.gfa" "$tmp/{sample}.png" --height 1000
+    Bandage image "{sample}.assembly.gfa" "$tmp/{sample}.svg" --height 1000
 )
 [ -s "$tmp/{sample}.png" ] || { echo "bandage: Bandage produced no PNG for {sample}" 1>&2; exit 1; }
 [ -s "$tmp/{sample}.svg" ] || { echo "bandage: Bandage produced no SVG for {sample}" 1>&2; exit 1; }
-mv -- "$tmp/{sample}.png" "$wd/{output[0]}"
-mv -- "$tmp/{sample}.svg" "$wd/{output[1]}"
+mv -- "$tmp/{sample}.png" "{output[0]}"
+mv -- "$tmp/{sample}.svg" "{output[1]}"
 """
 
 [rules.resources]
@@ -4417,15 +4495,45 @@ when = "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_b
 shell = """
 set -euo pipefail
 wd=$(pwd)
-mkdir -p assembly/spades/rnaviral/blastn "$wd/.tmp"
-rm -f {output[0]} {output[1]}
+resolve_path() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) printf '%s' "$wd/$1" ;;
+    esac
+}
+assert_not_input() {
+    local out
+    out=$(resolve_path "$1")
+    shift
+    local inp
+    for inp in "$@"; do
+        [ -n "$inp" ] || continue
+        inp=$(resolve_path "$inp")
+        case "$inp" in
+            "$out"|"$out"/*)
+                echo "refusing to clear output $out: input $inp is inside it" 1>&2
+                exit 1
+                ;;
+        esac
+    done
+}
+in0=$(resolve_path "{input[0]}")
+h4=$(resolve_path "{input[4]}")
+h5=$(resolve_path "{input[5]}")
+assert_not_input "{output[0]}" "$in0" "$h4" "$h5"
+assert_not_input "{output[1]}" "$in0" "$h4" "$h5"
+mkdir -p -- "$(dirname "{output[0]}")" "$(dirname "{output[1]}")"
+rm -f -- "{output[0]}" "{output[1]}"
 # per-instance scratch: fixed tmp.out and the per-sample scaffolds query
 # would otherwise collide with concurrent samples/rules (abacas wrote the
 # same {sample}.scaffolds.fa in the shared workflow cwd)
-tmp=$(mktemp -d "$wd/.tmp/blast_assembly_{sample}.XXXXXX")
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/blast_assembly_{sample}.XXXXXX")
 cleanup_scratch() { rm -rf -- "$tmp"; }
 trap cleanup_scratch EXIT
-gzip -c -d "$wd/{input[0]}" > "$tmp/{sample}.scaffolds.fa"
+[ -s "$in0" ] || { echo "blast_assembly: missing/empty assembly input {input[0]}" 1>&2; exit 1; }
+[ -s "$h4" ] || { echo "blast_assembly: missing/empty results header {input[4]}" 1>&2; exit 1; }
+[ -s "$h5" ] || { echo "blast_assembly: missing/empty filtered header {input[5]}" 1>&2; exit 1; }
+gzip -c -d "$in0" > "$tmp/{sample}.scaffolds.fa"
 [ -s "$tmp/{sample}.scaffolds.fa" ] || { echo "blast_assembly: empty query for {sample}" 1>&2; exit 1; }
 nin=$(find -L reference/blastdb -name "*.nin" -print -quit)
 DB="${nin%.nin}"
@@ -4442,15 +4550,15 @@ blastn \\
     -outfmt '6 stitle staxids std slen qlen qcovs' \\
     -out "$tmp/{sample}.blastn.txt"
 [ -f "$tmp/{sample}.blastn.txt" ] || { echo "blast_assembly: blastn produced no output for {sample}" 1>&2; exit 1; }
-cat {input[4]} "$tmp/{sample}.blastn.txt" > "$tmp/results.blastn.txt"
+cat "$h4" "$tmp/{sample}.blastn.txt" > "$tmp/results.blastn.txt"
 awk 'BEGIN{OFS="\\t";FS="\\t"}{print $0,$6/$16,$6/$15}' "$tmp/{sample}.blastn.txt" | awk 'BEGIN{OFS="\\t";FS="\\t"} $16 > {config.min_contig_length} && $18 > {config.min_perc_contig_aligned} && $1 !~ /phage/ {print $0}' > "$tmp/filtered.tmp"
-cat {input[5]} "$tmp/filtered.tmp" > "$tmp/filter.blastn.txt"
+cat "$h5" "$tmp/filtered.tmp" > "$tmp/filter.blastn.txt"
 [ -s "$tmp/results.blastn.txt" ] || { echo "blast_assembly: empty results table for {sample}" 1>&2; exit 1; }
 [ -s "$tmp/filter.blastn.txt" ] || { echo "blast_assembly: empty filtered table for {sample}" 1>&2; exit 1; }
-[ "$(head -n 1 "$tmp/results.blastn.txt")" = "$(head -n 1 {input[4]})" ] || { echo "blast_assembly: results header mismatch for {sample}" 1>&2; exit 1; }
-[ "$(head -n 1 "$tmp/filter.blastn.txt")" = "$(head -n 1 {input[5]})" ] || { echo "blast_assembly: filtered header mismatch for {sample}" 1>&2; exit 1; }
-mv "$tmp/results.blastn.txt" {output[0]}
-mv "$tmp/filter.blastn.txt" {output[1]}
+[ "$(head -n 1 "$tmp/results.blastn.txt")" = "$(head -n 1 "$h4")" ] || { echo "blast_assembly: results header mismatch for {sample}" 1>&2; exit 1; }
+[ "$(head -n 1 "$tmp/filter.blastn.txt")" = "$(head -n 1 "$h5")" ] || { echo "blast_assembly: filtered header mismatch for {sample}" 1>&2; exit 1; }
+mv -- "$tmp/results.blastn.txt" "{output[0]}"
+mv -- "$tmp/filter.blastn.txt" "{output[1]}"
 """
 
 [rules.resources]
@@ -4474,20 +4582,45 @@ depends_on = ["assemble_spades"]
 shell = """
 set -euo pipefail
 wd=$(pwd)
-outdir="$wd/{output[0]}"
-outtsv="$wd/{output[1]}"
-rm -rf -- "$outdir" "$outtsv"
-mkdir -p "$wd/.tmp"
-# private staging dir: the per-assembler QUAST rules share the input
-# basenames, so a fixed quast_inputs/ dir would race when several assemblers
-# are enabled
-tmp=$(mktemp -d "$wd/.tmp/quast_assembly.XXXXXX")
-cleanup_scratch() { rm -rf -- "$tmp"; }
-trap cleanup_scratch EXIT
+resolve_path() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) printf '%s' "$wd/$1" ;;
+    esac
+}
+assert_not_input() {
+    local out
+    out=$(resolve_path "$1")
+    shift
+    local inp
+    for inp in "$@"; do
+        [ -n "$inp" ] || continue
+        inp=$(resolve_path "$inp")
+        case "$inp" in
+            "$out"|"$out"/*)
+                echo "refusing to clear output $out: input $inp is inside it" 1>&2
+                exit 1
+                ;;
+        esac
+    done
+}
+outdir=$(resolve_path "{output[0]}")
+outtsv=$(resolve_path "{output[1]}")
 shopt -s nullglob
 inputs=( {input[0]} )
 shopt -u nullglob
+assert_not_input "$outdir" "${inputs[@]+"${inputs[@]}"}" "{input[1]}" "{input[2]}"
+assert_not_input "$outtsv" "${inputs[@]+"${inputs[@]}"}" "{input[1]}" "{input[2]}"
+rm -rf -- "$outdir" "$outtsv"
+# private staging dir: the per-assembler QUAST rules share the input
+# basenames, so a fixed quast_inputs/ dir would race when several assemblers
+# are enabled
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/quast_assembly.XXXXXX")
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
 [ "${#inputs[@]}" -gt 0 ] || { echo "quast_assembly: no assembly scaffolds matched {input[0]}" 1>&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "quast_assembly: missing/empty reference {input[1]}" 1>&2; exit 1; }
+[ -s "{input[2]}" ] || { echo "quast_assembly: missing/empty features {input[2]}" 1>&2; exit 1; }
 for f in "${inputs[@]}"; do
     gzip -cd "$f" > "$tmp/$(basename "$f" .fa.gz).fa"
 done
@@ -4503,9 +4636,9 @@ quast.py \\
     "${fas[@]}"
 [ -s "$tmp/quast/report.tsv" ] || { echo "quast_assembly: QUAST produced no report.tsv" 1>&2; exit 1; }
 head -n 1 "$tmp/quast/report.tsv" | grep -q 'Assembly' || { echo "quast_assembly: report.tsv missing Assembly header" 1>&2; exit 1; }
-cp "$tmp/quast/report.tsv" "$tmp/report.tsv"
+cp -- "$tmp/quast/report.tsv" "$tmp/report.tsv"
 [ -s "$tmp/report.tsv" ] || { echo "quast_assembly: report.tsv copy missing/empty" 1>&2; exit 1; }
-mkdir -p "$(dirname "$outdir")"
+mkdir -p -- "$(dirname "$outdir")" "$(dirname "$outtsv")"
 mv -- "$tmp/quast" "$outdir"
 mv -- "$tmp/report.tsv" "$outtsv"
 [ -s "$outdir/report.tsv" ] || { echo "quast_assembly: published report.tsv missing/empty" 1>&2; exit 1; }
@@ -4535,41 +4668,69 @@ when = "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_a
 shell = """
 set -euo pipefail
 wd=$(pwd)
-mkdir -p assembly/spades/rnaviral/abacas
-rm -f -- "$wd/{output[0]}" "$wd/{output[1]}" "$wd/{output[2]}" "$wd/{output[3]}" "$wd/{output[4]}"
+resolve_path() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) printf '%s' "$wd/$1" ;;
+    esac
+}
+assert_not_input() {
+    local out
+    out=$(resolve_path "$1")
+    shift
+    local inp
+    for inp in "$@"; do
+        [ -n "$inp" ] || continue
+        inp=$(resolve_path "$inp")
+        case "$inp" in
+            "$out"|"$out"/*)
+                echo "refusing to clear output $out: input $inp is inside it" 1>&2
+                exit 1
+                ;;
+        esac
+    done
+}
+in0=$(resolve_path "{input[0]}")
+in1=$(resolve_path "{input[1]}")
+for o in "{output[0]}" "{output[1]}" "{output[2]}" "{output[3]}" "{output[4]}"; do
+    assert_not_input "$o" "$in0" "$in1"
+done
+mkdir -p -- "$(dirname "{output[0]}")"
+rm -f -- "{output[0]}" "{output[1]}" "{output[2]}" "{output[3]}" "{output[4]}"
 # abacas.pl writes fixed-name scratch files (nucmer.delta,
 # nucmer.filtered.delta, nucmer.tiling, unused_contigs.out, nucmer.error,
 # S*.abacas.*, ...) in its cwd; cohort instances run concurrently on one
-# node, so each gets a private temp dir. The decompressed query keeps its
-# per-sample root path so the absolute paths recorded in nucmer.delta stay
-# identical to earlier runs (and blast_assembly no longer shares that name).
-gzip -cd "$wd/{input[0]}" > "$wd/{sample}.scaffolds.fa"
-[ -s "$wd/{sample}.scaffolds.fa" ] || { echo "abacas: empty assembly for {sample}" 1>&2; exit 1; }
-tmp=$(mktemp -d "$wd/assembly/spades/rnaviral/abacas/.tmp.{sample}.XXXXXX")
+# node, so each gets a private temp dir. The decompressed query lives in
+# that per-run scratch dir too (never beside inputs).
+[ -s "$in0" ] || { echo "abacas: missing/empty assembly input {input[0]}" 1>&2; exit 1; }
+[ -s "$in1" ] || { echo "abacas: missing/empty reference {input[1]}" 1>&2; exit 1; }
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/abacas_{sample}.XXXXXX")
 cleanup_scratch() { rm -rf -- "$tmp"; }
 trap cleanup_scratch EXIT
+gzip -cd "$in0" > "$tmp/{sample}.scaffolds.fa"
+[ -s "$tmp/{sample}.scaffolds.fa" ] || { echo "abacas: empty assembly for {sample}" 1>&2; exit 1; }
 (
     cd "$tmp"
     abacas.pl \\
-        -r "$wd/{input[1]}" \\
-        -q "$wd/{sample}.scaffolds.fa" \\
+        -r "$in1" \\
+        -q "$tmp/{sample}.scaffolds.fa" \\
         -m -p nucmer \\
-        -o {sample}.abacas
+        -o "{sample}.abacas"
     sort "{sample}.abacas.bin" > "{sample}.abacas.bin.tmp"
     mv "{sample}.abacas.bin.tmp" "{sample}.abacas.bin"
 )
-for f in {sample}.abacas.bin nucmer.delta nucmer.filtered.delta nucmer.tiling unused_contigs.out; do
+for f in "{sample}.abacas.bin" nucmer.delta nucmer.filtered.delta nucmer.tiling unused_contigs.out; do
     [ -f "$tmp/$f" ] || { echo "abacas: abacas.pl produced no $f for {sample}" 1>&2; exit 1; }
 done
 # A zero-byte .abacas.bin is legitimate (real abacas.pl writes an empty bin
 # when the assembly needs no gaps, e.g. a single contig); presence is checked
 # above and empty unused_contigs.out is legitimate too.
 
-mv -- "$tmp/{sample}.abacas.bin" "$wd/{output[0]}"
-mv -- "$tmp/nucmer.delta" "$wd/{output[1]}"
-mv -- "$tmp/nucmer.filtered.delta" "$wd/{output[2]}"
-mv -- "$tmp/nucmer.tiling" "$wd/{output[3]}"
-mv -- "$tmp/unused_contigs.out" "$wd/{output[4]}"
+mv -- "$tmp/{sample}.abacas.bin" "{output[0]}"
+mv -- "$tmp/nucmer.delta" "{output[1]}"
+mv -- "$tmp/nucmer.filtered.delta" "{output[2]}"
+mv -- "$tmp/nucmer.tiling" "{output[3]}"
+mv -- "$tmp/unused_contigs.out" "{output[4]}"
 """
 
 [rules.resources]
@@ -4671,8 +4832,33 @@ when = "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_b
 shell = """
 set -euo pipefail
 wd=$(pwd)
-mkdir -p assembly/unicycler/bandage
-rm -f -- "$wd/{output[0]}" "$wd/{output[1]}"
+resolve_path() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) printf '%s' "$wd/$1" ;;
+    esac
+}
+assert_not_input() {
+    local out
+    out=$(resolve_path "$1")
+    shift
+    local inp
+    for inp in "$@"; do
+        [ -n "$inp" ] || continue
+        inp=$(resolve_path "$inp")
+        case "$inp" in
+            "$out"|"$out"/*)
+                echo "refusing to clear output $out: input $inp is inside it" 1>&2
+                exit 1
+                ;;
+        esac
+    done
+}
+in0=$(resolve_path "{input[0]}")
+assert_not_input "{output[0]}" "$in0"
+assert_not_input "{output[1]}" "$in0"
+mkdir -p -- "$(dirname "{output[0]}")" "$(dirname "{output[1]}")"
+rm -f -- "{output[0]}" "{output[1]}"
 # per-instance temp dir for the decompressed graph: the spades/unicycler
 # branches share the {sample}.assembly.gfa scratch name when both assemble
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/bandage_unicycler_{sample}.XXXXXX")
@@ -4681,16 +4867,18 @@ trap cleanup_scratch EXIT
 # Bandage 0.9.0 reads graphs with plain QFile and detects GFA by first-line
 # content; a .gz input is binary and fails with 'Could not load graph'.
 # Upstream therefore runs GUNZIP_GFA before BANDAGE_IMAGE.
-gzip -cd "$wd/{input[0]}" > "$tmp/{sample}.assembly.gfa"
+[ -s "$in0" ] || { echo "bandage_unicycler: missing/empty assembly graph {input[0]}" 1>&2; exit 1; }
+gzip -cd "$in0" > "$tmp/{sample}.assembly.gfa"
+[ -s "$tmp/{sample}.assembly.gfa" ] || { echo "bandage_unicycler: empty assembly graph for {sample}" 1>&2; exit 1; }
 (
     cd "$tmp"
-    Bandage image {sample}.assembly.gfa "$tmp/{sample}.png" --height 1000
-    Bandage image {sample}.assembly.gfa "$tmp/{sample}.svg" --height 1000
+    Bandage image "{sample}.assembly.gfa" "$tmp/{sample}.png" --height 1000
+    Bandage image "{sample}.assembly.gfa" "$tmp/{sample}.svg" --height 1000
 )
 [ -s "$tmp/{sample}.png" ] || { echo "bandage_unicycler: Bandage produced no PNG for {sample}" 1>&2; exit 1; }
 [ -s "$tmp/{sample}.svg" ] || { echo "bandage_unicycler: Bandage produced no SVG for {sample}" 1>&2; exit 1; }
-mv -- "$tmp/{sample}.png" "$wd/{output[0]}"
-mv -- "$tmp/{sample}.svg" "$wd/{output[1]}"
+mv -- "$tmp/{sample}.png" "{output[0]}"
+mv -- "$tmp/{sample}.svg" "{output[1]}"
 """
 
 [rules.resources]
@@ -4720,13 +4908,43 @@ when = "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_b
 shell = """
 set -euo pipefail
 wd=$(pwd)
-mkdir -p assembly/unicycler/blastn "$wd/.tmp"
-rm -f {output[0]} {output[1]}
+resolve_path() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) printf '%s' "$wd/$1" ;;
+    esac
+}
+assert_not_input() {
+    local out
+    out=$(resolve_path "$1")
+    shift
+    local inp
+    for inp in "$@"; do
+        [ -n "$inp" ] || continue
+        inp=$(resolve_path "$inp")
+        case "$inp" in
+            "$out"|"$out"/*)
+                echo "refusing to clear output $out: input $inp is inside it" 1>&2
+                exit 1
+                ;;
+        esac
+    done
+}
+in0=$(resolve_path "{input[0]}")
+h4=$(resolve_path "{input[4]}")
+h5=$(resolve_path "{input[5]}")
+assert_not_input "{output[0]}" "$in0" "$h4" "$h5"
+assert_not_input "{output[1]}" "$in0" "$h4" "$h5"
+mkdir -p -- "$(dirname "{output[0]}")" "$(dirname "{output[1]}")"
+rm -f -- "{output[0]}" "{output[1]}"
 # per-instance scratch (see blast_assembly): private query/tmp.out per run
-tmp=$(mktemp -d "$wd/.tmp/blast_assembly_unicycler_{sample}.XXXXXX")
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/blast_assembly_unicycler_{sample}.XXXXXX")
 cleanup_scratch() { rm -rf -- "$tmp"; }
 trap cleanup_scratch EXIT
-gzip -c -d "$wd/{input[0]}" > "$tmp/{sample}.scaffolds.fa"
+[ -s "$in0" ] || { echo "blast_assembly_unicycler: missing/empty assembly input {input[0]}" 1>&2; exit 1; }
+[ -s "$h4" ] || { echo "blast_assembly_unicycler: missing/empty results header {input[4]}" 1>&2; exit 1; }
+[ -s "$h5" ] || { echo "blast_assembly_unicycler: missing/empty filtered header {input[5]}" 1>&2; exit 1; }
+gzip -c -d "$in0" > "$tmp/{sample}.scaffolds.fa"
 [ -s "$tmp/{sample}.scaffolds.fa" ] || { echo "blast_assembly_unicycler: empty query for {sample}" 1>&2; exit 1; }
 nin=$(find -L reference/blastdb -name "*.nin" -print -quit)
 DB="${nin%.nin}"
@@ -4743,15 +4961,15 @@ blastn \\
     -outfmt '6 stitle staxids std slen qlen qcovs' \\
     -out "$tmp/{sample}.blastn.txt"
 [ -f "$tmp/{sample}.blastn.txt" ] || { echo "blast_assembly_unicycler: blastn produced no output for {sample}" 1>&2; exit 1; }
-cat {input[4]} "$tmp/{sample}.blastn.txt" > "$tmp/results.blastn.txt"
+cat "$h4" "$tmp/{sample}.blastn.txt" > "$tmp/results.blastn.txt"
 awk 'BEGIN{OFS="\\t";FS="\\t"}{print $0,$6/$16,$6/$15}' "$tmp/{sample}.blastn.txt" | awk 'BEGIN{OFS="\\t";FS="\\t"} $16 > {config.min_contig_length} && $18 > {config.min_perc_contig_aligned} && $1 !~ /phage/ {print $0}' > "$tmp/filtered.tmp"
-cat {input[5]} "$tmp/filtered.tmp" > "$tmp/filter.blastn.txt"
+cat "$h5" "$tmp/filtered.tmp" > "$tmp/filter.blastn.txt"
 [ -s "$tmp/results.blastn.txt" ] || { echo "blast_assembly_unicycler: empty results table for {sample}" 1>&2; exit 1; }
 [ -s "$tmp/filter.blastn.txt" ] || { echo "blast_assembly_unicycler: empty filtered table for {sample}" 1>&2; exit 1; }
-[ "$(head -n 1 "$tmp/results.blastn.txt")" = "$(head -n 1 {input[4]})" ] || { echo "blast_assembly_unicycler: results header mismatch for {sample}" 1>&2; exit 1; }
-[ "$(head -n 1 "$tmp/filter.blastn.txt")" = "$(head -n 1 {input[5]})" ] || { echo "blast_assembly_unicycler: filtered header mismatch for {sample}" 1>&2; exit 1; }
-mv "$tmp/results.blastn.txt" {output[0]}
-mv "$tmp/filter.blastn.txt" {output[1]}
+[ "$(head -n 1 "$tmp/results.blastn.txt")" = "$(head -n 1 "$h4")" ] || { echo "blast_assembly_unicycler: results header mismatch for {sample}" 1>&2; exit 1; }
+[ "$(head -n 1 "$tmp/filter.blastn.txt")" = "$(head -n 1 "$h5")" ] || { echo "blast_assembly_unicycler: filtered header mismatch for {sample}" 1>&2; exit 1; }
+mv -- "$tmp/results.blastn.txt" "{output[0]}"
+mv -- "$tmp/filter.blastn.txt" "{output[1]}"
 """
 
 [rules.resources]
@@ -4775,20 +4993,45 @@ depends_on = ["assemble_unicycler"]
 shell = """
 set -euo pipefail
 wd=$(pwd)
-outdir="$wd/{output[0]}"
-outtsv="$wd/{output[1]}"
-rm -rf -- "$outdir" "$outtsv"
-mkdir -p "$wd/.tmp"
-# private staging dir: the per-assembler QUAST rules share the input
-# basenames, so a fixed quast_inputs/ dir would race when several assemblers
-# are enabled
-tmp=$(mktemp -d "$wd/.tmp/quast_assembly_unicycler.XXXXXX")
-cleanup_scratch() { rm -rf -- "$tmp"; }
-trap cleanup_scratch EXIT
+resolve_path() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) printf '%s' "$wd/$1" ;;
+    esac
+}
+assert_not_input() {
+    local out
+    out=$(resolve_path "$1")
+    shift
+    local inp
+    for inp in "$@"; do
+        [ -n "$inp" ] || continue
+        inp=$(resolve_path "$inp")
+        case "$inp" in
+            "$out"|"$out"/*)
+                echo "refusing to clear output $out: input $inp is inside it" 1>&2
+                exit 1
+                ;;
+        esac
+    done
+}
+outdir=$(resolve_path "{output[0]}")
+outtsv=$(resolve_path "{output[1]}")
 shopt -s nullglob
 inputs=( {input[0]} )
 shopt -u nullglob
+assert_not_input "$outdir" "${inputs[@]+"${inputs[@]}"}" "{input[1]}" "{input[2]}"
+assert_not_input "$outtsv" "${inputs[@]+"${inputs[@]}"}" "{input[1]}" "{input[2]}"
+rm -rf -- "$outdir" "$outtsv"
+# private staging dir: the per-assembler QUAST rules share the input
+# basenames, so a fixed quast_inputs/ dir would race when several assemblers
+# are enabled
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/quast_assembly_unicycler.XXXXXX")
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
 [ "${#inputs[@]}" -gt 0 ] || { echo "quast_assembly_unicycler: no assembly scaffolds matched {input[0]}" 1>&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "quast_assembly_unicycler: missing/empty reference {input[1]}" 1>&2; exit 1; }
+[ -s "{input[2]}" ] || { echo "quast_assembly_unicycler: missing/empty features {input[2]}" 1>&2; exit 1; }
 for f in "${inputs[@]}"; do
     gzip -cd "$f" > "$tmp/$(basename "$f" .fa.gz).fa"
 done
@@ -4804,9 +5047,9 @@ quast.py \\
     "${fas[@]}"
 [ -s "$tmp/quast/report.tsv" ] || { echo "quast_assembly_unicycler: QUAST produced no report.tsv" 1>&2; exit 1; }
 head -n 1 "$tmp/quast/report.tsv" | grep -q 'Assembly' || { echo "quast_assembly_unicycler: report.tsv missing Assembly header" 1>&2; exit 1; }
-cp "$tmp/quast/report.tsv" "$tmp/report.tsv"
+cp -- "$tmp/quast/report.tsv" "$tmp/report.tsv"
 [ -s "$tmp/report.tsv" ] || { echo "quast_assembly_unicycler: report.tsv copy missing/empty" 1>&2; exit 1; }
-mkdir -p "$(dirname "$outdir")"
+mkdir -p -- "$(dirname "$outdir")" "$(dirname "$outtsv")"
 mv -- "$tmp/quast" "$outdir"
 mv -- "$tmp/report.tsv" "$outtsv"
 [ -s "$outdir/report.tsv" ] || { echo "quast_assembly_unicycler: published report.tsv missing/empty" 1>&2; exit 1; }
@@ -4836,41 +5079,69 @@ when = "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_a
 shell = """
 set -euo pipefail
 wd=$(pwd)
-mkdir -p assembly/unicycler/abacas
-rm -f -- "$wd/{output[0]}" "$wd/{output[1]}" "$wd/{output[2]}" "$wd/{output[3]}" "$wd/{output[4]}"
+resolve_path() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) printf '%s' "$wd/$1" ;;
+    esac
+}
+assert_not_input() {
+    local out
+    out=$(resolve_path "$1")
+    shift
+    local inp
+    for inp in "$@"; do
+        [ -n "$inp" ] || continue
+        inp=$(resolve_path "$inp")
+        case "$inp" in
+            "$out"|"$out"/*)
+                echo "refusing to clear output $out: input $inp is inside it" 1>&2
+                exit 1
+                ;;
+        esac
+    done
+}
+in0=$(resolve_path "{input[0]}")
+in1=$(resolve_path "{input[1]}")
+for o in "{output[0]}" "{output[1]}" "{output[2]}" "{output[3]}" "{output[4]}"; do
+    assert_not_input "$o" "$in0" "$in1"
+done
+mkdir -p -- "$(dirname "{output[0]}")"
+rm -f -- "{output[0]}" "{output[1]}" "{output[2]}" "{output[3]}" "{output[4]}"
 # abacas.pl writes fixed-name scratch files (nucmer.delta,
 # nucmer.filtered.delta, nucmer.tiling, unused_contigs.out, nucmer.error,
 # S*.abacas.*, ...) in its cwd; cohort instances run concurrently on one
-# node, so each gets a private temp dir. The decompressed query keeps its
-# per-sample root path so the absolute paths recorded in nucmer.delta stay
-# identical to earlier runs (and blast_assembly no longer shares that name).
-gzip -cd "$wd/{input[0]}" > "$wd/{sample}.unicycler.scaffolds.fa"
-[ -s "$wd/{sample}.unicycler.scaffolds.fa" ] || { echo "abacas_unicycler: empty assembly for {sample}" 1>&2; exit 1; }
-tmp=$(mktemp -d "$wd/assembly/unicycler/abacas/.tmp.{sample}.XXXXXX")
+# node, so each gets a private temp dir. The decompressed query lives in
+# that per-run scratch dir too (never beside inputs).
+[ -s "$in0" ] || { echo "abacas_unicycler: missing/empty assembly input {input[0]}" 1>&2; exit 1; }
+[ -s "$in1" ] || { echo "abacas_unicycler: missing/empty reference {input[1]}" 1>&2; exit 1; }
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/abacas_unicycler_{sample}.XXXXXX")
 cleanup_scratch() { rm -rf -- "$tmp"; }
 trap cleanup_scratch EXIT
+gzip -cd "$in0" > "$tmp/{sample}.unicycler.scaffolds.fa"
+[ -s "$tmp/{sample}.unicycler.scaffolds.fa" ] || { echo "abacas_unicycler: empty assembly for {sample}" 1>&2; exit 1; }
 (
     cd "$tmp"
     abacas.pl \\
-        -r "$wd/{input[1]}" \\
-        -q "$wd/{sample}.unicycler.scaffolds.fa" \\
+        -r "$in1" \\
+        -q "$tmp/{sample}.unicycler.scaffolds.fa" \\
         -m -p nucmer \\
-        -o {sample}.abacas
+        -o "{sample}.abacas"
     sort "{sample}.abacas.bin" > "{sample}.abacas.bin.tmp"
     mv "{sample}.abacas.bin.tmp" "{sample}.abacas.bin"
 )
-for f in {sample}.abacas.bin nucmer.delta nucmer.filtered.delta nucmer.tiling unused_contigs.out; do
+for f in "{sample}.abacas.bin" nucmer.delta nucmer.filtered.delta nucmer.tiling unused_contigs.out; do
     [ -f "$tmp/$f" ] || { echo "abacas_unicycler: abacas.pl produced no $f for {sample}" 1>&2; exit 1; }
 done
 # A zero-byte .abacas.bin is legitimate (real abacas.pl writes an empty bin
 # when the assembly needs no gaps, e.g. a single contig); presence is checked
 # above and empty unused_contigs.out is legitimate too.
 
-mv -- "$tmp/{sample}.abacas.bin" "$wd/{output[0]}"
-mv -- "$tmp/nucmer.delta" "$wd/{output[1]}"
-mv -- "$tmp/nucmer.filtered.delta" "$wd/{output[2]}"
-mv -- "$tmp/nucmer.tiling" "$wd/{output[3]}"
-mv -- "$tmp/unused_contigs.out" "$wd/{output[4]}"
+mv -- "$tmp/{sample}.abacas.bin" "{output[0]}"
+mv -- "$tmp/nucmer.delta" "{output[1]}"
+mv -- "$tmp/nucmer.filtered.delta" "{output[2]}"
+mv -- "$tmp/nucmer.tiling" "{output[3]}"
+mv -- "$tmp/unused_contigs.out" "{output[4]}"
 """
 
 [rules.resources]
@@ -4970,13 +5241,42 @@ when = "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_b
 shell = """
 set -euo pipefail
 wd=$(pwd)
-mkdir -p assembly/minia/blastn "$wd/.tmp"
-rm -f {output[0]} {output[1]}
+resolve_path() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) printf '%s' "$wd/$1" ;;
+    esac
+}
+assert_not_input() {
+    local out
+    out=$(resolve_path "$1")
+    shift
+    local inp
+    for inp in "$@"; do
+        [ -n "$inp" ] || continue
+        inp=$(resolve_path "$inp")
+        case "$inp" in
+            "$out"|"$out"/*)
+                echo "refusing to clear output $out: input $inp is inside it" 1>&2
+                exit 1
+                ;;
+        esac
+    done
+}
+in0=$(resolve_path "{input[0]}")
+h4=$(resolve_path "{input[4]}")
+h5=$(resolve_path "{input[5]}")
+assert_not_input "{output[0]}" "$in0" "$h4" "$h5"
+assert_not_input "{output[1]}" "$in0" "$h4" "$h5"
+mkdir -p -- "$(dirname "{output[0]}")" "$(dirname "{output[1]}")"
+rm -f -- "{output[0]}" "{output[1]}"
 # per-instance scratch (see blast_assembly): private output/tmp.out per run
-tmp=$(mktemp -d "$wd/.tmp/blast_assembly_minia_{sample}.XXXXXX")
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/blast_assembly_minia_{sample}.XXXXXX")
 cleanup_scratch() { rm -rf -- "$tmp"; }
 trap cleanup_scratch EXIT
-[ -s "$wd/{input[0]}" ] || { echo "blast_assembly_minia: empty query for {sample}" 1>&2; exit 1; }
+[ -s "$in0" ] || { echo "blast_assembly_minia: empty query for {sample}" 1>&2; exit 1; }
+[ -s "$h4" ] || { echo "blast_assembly_minia: missing/empty results header {input[4]}" 1>&2; exit 1; }
+[ -s "$h5" ] || { echo "blast_assembly_minia: missing/empty filtered header {input[5]}" 1>&2; exit 1; }
 nin=$(find -L reference/blastdb -name "*.nin" -print -quit)
 DB="${nin%.nin}"
 if [ -z "$DB" ]; then
@@ -4988,19 +5288,19 @@ echo Using "$DB"
 blastn \\
     -num_threads {threads} \\
     -db "$DB" \\
-    -query "$wd/{input[0]}" \\
+    -query "$in0" \\
     -outfmt '6 stitle staxids std slen qlen qcovs' \\
     -out "$tmp/{sample}.blastn.txt"
 [ -f "$tmp/{sample}.blastn.txt" ] || { echo "blast_assembly_minia: blastn produced no output for {sample}" 1>&2; exit 1; }
-cat {input[4]} "$tmp/{sample}.blastn.txt" > "$tmp/results.blastn.txt"
+cat "$h4" "$tmp/{sample}.blastn.txt" > "$tmp/results.blastn.txt"
 awk 'BEGIN{OFS="\\t";FS="\\t"}{print $0,$6/$16,$6/$15}' "$tmp/{sample}.blastn.txt" | awk 'BEGIN{OFS="\\t";FS="\\t"} $16 > {config.min_contig_length} && $18 > {config.min_perc_contig_aligned} && $1 !~ /phage/ {print $0}' > "$tmp/filtered.tmp"
-cat {input[5]} "$tmp/filtered.tmp" > "$tmp/filter.blastn.txt"
+cat "$h5" "$tmp/filtered.tmp" > "$tmp/filter.blastn.txt"
 [ -s "$tmp/results.blastn.txt" ] || { echo "blast_assembly_minia: empty results table for {sample}" 1>&2; exit 1; }
 [ -s "$tmp/filter.blastn.txt" ] || { echo "blast_assembly_minia: empty filtered table for {sample}" 1>&2; exit 1; }
-[ "$(head -n 1 "$tmp/results.blastn.txt")" = "$(head -n 1 {input[4]})" ] || { echo "blast_assembly_minia: results header mismatch for {sample}" 1>&2; exit 1; }
-[ "$(head -n 1 "$tmp/filter.blastn.txt")" = "$(head -n 1 {input[5]})" ] || { echo "blast_assembly_minia: filtered header mismatch for {sample}" 1>&2; exit 1; }
-mv "$tmp/results.blastn.txt" {output[0]}
-mv "$tmp/filter.blastn.txt" {output[1]}
+[ "$(head -n 1 "$tmp/results.blastn.txt")" = "$(head -n 1 "$h4")" ] || { echo "blast_assembly_minia: results header mismatch for {sample}" 1>&2; exit 1; }
+[ "$(head -n 1 "$tmp/filter.blastn.txt")" = "$(head -n 1 "$h5")" ] || { echo "blast_assembly_minia: filtered header mismatch for {sample}" 1>&2; exit 1; }
+mv -- "$tmp/results.blastn.txt" "{output[0]}"
+mv -- "$tmp/filter.blastn.txt" "{output[1]}"
 """
 
 [rules.resources]
@@ -5024,19 +5324,44 @@ depends_on = ["assemble_minia"]
 shell = """
 set -euo pipefail
 wd=$(pwd)
-outdir="$wd/{output[0]}"
-outtsv="$wd/{output[1]}"
-rm -rf -- "$outdir" "$outtsv"
-mkdir -p "$wd/.tmp"
-# private staging dir for the QUAST output and report copy so a failed rerun
-# cannot leave stale reports or nest directories
-tmp=$(mktemp -d "$wd/.tmp/quast_assembly_minia.XXXXXX")
-cleanup_scratch() { rm -rf -- "$tmp"; }
-trap cleanup_scratch EXIT
+resolve_path() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) printf '%s' "$wd/$1" ;;
+    esac
+}
+assert_not_input() {
+    local out
+    out=$(resolve_path "$1")
+    shift
+    local inp
+    for inp in "$@"; do
+        [ -n "$inp" ] || continue
+        inp=$(resolve_path "$inp")
+        case "$inp" in
+            "$out"|"$out"/*)
+                echo "refusing to clear output $out: input $inp is inside it" 1>&2
+                exit 1
+                ;;
+        esac
+    done
+}
+outdir=$(resolve_path "{output[0]}")
+outtsv=$(resolve_path "{output[1]}")
 shopt -s nullglob
 inputs=( {input[0]} )
 shopt -u nullglob
+assert_not_input "$outdir" "${inputs[@]+"${inputs[@]}"}" "{input[1]}" "{input[2]}"
+assert_not_input "$outtsv" "${inputs[@]+"${inputs[@]}"}" "{input[1]}" "{input[2]}"
+rm -rf -- "$outdir" "$outtsv"
+# private staging dir for the QUAST output and report copy so a failed rerun
+# cannot leave stale reports or nest directories
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/quast_assembly_minia.XXXXXX")
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
 [ "${#inputs[@]}" -gt 0 ] || { echo "quast_assembly_minia: no assembly contigs matched {input[0]}" 1>&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "quast_assembly_minia: missing/empty reference {input[1]}" 1>&2; exit 1; }
+[ -s "{input[2]}" ] || { echo "quast_assembly_minia: missing/empty features {input[2]}" 1>&2; exit 1; }
 quast.py \\
     --output-dir "$tmp/quast" \\
     -r "{input[1]}" \\
@@ -5045,9 +5370,9 @@ quast.py \\
     "${inputs[@]}"
 [ -s "$tmp/quast/report.tsv" ] || { echo "quast_assembly_minia: QUAST produced no report.tsv" 1>&2; exit 1; }
 head -n 1 "$tmp/quast/report.tsv" | grep -q 'Assembly' || { echo "quast_assembly_minia: report.tsv missing Assembly header" 1>&2; exit 1; }
-cp "$tmp/quast/report.tsv" "$tmp/report.tsv"
+cp -- "$tmp/quast/report.tsv" "$tmp/report.tsv"
 [ -s "$tmp/report.tsv" ] || { echo "quast_assembly_minia: report.tsv copy missing/empty" 1>&2; exit 1; }
-mkdir -p "$(dirname "$outdir")"
+mkdir -p -- "$(dirname "$outdir")" "$(dirname "$outtsv")"
 mv -- "$tmp/quast" "$outdir"
 mv -- "$tmp/report.tsv" "$outtsv"
 [ -s "$outdir/report.tsv" ] || { echo "quast_assembly_minia: published report.tsv missing/empty" 1>&2; exit 1; }
@@ -5077,40 +5402,67 @@ when = "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_a
 shell = """
 set -euo pipefail
 wd=$(pwd)
-mkdir -p assembly/minia/abacas
-rm -f -- "$wd/{output[0]}" "$wd/{output[1]}" "$wd/{output[2]}" "$wd/{output[3]}" "$wd/{output[4]}"
+resolve_path() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) printf '%s' "$wd/$1" ;;
+    esac
+}
+assert_not_input() {
+    local out
+    out=$(resolve_path "$1")
+    shift
+    local inp
+    for inp in "$@"; do
+        [ -n "$inp" ] || continue
+        inp=$(resolve_path "$inp")
+        case "$inp" in
+            "$out"|"$out"/*)
+                echo "refusing to clear output $out: input $inp is inside it" 1>&2
+                exit 1
+                ;;
+        esac
+    done
+}
+in0=$(resolve_path "{input[0]}")
+in1=$(resolve_path "{input[1]}")
+for o in "{output[0]}" "{output[1]}" "{output[2]}" "{output[3]}" "{output[4]}"; do
+    assert_not_input "$o" "$in0" "$in1"
+done
+mkdir -p -- "$(dirname "{output[0]}")"
+rm -f -- "{output[0]}" "{output[1]}" "{output[2]}" "{output[3]}" "{output[4]}"
 # abacas.pl writes fixed-name scratch files (nucmer.delta,
 # nucmer.filtered.delta, nucmer.tiling, unused_contigs.out, nucmer.error,
 # S*.abacas.*, ...) in its cwd; cohort instances run concurrently on one
-# node, so each gets a private temp dir. The decompressed query keeps its
-# per-sample root path so the absolute paths recorded in nucmer.delta stay
-# identical to earlier runs (and blast_assembly no longer shares that name).
-[ -s "$wd/{input[0]}" ] || { echo "abacas_minia: empty assembly for {sample}" 1>&2; exit 1; }
-tmp=$(mktemp -d "$wd/assembly/minia/abacas/.tmp.{sample}.XXXXXX")
+# node, so each gets a private temp dir. The query is read directly from its
+# resolved path (never copied beside inputs).
+[ -s "$in0" ] || { echo "abacas_minia: empty assembly for {sample}" 1>&2; exit 1; }
+[ -s "$in1" ] || { echo "abacas_minia: missing/empty reference {input[1]}" 1>&2; exit 1; }
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/abacas_minia_{sample}.XXXXXX")
 cleanup_scratch() { rm -rf -- "$tmp"; }
 trap cleanup_scratch EXIT
 (
     cd "$tmp"
     abacas.pl \\
-        -r "$wd/{input[1]}" \\
-        -q "$wd/{input[0]}" \\
+        -r "$in1" \\
+        -q "$in0" \\
         -m -p nucmer \\
-        -o {sample}.abacas
+        -o "{sample}.abacas"
     sort "{sample}.abacas.bin" > "{sample}.abacas.bin.tmp"
     mv "{sample}.abacas.bin.tmp" "{sample}.abacas.bin"
 )
-for f in {sample}.abacas.bin nucmer.delta nucmer.filtered.delta nucmer.tiling unused_contigs.out; do
+for f in "{sample}.abacas.bin" nucmer.delta nucmer.filtered.delta nucmer.tiling unused_contigs.out; do
     [ -f "$tmp/$f" ] || { echo "abacas_minia: abacas.pl produced no $f for {sample}" 1>&2; exit 1; }
 done
 # A zero-byte .abacas.bin is legitimate (real abacas.pl writes an empty bin
 # when the assembly needs no gaps, e.g. a single contig); presence is checked
 # above and empty unused_contigs.out is legitimate too.
 
-mv -- "$tmp/{sample}.abacas.bin" "$wd/{output[0]}"
-mv -- "$tmp/nucmer.delta" "$wd/{output[1]}"
-mv -- "$tmp/nucmer.filtered.delta" "$wd/{output[2]}"
-mv -- "$tmp/nucmer.tiling" "$wd/{output[3]}"
-mv -- "$tmp/unused_contigs.out" "$wd/{output[4]}"
+mv -- "$tmp/{sample}.abacas.bin" "{output[0]}"
+mv -- "$tmp/nucmer.delta" "{output[1]}"
+mv -- "$tmp/nucmer.filtered.delta" "{output[2]}"
+mv -- "$tmp/nucmer.tiling" "{output[3]}"
+mv -- "$tmp/unused_contigs.out" "{output[4]}"
 """
 
 [rules.resources]
@@ -5134,27 +5486,54 @@ when = "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_p
 shell = """
 set -euo pipefail
 wd=$(pwd)
-out="$wd/{output[0]}"
-mkdir -p "$(dirname "$out")" "$wd/.tmp"
-rm -rf "$out"
+resolve_path() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) printf '%s' "$wd/$1" ;;
+    esac
+}
+assert_not_input() {
+    local out
+    out=$(resolve_path "$1")
+    shift
+    local inp
+    for inp in "$@"; do
+        [ -n "$inp" ] || continue
+        inp=$(resolve_path "$inp")
+        case "$inp" in
+            "$out"|"$out"/*)
+                echo "refusing to clear output $out: input $inp is inside it" 1>&2
+                exit 1
+                ;;
+        esac
+    done
+}
+in0=$(resolve_path "{input[0]}")
+in1=$(resolve_path "{input[1]}")
+out=$(resolve_path "{output[0]}")
+assert_not_input "$out" "$in0" "$in1"
+mkdir -p -- "$(dirname "$out")"
+rm -rf -- "$out"
 # plasmidID writes a fixed NO_GROUP group dir (plus scratch) in cwd; run each
 # instance in a private temp output dir so concurrent samples cannot collide,
 # then replace the published directory atomically (a plain mv into an existing
 # output dir nests the new dir and leaves stale top-level results).
-tmp=$(mktemp -d "$wd/.tmp/plasmidid_{sample}.XXXXXX")
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/plasmidid_{sample}.XXXXXX")
 cleanup_scratch() { rm -rf -- "$tmp"; }
 trap cleanup_scratch EXIT
-gzip -cd "$wd/{input[0]}" > "$tmp/{sample}.scaffolds.fa"
+[ -s "$in0" ] || { echo "plasmidid: missing/empty assembly input {input[0]}" 1>&2; exit 1; }
+[ -s "$in1" ] || { echo "plasmidid: missing/empty reference {input[1]}" 1>&2; exit 1; }
+gzip -cd "$in0" > "$tmp/{sample}.scaffolds.fa"
 [ -s "$tmp/{sample}.scaffolds.fa" ] || { echo "plasmidid: empty assembly for {sample}" 1>&2; exit 1; }
 plasmidID \\
-    -d "$wd/{input[1]}" \\
-    -s {sample} \\
+    -d "$in1" \\
+    -s "{sample}" \\
     -c "$tmp/{sample}.scaffolds.fa" \\
     --only-reconstruct -C 47 -S 47 -i 60 --no-trim -k 0.80 \\
     -o "$tmp"
 [ -d "$tmp/NO_GROUP/{sample}" ] || { echo "plasmidid: plasmidID produced no output directory for {sample}" 1>&2; exit 1; }
 [ -n "$(find "$tmp/NO_GROUP/{sample}" -type f -print -quit)" ] || { echo "plasmidid: plasmidID output directory is empty for {sample}" 1>&2; exit 1; }
-mv "$tmp/NO_GROUP/{sample}" "$out"
+mv -- "$tmp/NO_GROUP/{sample}" "$out"
 """
 
 [rules.resources]
@@ -5178,24 +5557,51 @@ when = "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_p
 shell = """
 set -euo pipefail
 wd=$(pwd)
-out="$wd/{output[0]}"
-mkdir -p "$(dirname "$out")" "$wd/.tmp"
-rm -rf "$out"
+resolve_path() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) printf '%s' "$wd/$1" ;;
+    esac
+}
+assert_not_input() {
+    local out
+    out=$(resolve_path "$1")
+    shift
+    local inp
+    for inp in "$@"; do
+        [ -n "$inp" ] || continue
+        inp=$(resolve_path "$inp")
+        case "$inp" in
+            "$out"|"$out"/*)
+                echo "refusing to clear output $out: input $inp is inside it" 1>&2
+                exit 1
+                ;;
+        esac
+    done
+}
+in0=$(resolve_path "{input[0]}")
+in1=$(resolve_path "{input[1]}")
+out=$(resolve_path "{output[0]}")
+assert_not_input "$out" "$in0" "$in1"
+mkdir -p -- "$(dirname "$out")"
+rm -rf -- "$out"
 # private temp output dir for plasmidID's fixed NO_GROUP scratch (see plasmidid)
-tmp=$(mktemp -d "$wd/.tmp/plasmidid_unicycler_{sample}.XXXXXX")
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/plasmidid_unicycler_{sample}.XXXXXX")
 cleanup_scratch() { rm -rf -- "$tmp"; }
 trap cleanup_scratch EXIT
-gzip -cd "$wd/{input[0]}" > "$tmp/{sample}.scaffolds.fa"
+[ -s "$in0" ] || { echo "plasmidid_unicycler: missing/empty assembly input {input[0]}" 1>&2; exit 1; }
+[ -s "$in1" ] || { echo "plasmidid_unicycler: missing/empty reference {input[1]}" 1>&2; exit 1; }
+gzip -cd "$in0" > "$tmp/{sample}.scaffolds.fa"
 [ -s "$tmp/{sample}.scaffolds.fa" ] || { echo "plasmidid_unicycler: empty assembly for {sample}" 1>&2; exit 1; }
 plasmidID \\
-    -d "$wd/{input[1]}" \\
-    -s {sample} \\
+    -d "$in1" \\
+    -s "{sample}" \\
     -c "$tmp/{sample}.scaffolds.fa" \\
     --only-reconstruct -C 47 -S 47 -i 60 --no-trim -k 0.80 \\
     -o "$tmp"
 [ -d "$tmp/NO_GROUP/{sample}" ] || { echo "plasmidid_unicycler: plasmidID produced no output directory for {sample}" 1>&2; exit 1; }
 [ -n "$(find "$tmp/NO_GROUP/{sample}" -type f -print -quit)" ] || { echo "plasmidid_unicycler: plasmidID output directory is empty for {sample}" 1>&2; exit 1; }
-mv "$tmp/NO_GROUP/{sample}" "$out"
+mv -- "$tmp/NO_GROUP/{sample}" "$out"
 """
 
 [rules.resources]
@@ -5219,23 +5625,49 @@ when = "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_p
 shell = """
 set -euo pipefail
 wd=$(pwd)
-out="$wd/{output[0]}"
-mkdir -p "$(dirname "$out")" "$wd/.tmp"
-rm -rf "$out"
+resolve_path() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) printf '%s' "$wd/$1" ;;
+    esac
+}
+assert_not_input() {
+    local out
+    out=$(resolve_path "$1")
+    shift
+    local inp
+    for inp in "$@"; do
+        [ -n "$inp" ] || continue
+        inp=$(resolve_path "$inp")
+        case "$inp" in
+            "$out"|"$out"/*)
+                echo "refusing to clear output $out: input $inp is inside it" 1>&2
+                exit 1
+                ;;
+        esac
+    done
+}
+in0=$(resolve_path "{input[0]}")
+in1=$(resolve_path "{input[1]}")
+out=$(resolve_path "{output[0]}")
+assert_not_input "$out" "$in0" "$in1"
+mkdir -p -- "$(dirname "$out")"
+rm -rf -- "$out"
 # private temp output dir for plasmidID's fixed NO_GROUP scratch (see plasmidid)
-tmp=$(mktemp -d "$wd/.tmp/plasmidid_minia_{sample}.XXXXXX")
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/plasmidid_minia_{sample}.XXXXXX")
 cleanup_scratch() { rm -rf -- "$tmp"; }
 trap cleanup_scratch EXIT
-[ -s "$wd/{input[0]}" ] || { echo "plasmidid_minia: empty assembly for {sample}" 1>&2; exit 1; }
+[ -s "$in0" ] || { echo "plasmidid_minia: empty assembly for {sample}" 1>&2; exit 1; }
+[ -s "$in1" ] || { echo "plasmidid_minia: missing/empty reference {input[1]}" 1>&2; exit 1; }
 plasmidID \\
-    -d "$wd/{input[1]}" \\
-    -s {sample} \\
-    -c "$wd/{input[0]}" \\
+    -d "$in1" \\
+    -s "{sample}" \\
+    -c "$in0" \\
     --only-reconstruct -C 47 -S 47 -i 60 --no-trim -k 0.80 \\
     -o "$tmp"
 [ -d "$tmp/NO_GROUP/{sample}" ] || { echo "plasmidid_minia: plasmidID produced no output directory for {sample}" 1>&2; exit 1; }
 [ -n "$(find "$tmp/NO_GROUP/{sample}" -type f -print -quit)" ] || { echo "plasmidid_minia: plasmidID output directory is empty for {sample}" 1>&2; exit 1; }
-mv "$tmp/NO_GROUP/{sample}" "$out"
+mv -- "$tmp/NO_GROUP/{sample}" "$out"
 """
 
 [rules.resources]
@@ -5850,10 +6282,32 @@ depends_on = ["mosdepth_genome_nanopore"]
 shell = """
 set -euo pipefail
 wd=$(pwd)
-outdir="$wd/{output[0]}"
-rm -rf "$outdir"
+resolve_path() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) printf '%s' "$wd/$1" ;;
+    esac
+}
+assert_not_input() {
+    local out
+    out=$(resolve_path "$1")
+    shift
+    local inp
+    for inp in "$@"; do
+        [ -n "$inp" ] || continue
+        inp=$(resolve_path "$inp")
+        case "$inp" in
+            "$out"|"$out"/*)
+                echo "refusing to clear output $out: input $inp is inside it" 1>&2
+                exit 1
+                ;;
+        esac
+    done
+}
+outdir=$(resolve_path "{output[0]}")
+script=$(resolve_path "{input[1]}")
 shopt -s nullglob
-all_beds=(variants/mosdepth/*.reference.regions.bed.gz)
+all_beds=( {input[0]} )
 shopt -u nullglob
 # Mirror the upstream nanopore channel: consume only regions from currently
 # selected samples that pass min_mapped_reads (filtered primertrimmed BAM
@@ -5883,9 +6337,12 @@ if [ "${#all_beds[@]}" -gt 0 ]; then
         fi
     done
 fi
+assert_not_input "$outdir" "${all_beds[@]+"${all_beds[@]}"}" "$script"
+rm -rf -- "$outdir"
+[ -s "$script" ] || { echo "plot_mosdepth_genome_nanopore: missing/empty plot script {input[1]}" 1>&2; exit 1; }
 if [ "${#beds[@]}" -eq 0 ]; then
     echo "plot_mosdepth_genome_nanopore: no reference regions inputs; upstream channel would be empty" 1>&2
-    mkdir -p "$outdir"
+    mkdir -p -- "$outdir"
     printf 'no input regions\n' > "$outdir/NO_INPUTS.txt"
     exit 0
 fi
@@ -5909,7 +6366,7 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/oxo-vr-plot-mosdepth-genome-nanopore.XXXXXX")
 cleanup_scratch() { rm -rf -- "$tmp"; }
 trap cleanup_scratch EXIT
 input_csv=$(IFS=,; echo "${beds[*]}")
-Rscript "$wd/scripts/plot_mosdepth_regions.r" \\
+Rscript "$script" \\
     --input_files "$input_csv" \\
     --output_dir "$tmp" \\
     --output_suffix reference \\
@@ -5939,8 +6396,8 @@ else
     fi
     [ -s "$htsv" ] && [ -s "$hpdf" ] || { echo "plot_mosdepth_genome_nanopore: incomplete heatmap sentinel outputs" 1>&2; exit 1; }
 fi
-mkdir -p "$outdir"
-cp -a "$tmp/." "$outdir/"
+mkdir -p -- "$outdir"
+cp -a -- "$tmp/." "$outdir/"
 """
 
 [rules.resources]
@@ -5964,12 +6421,33 @@ depends_on = ["mosdepth_amplicon_nanopore"]
 shell = """
 set -euo pipefail
 wd=$(pwd)
-outdir="$wd/{output[1]}"
-mqc="$wd/{output[0]}"
-rm -rf "$outdir"
-rm -f "$mqc"
+resolve_path() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) printf '%s' "$wd/$1" ;;
+    esac
+}
+assert_not_input() {
+    local out
+    out=$(resolve_path "$1")
+    shift
+    local inp
+    for inp in "$@"; do
+        [ -n "$inp" ] || continue
+        inp=$(resolve_path "$inp")
+        case "$inp" in
+            "$out"|"$out"/*)
+                echo "refusing to clear output $out: input $inp is inside it" 1>&2
+                exit 1
+                ;;
+        esac
+    done
+}
+outdir=$(resolve_path "{output[1]}")
+mqc=$(resolve_path "{output[0]}")
+script=$(resolve_path "{input[1]}")
 shopt -s nullglob
-all_beds=(variants/mosdepth/*.amplicon.regions.bed.gz)
+all_beds=( {input[0]} )
 shopt -u nullglob
 # Mirror the upstream nanopore channel: consume only regions from currently
 # selected samples that pass min_mapped_reads (filtered primertrimmed BAM
@@ -5999,11 +6477,15 @@ if [ "${#all_beds[@]}" -gt 0 ]; then
         fi
     done
 fi
+assert_not_input "$outdir" "${all_beds[@]+"${all_beds[@]}"}" "$script"
+assert_not_input "$mqc" "${all_beds[@]+"${all_beds[@]}"}" "$script"
+rm -rf -- "$outdir"
+rm -f -- "$mqc"
+[ -s "$script" ] || { echo "plot_mosdepth_amplicon_nanopore: missing/empty plot script {input[1]}" 1>&2; exit 1; }
 if [ "${#beds[@]}" -eq 0 ]; then
     echo "plot_mosdepth_amplicon_nanopore: no amplicon regions inputs; upstream channel would be empty" 1>&2
-    mkdir -p "$outdir"
+    mkdir -p -- "$outdir" "$(dirname "$mqc")"
     printf 'no input regions\n' > "$outdir/NO_INPUTS.txt"
-    mkdir -p "$(dirname "$mqc")"
     printf 'sample\n' > "$mqc"
     exit 0
 fi
@@ -6027,7 +6509,7 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/oxo-vr-plot-mosdepth-amplicon-nanopore.XXXXXX")
 cleanup_scratch() { rm -rf -- "$tmp"; }
 trap cleanup_scratch EXIT
 input_csv=$(IFS=,; echo "${beds[*]}")
-Rscript "$wd/scripts/plot_mosdepth_regions.r" \\
+Rscript "$script" \\
     --input_files "$input_csv" \\
     --output_dir "$tmp" \\
     --output_suffix amplicon \\
@@ -6042,10 +6524,11 @@ for bed in "${beds[@]}"; do
     [ -s "$tmp/${samp}.amplicon.coverage.tsv" ] || { echo "plot_mosdepth_amplicon_nanopore: missing per-sample coverage TSV for $samp" 1>&2; exit 1; }
     [ -s "$tmp/${samp}.amplicon.coverage.pdf" ] || { echo "plot_mosdepth_amplicon_nanopore: missing per-sample coverage PDF for $samp" 1>&2; exit 1; }
 done
+mkdir -p -- "$(dirname "$mqc")"
 if [ "$want_heatmap" -eq 1 ]; then
     [ -s "$htsv" ] || { echo "plot_mosdepth_amplicon_nanopore: multi-sample heatmap TSV missing" 1>&2; exit 1; }
     [ -s "$hpdf" ] || { echo "plot_mosdepth_amplicon_nanopore: multi-sample heatmap PDF missing" 1>&2; exit 1; }
-    cp "$htsv" "$mqc"
+    cp -- "$htsv" "$mqc"
 else
     if [ "${#beds[@]}" -eq 1 ] && [ "$eff_ncol" -eq 5 ]; then
         # single-sample cohort: upstream emits no heatmap; derive the same
@@ -6072,8 +6555,8 @@ END {printf "sample"; for (i=1;i<=n;i++) printf "\\t%s", regions[i]; printf "\\n
     [ -s "$htsv" ] && [ -s "$hpdf" ] || { echo "plot_mosdepth_amplicon_nanopore: incomplete heatmap sentinel outputs" 1>&2; exit 1; }
 fi
 [ -s "$mqc" ] || { echo "plot_mosdepth_amplicon_nanopore: empty MultiQC amplicon heatmap TSV" 1>&2; exit 1; }
-mkdir -p "$outdir" "$(dirname "$mqc")"
-cp -a "$tmp/." "$outdir/"
+mkdir -p -- "$outdir" "$(dirname "$mqc")"
+cp -a -- "$tmp/." "$outdir/"
 """
 
 [rules.resources]

@@ -532,10 +532,13 @@ versions for the default path; user-visible differences are summarized here:
   accepts the upstream HTML-fragment summary (no `<html>` wrapper), and
   absolute input paths such as `--arg raw_dir=/data/project/reads` are
   preserved rather than prefixed with the working directory. That absolute
-  path sweep covers the 24 phase-3 rules; 18 non-phase-3 rules still use
-  `$wd/{...}` placeholders. `freyja_update` publishes only its three declared
-  database outputs, discarding upstream extra files with the per-run scratch
-  directory.
+  path sweep covers the 24 phase-3 rules, and all 18 assembly/QC/plot/Nextclade
+  rules now resolve their placeholder paths explicitly with guarded output
+  clearing; no rule prefixes placeholder paths with `$wd/` (a static guard
+  forbids `$wd/{...}`), and those 18 rules also stage scratch under
+  `${TMPDIR:-/tmp}` via per-rule `mktemp -d` + `EXIT` traps. `freyja_update`
+  publishes only its three declared database outputs, discarding upstream
+  extra files with the per-run scratch directory.
 
 ## Test
 

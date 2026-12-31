@@ -288,7 +288,7 @@ class QuastBlastPlasmidStrictTests(StrictAuditBase):
                  ">c1\nACGTACGTACGT\n")
         wd.write("assembly/spades/rnaviral/plasmidid/S1/old.txt", "STALE")
         shell, _, _, _ = wd.expand("plasmidid")
-        mut = shell.replace('rm -rf "$out"\n', "", 1)
+        mut = shell.replace('rm -rf -- "$out"\n', "", 1)
         self.assertNotEqual(mut, shell)
         proc = run_custom_shell(wd, mut)
         self.assertEqual(proc.returncode, 0, proc.stderr)
