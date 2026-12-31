@@ -1,0 +1,3078 @@
+{
+  "schema": "oxo-flow-viralrecon-branch-coverage-inventory/v1",
+  "source": {
+    "workflow": "main.oxoflow",
+    "rule_count": 104,
+    "dependencies": 57,
+    "generated_from_rule_file": true
+  },
+  "summary": {
+    "total_rules": 104,
+    "default_live_executed_distinct_rules": 41,
+    "default_live_runtime_skipped_distinct_rules": 7,
+    "default_live_plan_skipped_distinct_rules": 56,
+    "shell_executed_test_rules": 104,
+    "remaining_unreferenced_or_unexecuted_rules": 0,
+    "truth_table_scenarios": 53,
+    "hardened_rules": 12,
+    "engine_scenario_groups": 19
+  },
+  "live_default": {
+    "host_observation": {
+      "base_commit": "11ee5ee8ce28e2cd2a187fc5aa32debee01ffd14",
+      "samples": 2,
+      "succeeded_rule_invocations": 66,
+      "skipped_rule_invocations": 14,
+      "failed_rule_invocations": 0,
+      "exit_code": 0,
+      "skipped_reason": "condition evaluated to false",
+      "config_snapshot": {
+        "platform": "illumina",
+        "protocol": "amplicon",
+        "skip_flags": "all false",
+        "fastq_dir": "test/fixtures/raw_nanopore"
+      }
+    },
+    "distinct_rule_classification": {
+      "executed": [
+        "abacas",
+        "align_bowtie2",
+        "assemble_spades",
+        "assembly_kraken2_reads",
+        "bam_sort_index",
+        "bam_sort_index_trimmed",
+        "bandage",
+        "blast_assembly",
+        "build_bowtie2_index",
+        "build_snpeff_db",
+        "call_variants_ivar",
+        "cat_fastq",
+        "collapse_primers",
+        "cutadapt",
+        "fastp",
+        "fastqc_primers",
+        "fastqc_raw",
+        "fastqc_trim",
+        "freyja_boot",
+        "freyja_demix",
+        "freyja_variants",
+        "get_nextclade_dataset",
+        "get_primer_fasta",
+        "ivar_to_vcf",
+        "ivar_trim",
+        "kraken2",
+        "make_blast_db",
+        "mosdepth_amplicon",
+        "mosdepth_genome",
+        "multiqc",
+        "nextclade_clade_mqc",
+        "picard_metrics",
+        "plot_mosdepth_amplicon",
+        "plot_mosdepth_genome",
+        "prepare_genome",
+        "prepare_primer_fasta",
+        "quast_assembly",
+        "quast_consensus",
+        "sort_vcf",
+        "untar_kraken2_db",
+        "variants_long_table"
+      ],
+      "runtime_skipped": [
+        "consensus_call",
+        "consensus_filter",
+        "nextclade",
+        "pangolin",
+        "plot_base_density",
+        "snpeff_ann",
+        "snpsift_extract"
+      ],
+      "plan_skipped": [
+        "abacas_minia",
+        "abacas_unicycler",
+        "additional_annotation",
+        "align_bowtie2_hostfiltered",
+        "artic_guppyplex",
+        "artic_minion",
+        "assemble_minia",
+        "assemble_unicycler",
+        "assembly_fastq",
+        "bandage_unicycler",
+        "barcode_qc_manifest",
+        "bcftools_stats_nanopore",
+        "blast_assembly_minia",
+        "blast_assembly_unicycler",
+        "build_snpeff_db_additional",
+        "call_variants_bcftools",
+        "call_variants_bcftools_wgs",
+        "consensus_call_wgs",
+        "consensus_filter_bcftools",
+        "consensus_ivar",
+        "consensus_ivar_wgs",
+        "fastp_passthrough",
+        "filter_bam_samtools_nanopore",
+        "freyja_boot_updated",
+        "freyja_demix_updated",
+        "freyja_update",
+        "freyja_variants_nanopore",
+        "freyja_variants_wgs",
+        "gunzip_fasta",
+        "gunzip_gff",
+        "gunzip_primer_bed",
+        "kraken2_build",
+        "kraken2_nanopore",
+        "markduplicates",
+        "markduplicates_wgs",
+        "mosdepth_amplicon_nanopore",
+        "mosdepth_genome_nanopore",
+        "mosdepth_genome_wgs",
+        "multiqc_nanopore",
+        "nanoplot",
+        "nanopore_variants_reads_kraken2",
+        "nanopore_variants_reads_raw",
+        "norm_vcf_bcftools",
+        "pangolin_run_updated",
+        "pangolin_updatedata",
+        "picard_metrics_wgs",
+        "plasmidid",
+        "plasmidid_minia",
+        "plasmidid_unicycler",
+        "plot_mosdepth_amplicon_nanopore",
+        "plot_mosdepth_genome_nanopore",
+        "pycoqc",
+        "quast_assembly_minia",
+        "quast_assembly_unicycler",
+        "variants_long_table_bcftools",
+        "vcfuniq_nanopore"
+      ]
+    },
+    "why_14_rule_instances_skipped": "The 7 runtime-skipped rules (consensus_call, consensus_filter, nextclade, pangolin, plot_base_density, snpeff_ann, snpsift_extract) each carry the illumina runtime atom regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\\\s*0\\\\s*number\\\\sof\\\\srecords:\\\\s*(\\\\d+)', 1) > 0 in addition to mapped_reads > min_mapped_reads. The shipped live fixture produces zero variant records, so that atom is false for both samples: 7 rules x 2 samples = 14 skipped attempts. The other 41 planned rules ran (66 successful invocations including per-sample instances).",
+    "what_is_needed_to_execute_the_14_live": [
+      "Provide fixture/reference inputs whose iVar/bcftools variant calling yields a non-zero record count and whose variants/ivar/{sample}.bcftools_stats.txt has 'SN\\t0\\tnumber of records:\\t<N>' with N > 0 (or a real variant-bearing dataset), while mapped reads remain > config.min_mapped_reads.",
+      "For the gated nanopore branch, also stage reads with reads_count > config.min_guppyplex_reads and the staged nextclade_dataset / pango_database reference directories the host profile already provides (the host profile's staged nextclade/pango refdata are unused on illumina because these rules are runtime-gated off)."
+    ],
+    "why_56_planned_rules_are_statically_skipped": "Under shipped defaults (platform=illumina, protocol=amplicon, variant_caller=ivar, consensus_caller=bcftools, assemblers=spades, skip_markduplicates=true, skip_plasmidid=true, skip_* default false, additional_annotation and sequencing_summary empty, pango_database/freyja fixtures set, kraken2_db fixture set), 56 rules are gated off by static when clauses: nanopore-only rules (platform=nanopore), metagenomic-only rules (protocol=metagenomic), alternate callers/consensus/assemblers, update/build branches selected only when database/config paths are empty, and opt-in stages (host-filtered alignment, markduplicates, plasmidID, pycoQC, additional annotation, gunzip, etc.). Each is enabled in a truth-table config scenario; enabling a config branch live requires a matching profile/inputs/stubs.",
+    "default_config_profile_assessment": {
+      "repo_defaults": {
+        "platform": "illumina",
+        "protocol": "amplicon",
+        "raw_dir": "test/fixtures/raw",
+        "fastq_dir": "test/fixtures/raw_nanopore"
+      },
+      "upstream_reference_defaults": {
+        "platform": null,
+        "protocol": null,
+        "fastq_dir": null
+      },
+      "conclusion": "platform=illumina with raw_nanopore fixtures is a host profile choice, not a repo default defect. fastq_dir is read only on the platform=nanopore branch (barcode_qc and nanopore FASTQ globs); the illumina default consumes raw_dir=test/fixtures/raw, matching the shipped Illumina fixtures. Upstream leaves platform/protocol/fastq_dir unset; the port's documented illumina/amplicon default is deliberate. The host profile's fastq_dir override is inert on illumina and no host profile arguments were altered."
+    }
+  },
+  "branch_coverage": {
+    "static_when_gates": {
+      "method": "test/test_branch_truth_table.py compares every rule's when expression (runtime atoms deferred true) against an independent intended-gating model over 53 config scenarios, requiring every gated rule to appear both true and false; engine dry-run spot-check on a combined multi-gate scenario and engine gate-removal mutation test.",
+      "gated_rules": 103,
+      "always_on_rules": [
+        "prepare_genome"
+      ],
+      "config_atoms_covered": [
+        "additional_annotation",
+        "assemblers",
+        "consensus_caller",
+        "fasta_ends_gz",
+        "freyja_barcodes",
+        "freyja_lineages",
+        "gff_ends_gz",
+        "kraken2_assembly_host_filter",
+        "kraken2_db",
+        "kraken2_variants_host_filter",
+        "min_guppyplex_reads",
+        "min_mapped_reads",
+        "pango_database",
+        "platform",
+        "primer_bed_ends_gz",
+        "protocol",
+        "sequencing_summary",
+        "skip_abacas",
+        "skip_assembly",
+        "skip_assembly_quast",
+        "skip_bandage",
+        "skip_blast",
+        "skip_consensus",
+        "skip_consensus_plots",
+        "skip_cutadapt",
+        "skip_fastp",
+        "skip_fastqc",
+        "skip_freyja",
+        "skip_freyja_boot",
+        "skip_ivar_trim",
+        "skip_kraken2",
+        "skip_markduplicates",
+        "skip_mosdepth",
+        "skip_nanoplot",
+        "skip_nextclade",
+        "skip_pangolin",
+        "skip_picard_metrics",
+        "skip_plasmidid",
+        "skip_pycoqc",
+        "skip_snpeff",
+        "skip_variants",
+        "skip_variants_long_table",
+        "skip_variants_quast",
+        "variant_caller"
+      ],
+      "mutation_self_tests": [
+        "per-rule gate flip true->false/false->true in static model detected for every gated rule",
+        "engine dry-run comparison fails when snpeff_ann when is replaced by unconditional true under skip_snpeff=true"
+      ]
+    },
+    "runtime_when_gates": {
+      "reads_count_fastp_gt_zero": {
+        "rules": [
+          "align_bowtie2",
+          "align_bowtie2_hostfiltered",
+          "assembly_fastq",
+          "assembly_kraken2_reads",
+          "kraken2"
+        ],
+        "true_executed": [
+          "test/check_engine_runs.py:scenario_fastp_empty_reads_gate (nonempty kraken2, align_bowtie2, align_bowtie2_hostfiltered, assembly_fastq, assembly_kraken2_reads)"
+        ],
+        "false_executed": [
+          "test/check_engine_runs.py:scenario_fastp_empty_reads_gate (zero-record valid gzip fastp outputs; all five rules skipped, condition evaluated to false)"
+        ]
+      },
+      "reads_count_nanopore_gt_min_guppyplex": {
+        "rules": [
+          "artic_minion",
+          "bcftools_stats_nanopore",
+          "filter_bam_samtools_nanopore",
+          "freyja_boot",
+          "freyja_boot_updated",
+          "freyja_demix",
+          "freyja_demix_updated",
+          "freyja_variants_nanopore",
+          "mosdepth_amplicon_nanopore",
+          "mosdepth_genome_nanopore",
+          "nextclade",
+          "pangolin",
+          "pangolin_run_updated",
+          "plot_base_density",
+          "snpeff_ann",
+          "snpsift_extract",
+          "vcfuniq_nanopore"
+        ],
+        "true_executed": [
+          "test/check_engine_runs.py:scenario_nanopore_mosdepth_outputs",
+          "test/check_engine_runs.py:scenario_nanopore_plot_outputs",
+          "test/check_engine_runs.py:scenario_gated_variant_consensus_family (reads=20 > min_guppyplex_reads=10)"
+        ],
+        "false_executed": [
+          "test/check_engine_runs.py:scenario_min_guppyplex_propagation (reads=1 < 10)",
+          "test/check_engine_runs.py:scenario_plot_all_filtered (nanopore all-filtered)",
+          "test/check_engine_runs.py:scenario_gated_variant_consensus_family (reads=10 equality skips)"
+        ],
+        "note": "The same reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads expression is evaluated by the engine for each rule; per-rule shell behavior and outputs are executed in the shell-test modules listed per rule."
+      },
+      "mapped_reads_gt_min_mapped_reads": {
+        "rules": [
+          "bam_sort_index_trimmed",
+          "call_variants_bcftools",
+          "call_variants_bcftools_wgs",
+          "call_variants_ivar",
+          "consensus_call",
+          "consensus_call_wgs",
+          "consensus_filter",
+          "consensus_filter_bcftools",
+          "consensus_ivar",
+          "consensus_ivar_wgs",
+          "freyja_boot",
+          "freyja_boot_updated",
+          "freyja_demix",
+          "freyja_demix_updated",
+          "freyja_variants",
+          "freyja_variants_nanopore",
+          "freyja_variants_wgs",
+          "ivar_to_vcf",
+          "ivar_trim",
+          "markduplicates",
+          "markduplicates_wgs",
+          "mosdepth_amplicon",
+          "mosdepth_amplicon_nanopore",
+          "mosdepth_genome",
+          "mosdepth_genome_nanopore",
+          "mosdepth_genome_wgs",
+          "nextclade",
+          "norm_vcf_bcftools",
+          "pangolin",
+          "pangolin_run_updated",
+          "picard_metrics",
+          "picard_metrics_wgs",
+          "plot_base_density",
+          "snpeff_ann",
+          "snpsift_extract",
+          "sort_vcf"
+        ],
+        "true_executed": [
+          "default live run (host observation) for default-enabled mapped-gated rules",
+          "test/check_engine_runs.py:scenario_freyja_gates (mapped=100 > 1)",
+          "test/check_engine_runs.py:scenario_nanopore_mosdepth_outputs",
+          "test/check_engine_runs.py:scenario_gated_variant_consensus_family (mapped=5000 > 1000)"
+        ],
+        "false_executed": [
+          "test/check_engine_runs.py:scenario_align_zero_mapped (mapped=0 gates downstream ivar_trim)",
+          "test/check_engine_runs.py:scenario_plot_all_filtered (mapped=0 skips mosdepth/plot)",
+          "test/check_engine_runs.py:scenario_freyja_gates (low-mapped illumina/updated cases)",
+          "test/check_engine_runs.py:scenario_plot_base_density_gates (mapped=1000 equality/0 skips)",
+          "test/check_engine_runs.py:scenario_gated_variant_consensus_family (mapped=1000 equality skips)"
+        ]
+      },
+      "variant_records_gt_zero": {
+        "rules": [
+          "consensus_call",
+          "consensus_call_wgs",
+          "consensus_filter",
+          "consensus_filter_bcftools",
+          "nextclade",
+          "pangolin",
+          "pangolin_run_updated",
+          "plot_base_density",
+          "snpeff_ann",
+          "snpsift_extract"
+        ],
+        "true_executed": [
+          "test/check_engine_runs.py:scenario_gated_variant_consensus_family (records=1; all ten rules with this atom execute, with exact output assertions for filtered VCF, snpEff/SnpSift, Pangolin/Nextclade, consensus FASTA and base density)"
+        ],
+        "false_executed": [
+          "default live run (host observation: 7 rules x 2 samples = 14 skipped with condition evaluated to false)",
+          "test/check_engine_runs.py:scenario_gated_variant_consensus_family (records=0; all ten rules skip, including explicit zero-stats skips for consensus_filter, consensus_filter_bcftools, consensus_call, consensus_call_wgs, pangolin_run_updated; gate-removal mutation executes snpeff_ann)"
+        ]
+      }
+    }
+  },
+  "test_method_notes": [
+    "Every rule is executed via its extracted production shell body under bash with deterministic stubs/fixtures in the shell_test_modules listed per rule. multiqc and multiqc_nanopore are rendered/run directly in temporary directories by test_rule_multiqc.py and test_audit_g2_multiqc.py (manual production-shell harness, not RuleWorkdir).",
+    "Real oxo-flow engine scenarios (test/check_engine_runs.py) strip [rules.environment], use minimal env-less workflows and deterministic boundary stubs; they verify engine literal-glob inputs, when-gate evaluation, DAG ordering and output contracts, not real tool scientific equivalence.",
+    "Conda environments, network-dependent database builds/downloads and real external binaries are not executed in these offline tests."
+  ],
+  "hardening": {
+    "hardened_rules": [
+      "consensus_call",
+      "consensus_call_wgs",
+      "consensus_filter",
+      "consensus_filter_bcftools",
+      "consensus_ivar",
+      "consensus_ivar_wgs",
+      "snpeff_ann",
+      "snpsift_extract",
+      "pangolin",
+      "pangolin_run_updated",
+      "nextclade",
+      "plot_base_density"
+    ],
+    "common_hardening": [
+      "set -euo pipefail",
+      "resolve_path absolute/relative input handling",
+      "assert_not_input guard for every declared output before any clear",
+      "guarded rm -f -- stale-output clearing per output",
+      "per-rule private mktemp -d under ${TMPDIR:-/tmp} with EXIT trap",
+      "fail-closed input and declared-output validation",
+      "atomic mv -- staging into declared outputs"
+    ],
+    "mutation_and_failure_tests": {
+      "test/test_rule_consensus.py": [
+        "consensus_call/consensus_call_wgs/consensus_filter/consensus_filter_bcftools failure injection, corrupt/missing inputs, malformed output guards",
+        "mutation: removing stale clear leaves stale file",
+        "mutation: removing fail-closed guard accepts bad output"
+      ],
+      "test/test_rule_variants.py": [
+        "consensus_ivar/consensus_ivar_wgs exact FASTA and iVar args, failure injection, missing/corrupt inputs, malformed output",
+        "mutation: removing stale clear leaves stale file",
+        "mutation: removing guard accepts header-only FASTA"
+      ],
+      "test/test_rule_branch_coverage_phase4.py": [
+        "for each of 12 hardened rules and each output: aliasing output to input is refused and input is preserved",
+        "mutation: neutering assert_not_input deletes input",
+        "static shell-shape guard; mutation: removing trap detected"
+      ],
+      "test/check_engine_runs.py": [
+        "scenario_gated_variant_consensus_family: all 12 hardened rules executed with deterministic boundary stubs; exact numeric/content assertions, scratch clean; zero-variant/threshold skip branches; mutation: removing the runtime variant-record atom makes snpeff_ann run on the zero-variant fixture"
+      ]
+    }
+  },
+  "deviations_and_fixes": [
+    "Removed unreachable inner (config.platform == 'nanopore' || ...) clauses from consensus_filter, consensus_filter_bcftools, consensus_call, consensus_call_wgs when expressions; outer platform != 'nanopore' made the nanopore alternative dead. Replaced with the live variant_records > 0 gate.",
+    "barcode_qc_manifest fastq_dir input pattern changed to barcode*/*.fastq.gz so engine v0.38.1 Dir-pattern >=1-match validation accepts nested nanopore barcode FASTQs.",
+    "untar_kraken2_db made POSIX-portable: dropped GNU-only tar -a (auto-detect works on GNU/BSD) and replaced GNU grep -o -P prefix counting with sed/awk portable prefix counting.",
+    "Default config/profile evaluation: illumina default + raw_nanopore fastq_dir is host profile choice; fastq_dir is inert on illumina and repo defaults match shipped Illumina fixtures; no repo default change and no host profile change."
+  ],
+  "rules": [
+    {
+      "name": "gunzip_fasta",
+      "when": "config.fasta_ends_gz",
+      "gate_kind": "static",
+      "config_atoms": [
+        "fasta_ends_gz"
+      ],
+      "runtime_atoms": [],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_reference_prep_gates"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "gunzip_gff",
+      "when": "config.gff_ends_gz",
+      "gate_kind": "static",
+      "config_atoms": [
+        "gff_ends_gz"
+      ],
+      "runtime_atoms": [],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_reference_prep_gates"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "gunzip_primer_bed",
+      "when": "config.primer_bed_ends_gz",
+      "gate_kind": "static",
+      "config_atoms": [
+        "primer_bed_ends_gz"
+      ],
+      "runtime_atoms": [],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_reference_prep_gates"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "prepare_genome",
+      "when": null,
+      "gate_kind": "none",
+      "config_atoms": [],
+      "runtime_atoms": [],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase2.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_reference_and_assembly_rules"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "untar_kraken2_db",
+      "when": "!config.skip_kraken2 && config.kraken2_db != ''",
+      "gate_kind": "static",
+      "config_atoms": [
+        "kraken2_db",
+        "skip_kraken2"
+      ],
+      "runtime_atoms": [],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_reference_prep_gates"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "kraken2_build",
+      "when": "!config.skip_kraken2 && config.kraken2_db == ''",
+      "gate_kind": "static",
+      "config_atoms": [
+        "kraken2_db",
+        "skip_kraken2"
+      ],
+      "runtime_atoms": [],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_reference_prep_gates"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "collapse_primers",
+      "when": "(config.platform == 'nanopore' && !config.skip_mosdepth) || (config.protocol == 'amplicon' && !config.skip_variants && !config.skip_mosdepth)",
+      "gate_kind": "static",
+      "config_atoms": [
+        "platform",
+        "protocol",
+        "skip_mosdepth",
+        "skip_variants"
+      ],
+      "runtime_atoms": [],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_nanopore.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "get_primer_fasta",
+      "when": "config.protocol == 'amplicon' && !config.skip_assembly && !config.skip_cutadapt && config.platform != 'nanopore'",
+      "gate_kind": "static",
+      "config_atoms": [
+        "platform",
+        "protocol",
+        "skip_assembly",
+        "skip_cutadapt"
+      ],
+      "runtime_atoms": [],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_index_and_mosdepth_wgs_gates"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "build_bowtie2_index",
+      "when": "!config.skip_variants && config.platform != 'nanopore'",
+      "gate_kind": "static",
+      "config_atoms": [
+        "platform",
+        "skip_variants"
+      ],
+      "runtime_atoms": [],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_index_and_mosdepth_wgs_gates"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "get_nextclade_dataset",
+      "when": "!config.skip_consensus && !config.skip_nextclade",
+      "gate_kind": "static",
+      "config_atoms": [
+        "skip_consensus",
+        "skip_nextclade"
+      ],
+      "runtime_atoms": [],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_g2.py",
+          "test_rule_workdir_paths.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "make_blast_db",
+      "when": "!config.skip_assembly && !config.skip_blast && config.platform != 'nanopore'",
+      "gate_kind": "static",
+      "config_atoms": [
+        "platform",
+        "skip_assembly",
+        "skip_blast"
+      ],
+      "runtime_atoms": [],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase2.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_reference_and_assembly_rules"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "build_snpeff_db",
+      "when": "!config.skip_variants && !config.skip_snpeff",
+      "gate_kind": "static",
+      "config_atoms": [
+        "skip_snpeff",
+        "skip_variants"
+      ],
+      "runtime_atoms": [],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase2.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_reference_and_assembly_rules"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "cat_fastq",
+      "when": "config.platform != 'nanopore'",
+      "gate_kind": "static",
+      "config_atoms": [
+        "platform"
+      ],
+      "runtime_atoms": [],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase3.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "fastqc_raw",
+      "when": "!config.skip_fastqc && config.platform != 'nanopore'",
+      "gate_kind": "static",
+      "config_atoms": [
+        "platform",
+        "skip_fastqc"
+      ],
+      "runtime_atoms": [],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase3.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "fastp",
+      "when": "!config.skip_fastp && config.platform != 'nanopore'",
+      "gate_kind": "static",
+      "config_atoms": [
+        "platform",
+        "skip_fastp"
+      ],
+      "runtime_atoms": [],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase3.py",
+          "test_rule_multiqc.py",
+          "test_rule_routing.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_align_zero_mapped",
+          "test/check_engine_runs.py:scenario_fastp_empty_reads_gate"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "fastp_passthrough",
+      "when": "config.skip_fastp && config.platform != 'nanopore'",
+      "gate_kind": "static",
+      "config_atoms": [
+        "platform",
+        "skip_fastp"
+      ],
+      "runtime_atoms": [],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_routing.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "fastqc_trim",
+      "when": "!config.skip_fastp && !config.skip_fastqc && config.platform != 'nanopore'",
+      "gate_kind": "static",
+      "config_atoms": [
+        "platform",
+        "skip_fastp",
+        "skip_fastqc"
+      ],
+      "runtime_atoms": [],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase3.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "kraken2",
+      "when": "!config.skip_kraken2 && config.platform != 'nanopore' && (config.skip_fastp || reads_count('fastp/{sample}_1.fastp.fastq.gz') > 0)",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "platform",
+        "skip_fastp",
+        "skip_kraken2"
+      ],
+      "runtime_atoms": [
+        "reads_count_fastp_gt_zero"
+      ],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_g2_multiqc.py",
+          "test_rule_branch_coverage.py",
+          "test_rule_branch_coverage_phase3.py",
+          "test_rule_nanopore.py",
+          "test_rule_routing.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_fastp_empty_reads_gate",
+          "test/check_engine_runs.py:scenario_reference_prep_gates"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "align_bowtie2",
+      "when": "!config.skip_variants && config.platform != 'nanopore' && (config.skip_kraken2 || !config.kraken2_variants_host_filter) && (config.skip_fastp || reads_count('fastp/{sample}_1.fastp.fastq.gz') > 0)",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "kraken2_variants_host_filter",
+        "platform",
+        "skip_fastp",
+        "skip_kraken2",
+        "skip_variants"
+      ],
+      "runtime_atoms": [
+        "reads_count_fastp_gt_zero"
+      ],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_routing.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_align_zero_mapped",
+          "test/check_engine_runs.py:scenario_fastp_empty_reads_gate"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "align_bowtie2_hostfiltered",
+      "when": "!config.skip_variants && config.platform != 'nanopore' && !config.skip_kraken2 && config.kraken2_variants_host_filter && (config.skip_fastp || reads_count('fastp/{sample}_1.fastp.fastq.gz') > 0)",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "kraken2_variants_host_filter",
+        "platform",
+        "skip_fastp",
+        "skip_kraken2",
+        "skip_variants"
+      ],
+      "runtime_atoms": [
+        "reads_count_fastp_gt_zero"
+      ],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_routing.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_fastp_empty_reads_gate"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "bam_sort_index",
+      "when": "!config.skip_variants && config.platform != 'nanopore'",
+      "gate_kind": "static",
+      "config_atoms": [
+        "platform",
+        "skip_variants"
+      ],
+      "runtime_atoms": [],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_g2_strict.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_align_zero_mapped"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "ivar_trim",
+      "when": "!config.skip_variants && config.platform != 'nanopore' && !config.skip_ivar_trim && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "min_mapped_reads",
+        "platform",
+        "protocol",
+        "skip_ivar_trim",
+        "skip_variants"
+      ],
+      "runtime_atoms": [
+        "mapped_reads_gt_min_mapped_reads"
+      ],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_g2_strict.py",
+          "test_rule_branch_coverage_phase3.py",
+          "test_rule_consensus.py",
+          "test_rule_multiqc.py",
+          "test_rule_variants.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_align_zero_mapped",
+          "test/check_engine_runs.py:scenario_plot_all_filtered"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "bam_sort_index_trimmed",
+      "when": "!config.skip_variants && config.platform != 'nanopore' && !config.skip_ivar_trim && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "min_mapped_reads",
+        "platform",
+        "protocol",
+        "skip_ivar_trim",
+        "skip_variants"
+      ],
+      "runtime_atoms": [
+        "mapped_reads_gt_min_mapped_reads"
+      ],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_g2_strict.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "markduplicates",
+      "when": "!config.skip_variants && !config.skip_markduplicates && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "min_mapped_reads",
+        "protocol",
+        "skip_markduplicates",
+        "skip_variants"
+      ],
+      "runtime_atoms": [
+        "mapped_reads_gt_min_mapped_reads"
+      ],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_g2_strict.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "markduplicates_wgs",
+      "when": "!config.skip_variants && !config.skip_markduplicates && config.protocol == 'metagenomic' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "min_mapped_reads",
+        "protocol",
+        "skip_markduplicates",
+        "skip_variants"
+      ],
+      "runtime_atoms": [
+        "mapped_reads_gt_min_mapped_reads"
+      ],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_g2_strict.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "picard_metrics",
+      "when": "!config.skip_variants && config.platform != 'nanopore' && !config.skip_picard_metrics && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "min_mapped_reads",
+        "platform",
+        "protocol",
+        "skip_picard_metrics",
+        "skip_variants"
+      ],
+      "runtime_atoms": [
+        "mapped_reads_gt_min_mapped_reads"
+      ],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_g2_strict.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "picard_metrics_wgs",
+      "when": "!config.skip_variants && !config.skip_picard_metrics && config.protocol == 'metagenomic' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "min_mapped_reads",
+        "protocol",
+        "skip_picard_metrics",
+        "skip_variants"
+      ],
+      "runtime_atoms": [
+        "mapped_reads_gt_min_mapped_reads"
+      ],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_g2_strict.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "mosdepth_genome",
+      "when": "!config.skip_variants && config.platform != 'nanopore' && !config.skip_mosdepth && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "min_mapped_reads",
+        "platform",
+        "protocol",
+        "skip_mosdepth",
+        "skip_variants"
+      ],
+      "runtime_atoms": [
+        "mapped_reads_gt_min_mapped_reads"
+      ],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_g2.py",
+          "test_rule_branch_coverage_phase3.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_plot_all_filtered"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "mosdepth_genome_wgs",
+      "when": "!config.skip_variants && !config.skip_mosdepth && config.protocol == 'metagenomic' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "min_mapped_reads",
+        "protocol",
+        "skip_mosdepth",
+        "skip_variants"
+      ],
+      "runtime_atoms": [
+        "mapped_reads_gt_min_mapped_reads"
+      ],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_index_and_mosdepth_wgs_gates"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "plot_mosdepth_genome",
+      "when": "!config.skip_variants && !config.skip_mosdepth",
+      "gate_kind": "static",
+      "config_atoms": [
+        "skip_mosdepth",
+        "skip_variants"
+      ],
+      "runtime_atoms": [],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_g2.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_illumina_plot_outputs",
+          "test/check_engine_runs.py:scenario_plot_all_filtered"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "mosdepth_amplicon",
+      "when": "!config.skip_variants && config.platform != 'nanopore' && !config.skip_mosdepth && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "min_mapped_reads",
+        "platform",
+        "protocol",
+        "skip_mosdepth",
+        "skip_variants"
+      ],
+      "runtime_atoms": [
+        "mapped_reads_gt_min_mapped_reads"
+      ],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_g2.py",
+          "test_rule_branch_coverage_phase3.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_plot_all_filtered"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "plot_mosdepth_amplicon",
+      "when": "!config.skip_variants && !config.skip_mosdepth && config.protocol == 'amplicon'",
+      "gate_kind": "static",
+      "config_atoms": [
+        "protocol",
+        "skip_mosdepth",
+        "skip_variants"
+      ],
+      "runtime_atoms": [],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_g2.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_illumina_plot_outputs",
+          "test/check_engine_runs.py:scenario_plot_all_filtered"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "freyja_variants",
+      "when": "!config.skip_variants && !config.skip_freyja && config.protocol == 'amplicon' && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "min_mapped_reads",
+        "platform",
+        "protocol",
+        "skip_freyja",
+        "skip_variants"
+      ],
+      "runtime_atoms": [
+        "mapped_reads_gt_min_mapped_reads"
+      ],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase3.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "freyja_variants_wgs",
+      "when": "!config.skip_variants && !config.skip_freyja && config.protocol == 'metagenomic' && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "min_mapped_reads",
+        "platform",
+        "protocol",
+        "skip_freyja",
+        "skip_variants"
+      ],
+      "runtime_atoms": [
+        "mapped_reads_gt_min_mapped_reads"
+      ],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase3.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "freyja_demix",
+      "when": "!config.skip_variants && !config.skip_freyja && config.freyja_barcodes != '' && config.freyja_lineages != '' && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads))",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "freyja_barcodes",
+        "freyja_lineages",
+        "min_guppyplex_reads",
+        "min_mapped_reads",
+        "platform",
+        "skip_freyja",
+        "skip_variants"
+      ],
+      "runtime_atoms": [
+        "reads_count_nanopore_gt_min_guppyplex",
+        "mapped_reads_gt_min_mapped_reads"
+      ],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_g2.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_freyja_gates"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "freyja_boot",
+      "when": "!config.skip_variants && !config.skip_freyja && !config.skip_freyja_boot && config.freyja_barcodes != '' && config.freyja_lineages != '' && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads))",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "freyja_barcodes",
+        "freyja_lineages",
+        "min_guppyplex_reads",
+        "min_mapped_reads",
+        "platform",
+        "skip_freyja",
+        "skip_freyja_boot",
+        "skip_variants"
+      ],
+      "runtime_atoms": [
+        "reads_count_nanopore_gt_min_guppyplex",
+        "mapped_reads_gt_min_mapped_reads"
+      ],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_g2.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_freyja_gates"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "freyja_update",
+      "when": "!config.skip_variants && !config.skip_freyja && (config.freyja_barcodes == '' || config.freyja_lineages == '')",
+      "gate_kind": "static",
+      "config_atoms": [
+        "freyja_barcodes",
+        "freyja_lineages",
+        "skip_freyja",
+        "skip_variants"
+      ],
+      "runtime_atoms": [],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase3.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "freyja_demix_updated",
+      "when": "!config.skip_variants && !config.skip_freyja && (config.freyja_barcodes == '' || config.freyja_lineages == '') && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads))",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "freyja_barcodes",
+        "freyja_lineages",
+        "min_guppyplex_reads",
+        "min_mapped_reads",
+        "platform",
+        "skip_freyja",
+        "skip_variants"
+      ],
+      "runtime_atoms": [
+        "reads_count_nanopore_gt_min_guppyplex",
+        "mapped_reads_gt_min_mapped_reads"
+      ],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_g2.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_freyja_gates"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "freyja_boot_updated",
+      "when": "!config.skip_variants && !config.skip_freyja && !config.skip_freyja_boot && (config.freyja_barcodes == '' || config.freyja_lineages == '') && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads))",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "freyja_barcodes",
+        "freyja_lineages",
+        "min_guppyplex_reads",
+        "min_mapped_reads",
+        "platform",
+        "skip_freyja",
+        "skip_freyja_boot",
+        "skip_variants"
+      ],
+      "runtime_atoms": [
+        "reads_count_nanopore_gt_min_guppyplex",
+        "mapped_reads_gt_min_mapped_reads"
+      ],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_g2.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_freyja_gates"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "call_variants_ivar",
+      "when": "!config.skip_variants && config.platform != 'nanopore' && config.variant_caller == 'ivar' && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "min_mapped_reads",
+        "platform",
+        "protocol",
+        "skip_variants",
+        "variant_caller"
+      ],
+      "runtime_atoms": [
+        "mapped_reads_gt_min_mapped_reads"
+      ],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_variants.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "call_variants_bcftools",
+      "when": "!config.skip_variants && config.platform != 'nanopore' && config.variant_caller == 'bcftools' && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "min_mapped_reads",
+        "platform",
+        "protocol",
+        "skip_variants",
+        "variant_caller"
+      ],
+      "runtime_atoms": [
+        "mapped_reads_gt_min_mapped_reads"
+      ],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_variants.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "call_variants_bcftools_wgs",
+      "when": "!config.skip_variants && config.platform != 'nanopore' && config.protocol == 'metagenomic' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "min_mapped_reads",
+        "platform",
+        "protocol",
+        "skip_variants"
+      ],
+      "runtime_atoms": [
+        "mapped_reads_gt_min_mapped_reads"
+      ],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_variants.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "ivar_to_vcf",
+      "when": "!config.skip_variants && config.platform != 'nanopore' && config.variant_caller == 'ivar' && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "min_mapped_reads",
+        "platform",
+        "protocol",
+        "skip_variants",
+        "variant_caller"
+      ],
+      "runtime_atoms": [
+        "mapped_reads_gt_min_mapped_reads"
+      ],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_variants.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "sort_vcf",
+      "when": "!config.skip_variants && config.platform != 'nanopore' && config.variant_caller == 'ivar' && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "min_mapped_reads",
+        "platform",
+        "protocol",
+        "skip_variants",
+        "variant_caller"
+      ],
+      "runtime_atoms": [
+        "mapped_reads_gt_min_mapped_reads"
+      ],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_variants.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "norm_vcf_bcftools",
+      "when": "!config.skip_variants && (config.variant_caller == 'bcftools' || config.protocol == 'metagenomic') && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "min_mapped_reads",
+        "platform",
+        "protocol",
+        "skip_variants",
+        "variant_caller"
+      ],
+      "runtime_atoms": [
+        "mapped_reads_gt_min_mapped_reads"
+      ],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_variants.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "snpeff_ann",
+      "when": "!config.skip_variants && !config.skip_snpeff && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0))",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "min_guppyplex_reads",
+        "min_mapped_reads",
+        "platform",
+        "skip_snpeff",
+        "skip_variants"
+      ],
+      "runtime_atoms": [
+        "reads_count_nanopore_gt_min_guppyplex",
+        "mapped_reads_gt_min_mapped_reads",
+        "variant_records_gt_zero"
+      ],
+      "live_default": "runtime_skipped",
+      "live_reason": "Static gate true and mapped reads above min_mapped_reads, but the live fixture yielded zero bcftools_stats variant records, so the variant_records_gt_zero runtime atom evaluated false (condition evaluated to false). Two samples -> 2 of the 14 skipped rule instances.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase3.py",
+          "test_rule_branch_coverage_phase4.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_gated_variant_consensus_family",
+          "test/check_engine_runs.py:scenario_min_guppyplex_propagation"
+        ],
+        "hardened": true
+      }
+    },
+    {
+      "name": "snpsift_extract",
+      "when": "!config.skip_variants && !config.skip_snpeff && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0))",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "min_guppyplex_reads",
+        "min_mapped_reads",
+        "platform",
+        "skip_snpeff",
+        "skip_variants"
+      ],
+      "runtime_atoms": [
+        "reads_count_nanopore_gt_min_guppyplex",
+        "mapped_reads_gt_min_mapped_reads",
+        "variant_records_gt_zero"
+      ],
+      "live_default": "runtime_skipped",
+      "live_reason": "Static gate true and mapped reads above min_mapped_reads, but the live fixture yielded zero bcftools_stats variant records, so the variant_records_gt_zero runtime atom evaluated false (condition evaluated to false). Two samples -> 2 of the 14 skipped rule instances.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase3.py",
+          "test_rule_branch_coverage_phase4.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_gated_variant_consensus_family",
+          "test/check_engine_runs.py:scenario_min_guppyplex_propagation"
+        ],
+        "hardened": true
+      }
+    },
+    {
+      "name": "consensus_filter",
+      "when": "!config.skip_consensus && config.consensus_caller == 'bcftools' && config.variant_caller == 'ivar' && config.protocol == 'amplicon' && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "consensus_caller",
+        "min_mapped_reads",
+        "platform",
+        "protocol",
+        "skip_consensus",
+        "variant_caller"
+      ],
+      "runtime_atoms": [
+        "mapped_reads_gt_min_mapped_reads",
+        "variant_records_gt_zero"
+      ],
+      "live_default": "runtime_skipped",
+      "live_reason": "Static gate true and mapped reads above min_mapped_reads, but the live fixture yielded zero bcftools_stats variant records, so the variant_records_gt_zero runtime atom evaluated false (condition evaluated to false). Two samples -> 2 of the 14 skipped rule instances.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase4.py",
+          "test_rule_consensus.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_gated_variant_consensus_family"
+        ],
+        "hardened": true
+      }
+    },
+    {
+      "name": "consensus_filter_bcftools",
+      "when": "!config.skip_consensus && config.consensus_caller == 'bcftools' && (config.variant_caller == 'bcftools' || config.protocol == 'metagenomic') && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "consensus_caller",
+        "min_mapped_reads",
+        "platform",
+        "protocol",
+        "skip_consensus",
+        "variant_caller"
+      ],
+      "runtime_atoms": [
+        "mapped_reads_gt_min_mapped_reads",
+        "variant_records_gt_zero"
+      ],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase4.py",
+          "test_rule_consensus.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_gated_variant_consensus_family"
+        ],
+        "hardened": true
+      }
+    },
+    {
+      "name": "consensus_call",
+      "when": "!config.skip_consensus && config.consensus_caller == 'bcftools' && config.protocol == 'amplicon' && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "consensus_caller",
+        "min_mapped_reads",
+        "platform",
+        "protocol",
+        "skip_consensus"
+      ],
+      "runtime_atoms": [
+        "mapped_reads_gt_min_mapped_reads",
+        "variant_records_gt_zero"
+      ],
+      "live_default": "runtime_skipped",
+      "live_reason": "Static gate true and mapped reads above min_mapped_reads, but the live fixture yielded zero bcftools_stats variant records, so the variant_records_gt_zero runtime atom evaluated false (condition evaluated to false). Two samples -> 2 of the 14 skipped rule instances.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase4.py",
+          "test_rule_consensus.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_gated_variant_consensus_family"
+        ],
+        "hardened": true
+      }
+    },
+    {
+      "name": "consensus_call_wgs",
+      "when": "!config.skip_consensus && config.consensus_caller == 'bcftools' && config.protocol == 'metagenomic' && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "consensus_caller",
+        "min_mapped_reads",
+        "platform",
+        "protocol",
+        "skip_consensus"
+      ],
+      "runtime_atoms": [
+        "mapped_reads_gt_min_mapped_reads",
+        "variant_records_gt_zero"
+      ],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase4.py",
+          "test_rule_consensus.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_gated_variant_consensus_family"
+        ],
+        "hardened": true
+      }
+    },
+    {
+      "name": "consensus_ivar",
+      "when": "!config.skip_consensus && config.consensus_caller == 'ivar' && config.protocol == 'amplicon' && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "consensus_caller",
+        "min_mapped_reads",
+        "platform",
+        "protocol",
+        "skip_consensus"
+      ],
+      "runtime_atoms": [
+        "mapped_reads_gt_min_mapped_reads"
+      ],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase4.py",
+          "test_rule_variants.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_gated_variant_consensus_family"
+        ],
+        "hardened": true
+      }
+    },
+    {
+      "name": "consensus_ivar_wgs",
+      "when": "!config.skip_consensus && config.consensus_caller == 'ivar' && config.protocol == 'metagenomic' && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "consensus_caller",
+        "min_mapped_reads",
+        "platform",
+        "protocol",
+        "skip_consensus"
+      ],
+      "runtime_atoms": [
+        "mapped_reads_gt_min_mapped_reads"
+      ],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase4.py",
+          "test_rule_variants.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_gated_variant_consensus_family"
+        ],
+        "hardened": true
+      }
+    },
+    {
+      "name": "quast_consensus",
+      "when": "!config.skip_consensus && !config.skip_variants_quast",
+      "gate_kind": "static",
+      "config_atoms": [
+        "skip_consensus",
+        "skip_variants_quast"
+      ],
+      "runtime_atoms": [],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_g2_strict.py",
+          "test_rule_workdir_paths.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "pangolin",
+      "when": "!config.skip_consensus && !config.skip_pangolin && config.pango_database != '' && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0))",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "min_guppyplex_reads",
+        "min_mapped_reads",
+        "pango_database",
+        "platform",
+        "skip_consensus",
+        "skip_pangolin"
+      ],
+      "runtime_atoms": [
+        "reads_count_nanopore_gt_min_guppyplex",
+        "mapped_reads_gt_min_mapped_reads",
+        "variant_records_gt_zero"
+      ],
+      "live_default": "runtime_skipped",
+      "live_reason": "Static gate true and mapped reads above min_mapped_reads, but the live fixture yielded zero bcftools_stats variant records, so the variant_records_gt_zero runtime atom evaluated false (condition evaluated to false). Two samples -> 2 of the 14 skipped rule instances.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_annotation.py",
+          "test_rule_branch_coverage.py",
+          "test_rule_branch_coverage_phase3.py",
+          "test_rule_branch_coverage_phase4.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_additional_annotation",
+          "test/check_engine_runs.py:scenario_gated_variant_consensus_family",
+          "test/check_engine_runs.py:scenario_long_table_zero_mixed_skip",
+          "test/check_engine_runs.py:scenario_pangolin_update_and_nextclade_clade"
+        ],
+        "hardened": true
+      }
+    },
+    {
+      "name": "pangolin_updatedata",
+      "when": "!config.skip_consensus && !config.skip_pangolin && config.pango_database == ''",
+      "gate_kind": "static",
+      "config_atoms": [
+        "pango_database",
+        "skip_consensus",
+        "skip_pangolin"
+      ],
+      "runtime_atoms": [],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_pangolin_update_and_nextclade_clade"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "pangolin_run_updated",
+      "when": "!config.skip_consensus && !config.skip_pangolin && config.pango_database == '' && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0))",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "min_guppyplex_reads",
+        "min_mapped_reads",
+        "pango_database",
+        "platform",
+        "skip_consensus",
+        "skip_pangolin"
+      ],
+      "runtime_atoms": [
+        "reads_count_nanopore_gt_min_guppyplex",
+        "mapped_reads_gt_min_mapped_reads",
+        "variant_records_gt_zero"
+      ],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase3.py",
+          "test_rule_branch_coverage_phase4.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_gated_variant_consensus_family"
+        ],
+        "hardened": true
+      }
+    },
+    {
+      "name": "nextclade",
+      "when": "!config.skip_consensus && !config.skip_nextclade && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0))",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "min_guppyplex_reads",
+        "min_mapped_reads",
+        "platform",
+        "skip_consensus",
+        "skip_nextclade"
+      ],
+      "runtime_atoms": [
+        "reads_count_nanopore_gt_min_guppyplex",
+        "mapped_reads_gt_min_mapped_reads",
+        "variant_records_gt_zero"
+      ],
+      "live_default": "runtime_skipped",
+      "live_reason": "Static gate true and mapped reads above min_mapped_reads, but the live fixture yielded zero bcftools_stats variant records, so the variant_records_gt_zero runtime atom evaluated false (condition evaluated to false). Two samples -> 2 of the 14 skipped rule instances.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_g2.py",
+          "test_rule_branch_coverage.py",
+          "test_rule_branch_coverage_phase3.py",
+          "test_rule_branch_coverage_phase4.py",
+          "test_rule_workdir_paths.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_gated_variant_consensus_family",
+          "test/check_engine_runs.py:scenario_pangolin_update_and_nextclade_clade"
+        ],
+        "hardened": true
+      }
+    },
+    {
+      "name": "plot_base_density",
+      "when": "!config.skip_consensus && !config.skip_consensus_plots && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0))",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "min_guppyplex_reads",
+        "min_mapped_reads",
+        "platform",
+        "skip_consensus",
+        "skip_consensus_plots"
+      ],
+      "runtime_atoms": [
+        "reads_count_nanopore_gt_min_guppyplex",
+        "mapped_reads_gt_min_mapped_reads",
+        "variant_records_gt_zero"
+      ],
+      "live_default": "runtime_skipped",
+      "live_reason": "Static gate true and mapped reads above min_mapped_reads, but the live fixture yielded zero bcftools_stats variant records, so the variant_records_gt_zero runtime atom evaluated false (condition evaluated to false). Two samples -> 2 of the 14 skipped rule instances.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase2.py",
+          "test_rule_branch_coverage_phase4.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_gated_variant_consensus_family",
+          "test/check_engine_runs.py:scenario_plot_base_density_gates"
+        ],
+        "hardened": true
+      }
+    },
+    {
+      "name": "nextclade_clade_mqc",
+      "when": "!config.skip_consensus && !config.skip_nextclade",
+      "gate_kind": "static",
+      "config_atoms": [
+        "skip_consensus",
+        "skip_nextclade"
+      ],
+      "runtime_atoms": [],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_pangolin_update_and_nextclade_clade"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "variants_long_table",
+      "when": "!config.skip_variants && !config.skip_variants_long_table && !config.skip_snpeff && config.variant_caller == 'ivar' && config.protocol == 'amplicon'",
+      "gate_kind": "static",
+      "config_atoms": [
+        "protocol",
+        "skip_snpeff",
+        "skip_variants",
+        "skip_variants_long_table",
+        "variant_caller"
+      ],
+      "runtime_atoms": [],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_annotation.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_long_table_all_candidates_absent",
+          "test/check_engine_runs.py:scenario_long_table_zero_mixed_skip"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "variants_long_table_bcftools",
+      "when": "!config.skip_variants && !config.skip_variants_long_table && !config.skip_snpeff && config.platform != 'nanopore' && (config.variant_caller == 'bcftools' || config.protocol == 'metagenomic')",
+      "gate_kind": "static",
+      "config_atoms": [
+        "platform",
+        "protocol",
+        "skip_snpeff",
+        "skip_variants",
+        "skip_variants_long_table",
+        "variant_caller"
+      ],
+      "runtime_atoms": [],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_annotation.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_long_table_all_candidates_absent",
+          "test/check_engine_runs.py:scenario_long_table_zero_mixed_skip"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "build_snpeff_db_additional",
+      "when": "config.additional_annotation != ''",
+      "gate_kind": "static",
+      "config_atoms": [
+        "additional_annotation"
+      ],
+      "runtime_atoms": [],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_snpeff.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "additional_annotation",
+      "when": "config.additional_annotation != ''",
+      "gate_kind": "static",
+      "config_atoms": [
+        "additional_annotation"
+      ],
+      "runtime_atoms": [],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_annotation.py",
+          "test_rule_snpeff.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_additional_annotation",
+          "test/check_engine_runs.py:scenario_long_table_all_candidates_absent"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "assembly_fastq",
+      "when": "config.platform != 'nanopore' && (config.skip_kraken2 || !config.kraken2_assembly_host_filter) && (config.skip_fastp || reads_count('fastp/{sample}_1.fastp.fastq.gz') > 0)",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "kraken2_assembly_host_filter",
+        "platform",
+        "skip_fastp",
+        "skip_kraken2"
+      ],
+      "runtime_atoms": [
+        "reads_count_fastp_gt_zero"
+      ],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_routing.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_fastp_empty_reads_gate"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "assembly_kraken2_reads",
+      "when": "config.platform != 'nanopore' && !config.skip_kraken2 && config.kraken2_assembly_host_filter && (config.skip_fastp || reads_count('fastp/{sample}_1.fastp.fastq.gz') > 0)",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "kraken2_assembly_host_filter",
+        "platform",
+        "skip_fastp",
+        "skip_kraken2"
+      ],
+      "runtime_atoms": [
+        "reads_count_fastp_gt_zero"
+      ],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_routing.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_fastp_empty_reads_gate"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "prepare_primer_fasta",
+      "when": "config.platform != 'nanopore' && config.protocol == 'amplicon' && !config.skip_assembly && !config.skip_cutadapt",
+      "gate_kind": "static",
+      "config_atoms": [
+        "platform",
+        "protocol",
+        "skip_assembly",
+        "skip_cutadapt"
+      ],
+      "runtime_atoms": [],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_routing.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "cutadapt",
+      "when": "config.protocol == 'amplicon' && !config.skip_assembly && !config.skip_cutadapt && config.platform != 'nanopore'",
+      "gate_kind": "static",
+      "config_atoms": [
+        "platform",
+        "protocol",
+        "skip_assembly",
+        "skip_cutadapt"
+      ],
+      "runtime_atoms": [],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase3.py",
+          "test_rule_routing.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "fastqc_primers",
+      "when": "config.platform != 'nanopore' && config.protocol == 'amplicon' && !config.skip_assembly && !config.skip_cutadapt && !config.skip_fastqc",
+      "gate_kind": "static",
+      "config_atoms": [
+        "platform",
+        "protocol",
+        "skip_assembly",
+        "skip_cutadapt",
+        "skip_fastqc"
+      ],
+      "runtime_atoms": [],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase3.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "assemble_spades",
+      "when": "config.platform != 'nanopore' && !config.skip_assembly && (config.assemblers == 'spades' || config.assemblers == 'spades,unicycler' || config.assemblers == 'spades,minia' || config.assemblers == 'spades,unicycler,minia')",
+      "gate_kind": "static",
+      "config_atoms": [
+        "assemblers",
+        "platform",
+        "skip_assembly"
+      ],
+      "runtime_atoms": [],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase3.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "bandage",
+      "when": "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_bandage && (config.assemblers == 'spades' || config.assemblers == 'spades,unicycler' || config.assemblers == 'spades,minia' || config.assemblers == 'spades,unicycler,minia')",
+      "gate_kind": "static",
+      "config_atoms": [
+        "assemblers",
+        "platform",
+        "skip_assembly",
+        "skip_bandage"
+      ],
+      "runtime_atoms": [],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase2.py",
+          "test_rule_workdir_paths.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_reference_and_assembly_rules"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "blast_assembly",
+      "when": "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_blast && (config.assemblers == 'spades' || config.assemblers == 'spades,unicycler' || config.assemblers == 'spades,minia' || config.assemblers == 'spades,unicycler,minia')",
+      "gate_kind": "static",
+      "config_atoms": [
+        "assemblers",
+        "platform",
+        "skip_assembly",
+        "skip_blast"
+      ],
+      "runtime_atoms": [],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_g2_strict.py",
+          "test_rule_workdir_paths.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "quast_assembly",
+      "when": "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_assembly_quast && (config.assemblers == 'spades' || config.assemblers == 'spades,unicycler' || config.assemblers == 'spades,minia' || config.assemblers == 'spades,unicycler,minia')",
+      "gate_kind": "static",
+      "config_atoms": [
+        "assemblers",
+        "platform",
+        "skip_assembly",
+        "skip_assembly_quast"
+      ],
+      "runtime_atoms": [],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase2.py",
+          "test_rule_workdir_paths.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_reference_and_assembly_rules"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "abacas",
+      "when": "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_abacas && (config.assemblers == 'spades' || config.assemblers == 'spades,unicycler' || config.assemblers == 'spades,minia' || config.assemblers == 'spades,unicycler,minia')",
+      "gate_kind": "static",
+      "config_atoms": [
+        "assemblers",
+        "platform",
+        "skip_abacas",
+        "skip_assembly"
+      ],
+      "runtime_atoms": [],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase2.py",
+          "test_rule_workdir_paths.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_reference_and_assembly_rules"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "assemble_unicycler",
+      "when": "config.platform != 'nanopore' && !config.skip_assembly && (config.assemblers == 'unicycler' || config.assemblers == 'spades,unicycler' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')",
+      "gate_kind": "static",
+      "config_atoms": [
+        "assemblers",
+        "platform",
+        "skip_assembly"
+      ],
+      "runtime_atoms": [],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase3.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "bandage_unicycler",
+      "when": "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_bandage && (config.assemblers == 'unicycler' || config.assemblers == 'spades,unicycler' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')",
+      "gate_kind": "static",
+      "config_atoms": [
+        "assemblers",
+        "platform",
+        "skip_assembly",
+        "skip_bandage"
+      ],
+      "runtime_atoms": [],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase2.py",
+          "test_rule_workdir_paths.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_reference_and_assembly_rules"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "blast_assembly_unicycler",
+      "when": "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_blast && (config.assemblers == 'unicycler' || config.assemblers == 'spades,unicycler' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')",
+      "gate_kind": "static",
+      "config_atoms": [
+        "assemblers",
+        "platform",
+        "skip_assembly",
+        "skip_blast"
+      ],
+      "runtime_atoms": [],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_g2_strict.py",
+          "test_rule_workdir_paths.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "quast_assembly_unicycler",
+      "when": "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_assembly_quast && (config.assemblers == 'unicycler' || config.assemblers == 'spades,unicycler' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')",
+      "gate_kind": "static",
+      "config_atoms": [
+        "assemblers",
+        "platform",
+        "skip_assembly",
+        "skip_assembly_quast"
+      ],
+      "runtime_atoms": [],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase2.py",
+          "test_rule_workdir_paths.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_reference_and_assembly_rules"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "abacas_unicycler",
+      "when": "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_abacas && (config.assemblers == 'unicycler' || config.assemblers == 'spades,unicycler' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')",
+      "gate_kind": "static",
+      "config_atoms": [
+        "assemblers",
+        "platform",
+        "skip_abacas",
+        "skip_assembly"
+      ],
+      "runtime_atoms": [],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase2.py",
+          "test_rule_workdir_paths.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_reference_and_assembly_rules"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "assemble_minia",
+      "when": "config.platform != 'nanopore' && !config.skip_assembly && (config.assemblers == 'minia' || config.assemblers == 'spades,minia' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')",
+      "gate_kind": "static",
+      "config_atoms": [
+        "assemblers",
+        "platform",
+        "skip_assembly"
+      ],
+      "runtime_atoms": [],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase3.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "blast_assembly_minia",
+      "when": "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_blast && (config.assemblers == 'minia' || config.assemblers == 'spades,minia' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')",
+      "gate_kind": "static",
+      "config_atoms": [
+        "assemblers",
+        "platform",
+        "skip_assembly",
+        "skip_blast"
+      ],
+      "runtime_atoms": [],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_g2_strict.py",
+          "test_rule_workdir_paths.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "quast_assembly_minia",
+      "when": "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_assembly_quast && (config.assemblers == 'minia' || config.assemblers == 'spades,minia' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')",
+      "gate_kind": "static",
+      "config_atoms": [
+        "assemblers",
+        "platform",
+        "skip_assembly",
+        "skip_assembly_quast"
+      ],
+      "runtime_atoms": [],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase2.py",
+          "test_rule_workdir_paths.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_reference_and_assembly_rules"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "abacas_minia",
+      "when": "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_abacas && (config.assemblers == 'minia' || config.assemblers == 'spades,minia' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')",
+      "gate_kind": "static",
+      "config_atoms": [
+        "assemblers",
+        "platform",
+        "skip_abacas",
+        "skip_assembly"
+      ],
+      "runtime_atoms": [],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase2.py",
+          "test_rule_workdir_paths.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_reference_and_assembly_rules"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "plasmidid",
+      "when": "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_plasmidid && (config.assemblers == 'spades' || config.assemblers == 'spades,unicycler' || config.assemblers == 'spades,minia' || config.assemblers == 'spades,unicycler,minia')",
+      "gate_kind": "static",
+      "config_atoms": [
+        "assemblers",
+        "platform",
+        "skip_assembly",
+        "skip_plasmidid"
+      ],
+      "runtime_atoms": [],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_g2_strict.py",
+          "test_rule_workdir_paths.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "plasmidid_unicycler",
+      "when": "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_plasmidid && (config.assemblers == 'unicycler' || config.assemblers == 'spades,unicycler' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')",
+      "gate_kind": "static",
+      "config_atoms": [
+        "assemblers",
+        "platform",
+        "skip_assembly",
+        "skip_plasmidid"
+      ],
+      "runtime_atoms": [],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_g2_strict.py",
+          "test_rule_workdir_paths.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "plasmidid_minia",
+      "when": "config.platform != 'nanopore' && !config.skip_assembly && !config.skip_plasmidid && (config.assemblers == 'minia' || config.assemblers == 'spades,minia' || config.assemblers == 'unicycler,minia' || config.assemblers == 'spades,unicycler,minia')",
+      "gate_kind": "static",
+      "config_atoms": [
+        "assemblers",
+        "platform",
+        "skip_assembly",
+        "skip_plasmidid"
+      ],
+      "runtime_atoms": [],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_g2_strict.py",
+          "test_rule_workdir_paths.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "barcode_qc_manifest",
+      "when": "config.platform == 'nanopore'",
+      "gate_kind": "static",
+      "config_atoms": [
+        "platform"
+      ],
+      "runtime_atoms": [],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase3.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "pycoqc",
+      "when": "config.platform == 'nanopore' && config.sequencing_summary != '' && !config.skip_pycoqc",
+      "gate_kind": "static",
+      "config_atoms": [
+        "platform",
+        "sequencing_summary",
+        "skip_pycoqc"
+      ],
+      "runtime_atoms": [],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase3.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "artic_guppyplex",
+      "when": "config.platform == 'nanopore'",
+      "gate_kind": "static",
+      "config_atoms": [
+        "platform"
+      ],
+      "runtime_atoms": [],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_nanopore.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "kraken2_nanopore",
+      "when": "config.platform == 'nanopore' && !config.skip_kraken2",
+      "gate_kind": "static",
+      "config_atoms": [
+        "platform",
+        "skip_kraken2"
+      ],
+      "runtime_atoms": [],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_nanopore.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "nanopore_variants_reads_raw",
+      "when": "config.platform == 'nanopore' && (config.skip_kraken2 || !config.kraken2_variants_host_filter)",
+      "gate_kind": "static",
+      "config_atoms": [
+        "kraken2_variants_host_filter",
+        "platform",
+        "skip_kraken2"
+      ],
+      "runtime_atoms": [],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_routing.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "nanopore_variants_reads_kraken2",
+      "when": "config.platform == 'nanopore' && !config.skip_kraken2 && config.kraken2_variants_host_filter",
+      "gate_kind": "static",
+      "config_atoms": [
+        "kraken2_variants_host_filter",
+        "platform",
+        "skip_kraken2"
+      ],
+      "runtime_atoms": [],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_routing.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "nanoplot",
+      "when": "config.platform == 'nanopore' && !config.skip_nanoplot",
+      "gate_kind": "static",
+      "config_atoms": [
+        "platform",
+        "skip_nanoplot"
+      ],
+      "runtime_atoms": [],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase3.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "artic_minion",
+      "when": "config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "min_guppyplex_reads",
+        "platform"
+      ],
+      "runtime_atoms": [
+        "reads_count_nanopore_gt_min_guppyplex"
+      ],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_g2.py",
+          "test_rule_annotation.py",
+          "test_rule_branch_coverage_phase3.py",
+          "test_rule_consensus.py",
+          "test_rule_nanopore.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_additional_annotation",
+          "test/check_engine_runs.py:scenario_min_guppyplex_propagation",
+          "test/check_engine_runs.py:scenario_nanopore_mosdepth_outputs",
+          "test/check_engine_runs.py:scenario_parallel_flagstat_dependency",
+          "test/check_engine_runs.py:scenario_plot_all_filtered"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "vcfuniq_nanopore",
+      "when": "config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "min_guppyplex_reads",
+        "platform"
+      ],
+      "runtime_atoms": [
+        "reads_count_nanopore_gt_min_guppyplex"
+      ],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_consensus.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_min_guppyplex_propagation"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "bcftools_stats_nanopore",
+      "when": "config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "min_guppyplex_reads",
+        "platform"
+      ],
+      "runtime_atoms": [
+        "reads_count_nanopore_gt_min_guppyplex"
+      ],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase3.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_min_guppyplex_propagation"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "filter_bam_samtools_nanopore",
+      "when": "config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "min_guppyplex_reads",
+        "platform"
+      ],
+      "runtime_atoms": [
+        "reads_count_nanopore_gt_min_guppyplex"
+      ],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_consensus.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_min_guppyplex_propagation",
+          "test/check_engine_runs.py:scenario_parallel_flagstat_dependency"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "mosdepth_genome_nanopore",
+      "when": "!config.skip_mosdepth && config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "min_guppyplex_reads",
+        "min_mapped_reads",
+        "platform",
+        "skip_mosdepth"
+      ],
+      "runtime_atoms": [
+        "reads_count_nanopore_gt_min_guppyplex",
+        "mapped_reads_gt_min_mapped_reads"
+      ],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_g2.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_nanopore_mosdepth_outputs",
+          "test/check_engine_runs.py:scenario_parallel_flagstat_dependency",
+          "test/check_engine_runs.py:scenario_plot_all_filtered"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "mosdepth_amplicon_nanopore",
+      "when": "!config.skip_mosdepth && config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "min_guppyplex_reads",
+        "min_mapped_reads",
+        "platform",
+        "skip_mosdepth"
+      ],
+      "runtime_atoms": [
+        "reads_count_nanopore_gt_min_guppyplex",
+        "mapped_reads_gt_min_mapped_reads"
+      ],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_g2.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_nanopore_mosdepth_outputs",
+          "test/check_engine_runs.py:scenario_plot_all_filtered"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "plot_mosdepth_genome_nanopore",
+      "when": "config.platform == 'nanopore' && !config.skip_mosdepth",
+      "gate_kind": "static",
+      "config_atoms": [
+        "platform",
+        "skip_mosdepth"
+      ],
+      "runtime_atoms": [],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_g2.py",
+          "test_rule_workdir_paths.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_nanopore_plot_outputs",
+          "test/check_engine_runs.py:scenario_plot_all_filtered"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "plot_mosdepth_amplicon_nanopore",
+      "when": "config.platform == 'nanopore' && !config.skip_mosdepth",
+      "gate_kind": "static",
+      "config_atoms": [
+        "platform",
+        "skip_mosdepth"
+      ],
+      "runtime_atoms": [],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_g2.py",
+          "test_rule_workdir_paths.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_nanopore_plot_outputs",
+          "test/check_engine_runs.py:scenario_plot_all_filtered"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "freyja_variants_nanopore",
+      "when": "config.platform == 'nanopore' && !config.skip_variants && !config.skip_freyja && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "min_guppyplex_reads",
+        "min_mapped_reads",
+        "platform",
+        "skip_freyja",
+        "skip_variants"
+      ],
+      "runtime_atoms": [
+        "reads_count_nanopore_gt_min_guppyplex",
+        "mapped_reads_gt_min_mapped_reads"
+      ],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_rule_branch_coverage_phase3.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "multiqc",
+      "when": "config.platform != 'nanopore'",
+      "gate_kind": "static",
+      "config_atoms": [
+        "platform"
+      ],
+      "runtime_atoms": [],
+      "live_default": "executed",
+      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_g2_multiqc.py",
+          "test_rule_multiqc.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "multiqc_nanopore",
+      "when": "config.platform == 'nanopore'",
+      "gate_kind": "static",
+      "config_atoms": [
+        "platform"
+      ],
+      "runtime_atoms": [],
+      "live_default": "plan_skipped",
+      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_g2_multiqc.py",
+          "test_rule_multiqc.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    }
+  ]
+}

@@ -423,11 +423,16 @@ esac
 rm -rf -- "$out"
 mkdir -p -- "$out"
 # --no-same-owner = upstream UNTAR ext.args2 (applied to all PREPARE_GENOME
-# UNTAR_* processes); matters when extracting as root from a non-root tarball
-if [[ $(tar -taf {input[0]} | grep -o -P "^.*?\\/" | uniq | wc -l) -eq 1 ]]; then
-    tar -C "$out" --no-same-owner --strip-components 1 -xavf {input[0]}
+# UNTAR_* processes); matters when extracting as root from a non-root tarball.
+# Read/extract auto-detect compression on GNU and BSD tar, so omit GNU-only
+# -a (--auto-compress is a create-mode flag; BSD tar rejects it in -t/-x).
+# Top-level prefix count is the POSIX equivalent of upstream's GNU
+# grep -o -P prefix count (BSD/macOS grep lacks -P).
+n_top=$(tar -tf {input[0]} | sed 's|^[.]/||' | awk -F/ 'NF > 1 {print $1}' | sort -u | wc -l | tr -d ' ')
+if [ "$n_top" -eq 1 ]; then
+    tar -C "$out" --no-same-owner --strip-components 1 -xvf {input[0]}
 else
-    tar -C "$out" --no-same-owner -xavf {input[0]}
+    tar -C "$out" --no-same-owner -xvf {input[0]}
 fi
 """
 
@@ -2674,17 +2679,38 @@ depends_on = ["build_snpeff_db", "bam_sort_index"]
 shell = """
 set -euo pipefail
 wd=$(pwd)
-mkdir -p variants/ivar/snpeff/bcftools_stats
-rm -f -- "{output[0]}" "{output[1]}" "{output[2]}" "{output[3]}" "{output[4]}"
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/snpeff_ann_{sample}.XXXXXX")
-cleanup_scratch() { rm -rf -- "$tmp"; }
-trap cleanup_scratch EXIT
 resolve_path() {
     case "$1" in
         /*) printf '%s' "$1" ;;
         *) printf '%s' "$wd/$1" ;;
     esac
 }
+assert_not_input() {
+    local out
+    out=$(resolve_path "$1")
+    shift
+    local inp
+    for inp in "$@"; do
+        [ -n "$inp" ] || continue
+        inp=$(resolve_path "$inp")
+        case "$inp" in
+            "$out"|"$out"/*)
+                echo "refusing to clear output $out: input $inp is inside it" 1>&2
+                exit 1
+                ;;
+        esac
+    done
+}
+assert_not_input "{output[0]}" "{input[0]}" "{input[1]}" "{input[2]}" "{input[3]}"
+assert_not_input "{output[1]}" "{input[0]}" "{input[1]}" "{input[2]}" "{input[3]}"
+assert_not_input "{output[2]}" "{input[0]}" "{input[1]}" "{input[2]}" "{input[3]}"
+assert_not_input "{output[3]}" "{input[0]}" "{input[1]}" "{input[2]}" "{input[3]}"
+assert_not_input "{output[4]}" "{input[0]}" "{input[1]}" "{input[2]}" "{input[3]}"
+mkdir -p variants/ivar/snpeff/bcftools_stats
+rm -f -- "{output[0]}" "{output[1]}" "{output[2]}" "{output[3]}" "{output[4]}"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/snpeff_ann_{sample}.XXXXXX")
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
 in0=$(resolve_path "{input[0]}")
 in1=$(resolve_path "{input[1]}")
 in2=$(resolve_path "{input[2]}")
@@ -2734,6 +2760,7 @@ mv -- "$tmp/{sample}.snpeff.vcf.gz.tbi" "{output[1]}"
 mv -- "$tmp/{sample}.snpeff.csv" "{output[2]}"
 mv -- "$tmp/{sample}.snpeff.summary.html" "{output[3]}"
 mv -- "$tmp/{sample}.snpeff.bcftools_stats.txt" "{output[4]}"
+
 """
 
 [rules.resources]
@@ -2752,21 +2779,46 @@ description = "Extract annotation fields with SnpSift (upstream SNPSIFT_EXTRACTF
 when = "!config.skip_variants && !config.skip_snpeff && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0))"
 shell = """
 set -euo pipefail
+wd=$(pwd)
+resolve_path() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) printf '%s' "$wd/$1" ;;
+    esac
+}
+assert_not_input() {
+    local out
+    out=$(resolve_path "$1")
+    shift
+    local inp
+    for inp in "$@"; do
+        [ -n "$inp" ] || continue
+        inp=$(resolve_path "$inp")
+        case "$inp" in
+            "$out"|"$out"/*)
+                echo "refusing to clear output $out: input $inp is inside it" 1>&2
+                exit 1
+                ;;
+        esac
+    done
+}
+assert_not_input "{output[0]}" "{input[0]}"
 mkdir -p variants/ivar/snpeff
 rm -f -- "{output[0]}"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/snpsift_extract_{sample}.XXXXXX")
 cleanup_scratch() { rm -rf -- "$tmp"; }
 trap cleanup_scratch EXIT
-[ -s "{input[0]}" ] || { echo "snpsift_extract: missing/empty input VCF {input[0]}" 1>&2; exit 1; }
-gzip -t "{input[0]}" || { echo "snpsift_extract: corrupt input VCF {input[0]}" 1>&2; exit 1; }
-n_records=$(gzip -cd "{input[0]}" | awk '!/^#/ {n++} END {print n+0}')
+in0=$(resolve_path "{input[0]}")
+[ -s "$in0" ] || { echo "snpsift_extract: missing/empty input VCF {input[0]}" 1>&2; exit 1; }
+gzip -t "$in0" || { echo "snpsift_extract: corrupt input VCF {input[0]}" 1>&2; exit 1; }
+n_records=$(gzip -cd "$in0" | awk '!/^#/ {n++} END {print n+0}')
 # heap = machine-effective memory (upstream hardcodes task.memory.giga 36G)
 SnpSift \\
     -Xmx{effective_memory_mb}m \\
     extractFields \\
     -s "," \\
     -e "." \\
-    {input[0]} \\
+    "{input[0]}" \\
     CHROM POS REF ALT \\
     "ANN[*].GENE" "ANN[*].GENEID" \\
     "ANN[*].IMPACT" "ANN[*].EFFECT" \\
@@ -2783,6 +2835,7 @@ if [ "$n_records" -gt 0 ]; then
     head -n 1 "$tmp/{sample}.snpsift.txt" | grep -q '^CHROM[[:space:]]' || { echo "snpsift_extract: annotation table missing CHROM header for {sample}" 1>&2; exit 1; }
 fi
 mv -- "$tmp/{sample}.snpsift.txt" "{output[0]}"
+
 """
 
 [rules.resources]
@@ -2805,24 +2858,56 @@ output = [
     "variants/ivar/consensus/bcftools/{sample}.filtered.vcf.gz.tbi",
 ]
 description = "Filter variants by allele frequency (upstream BCFTOOLS_FILTER + TABIX_TABIX, iVar-caller include)"
-when = "!config.skip_consensus && config.consensus_caller == 'bcftools' && config.variant_caller == 'ivar' && config.protocol == 'amplicon' && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && (config.platform == 'nanopore' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)"
+when = "!config.skip_consensus && config.consensus_caller == 'bcftools' && config.variant_caller == 'ivar' && config.protocol == 'amplicon' && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0"
 shell = """
 set -euo pipefail
+wd=$(pwd)
+resolve_path() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) printf '%s' "$wd/$1" ;;
+    esac
+}
+assert_not_input() {
+    local out
+    out=$(resolve_path "$1")
+    shift
+    local inp
+    for inp in "$@"; do
+        [ -n "$inp" ] || continue
+        inp=$(resolve_path "$inp")
+        case "$inp" in
+            "$out"|"$out"/*)
+                echo "refusing to clear output $out: input $inp is inside it" 1>&2
+                exit 1
+                ;;
+        esac
+    done
+}
+assert_not_input "{output[0]}" "{input[0]}"
+assert_not_input "{output[1]}" "{input[0]}"
 mkdir -p variants/ivar/consensus/bcftools
-rm -f "{output[0]}" "{output[1]}"
+rm -f -- "{output[0]}" "{output[1]}"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/consensus_filter_{sample}.XXXXXX")
-trap 'rm -rf "$tmp"' EXIT
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
+in0=$(resolve_path "{input[0]}")
+[ -s "$in0" ] || { echo "consensus_filter: missing/empty input VCF {input[0]}" 1>&2; exit 1; }
+gzip -t "$in0" || { echo "consensus_filter: corrupt input VCF {input[0]}" 1>&2; exit 1; }
 bcftools filter \\
     --output "$tmp/{sample}.filtered.vcf.gz" \\
     --threads {threads} \\
     --output-type z \\
     --include 'FORMAT/ALT_FREQ >= 0.75' \\
     "{input[0]}"
-[ -s "$tmp/{sample}.filtered.vcf.gz" ] || { echo "bcftools filter produced no VCF" >&2; exit 1; }
-bcftools view -h "$tmp/{sample}.filtered.vcf.gz" > /dev/null
+[ -s "$tmp/{sample}.filtered.vcf.gz" ] || { echo "consensus_filter: bcftools filter produced no VCF" 1>&2; exit 1; }
+bcftools view -h "$tmp/{sample}.filtered.vcf.gz" > "$tmp/{sample}.header.vcf" || { echo "consensus_filter: bcftools view failed on filtered VCF" 1>&2; exit 1; }
+grep -q '^#CHROM' "$tmp/{sample}.header.vcf" || { echo "consensus_filter: filtered VCF has no #CHROM header" 1>&2; exit 1; }
 tabix --threads {threads} -p vcf -f "$tmp/{sample}.filtered.vcf.gz"
-mv "$tmp/{sample}.filtered.vcf.gz" "{output[0]}"
-mv "$tmp/{sample}.filtered.vcf.gz.tbi" "{output[1]}"
+[ -s "$tmp/{sample}.filtered.vcf.gz.tbi" ] || { echo "consensus_filter: tabix produced no index" 1>&2; exit 1; }
+mv -- "$tmp/{sample}.filtered.vcf.gz" "{output[0]}"
+mv -- "$tmp/{sample}.filtered.vcf.gz.tbi" "{output[1]}"
+
 """
 
 [rules.resources]
@@ -2845,24 +2930,56 @@ description = "Filter variants by allele depth (upstream BCFTOOLS_FILTER + TABIX
 # write the same canonical filtered.vcf.gz consumed by consensus_call /
 # consensus_call_wgs (mutually-exclusive gates). No protocol gate: the
 # canonical sorted.vcf.gz exists for amplicon and metagenomic alike.
-when = "!config.skip_consensus && config.consensus_caller == 'bcftools' && (config.variant_caller == 'bcftools' || config.protocol == 'metagenomic') && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && (config.platform == 'nanopore' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)"
+when = "!config.skip_consensus && config.consensus_caller == 'bcftools' && (config.variant_caller == 'bcftools' || config.protocol == 'metagenomic') && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0"
 shell = """
 set -euo pipefail
+wd=$(pwd)
+resolve_path() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) printf '%s' "$wd/$1" ;;
+    esac
+}
+assert_not_input() {
+    local out
+    out=$(resolve_path "$1")
+    shift
+    local inp
+    for inp in "$@"; do
+        [ -n "$inp" ] || continue
+        inp=$(resolve_path "$inp")
+        case "$inp" in
+            "$out"|"$out"/*)
+                echo "refusing to clear output $out: input $inp is inside it" 1>&2
+                exit 1
+                ;;
+        esac
+    done
+}
+assert_not_input "{output[0]}" "{input[0]}"
+assert_not_input "{output[1]}" "{input[0]}"
 mkdir -p variants/ivar/consensus/bcftools
-rm -f "{output[0]}" "{output[1]}"
+rm -f -- "{output[0]}" "{output[1]}"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/consensus_filter_bcftools_{sample}.XXXXXX")
-trap 'rm -rf "$tmp"' EXIT
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
+in0=$(resolve_path "{input[0]}")
+[ -s "$in0" ] || { echo "consensus_filter_bcftools: missing/empty input VCF {input[0]}" 1>&2; exit 1; }
+gzip -t "$in0" || { echo "consensus_filter_bcftools: corrupt input VCF {input[0]}" 1>&2; exit 1; }
 bcftools filter \\
     --output "$tmp/{sample}.filtered.vcf.gz" \\
     --threads {threads} \\
     --output-type z \\
     --include 'FORMAT/AD[:1] / FORMAT/DP >= 0.75' \\
     "{input[0]}"
-[ -s "$tmp/{sample}.filtered.vcf.gz" ] || { echo "bcftools filter produced no VCF" >&2; exit 1; }
-bcftools view -h "$tmp/{sample}.filtered.vcf.gz" > /dev/null
+[ -s "$tmp/{sample}.filtered.vcf.gz" ] || { echo "consensus_filter_bcftools: bcftools filter produced no VCF" 1>&2; exit 1; }
+bcftools view -h "$tmp/{sample}.filtered.vcf.gz" > "$tmp/{sample}.header.vcf" || { echo "consensus_filter_bcftools: bcftools view failed on filtered VCF" 1>&2; exit 1; }
+grep -q '^#CHROM' "$tmp/{sample}.header.vcf" || { echo "consensus_filter_bcftools: filtered VCF has no #CHROM header" 1>&2; exit 1; }
 tabix --threads {threads} -p vcf -f "$tmp/{sample}.filtered.vcf.gz"
-mv "$tmp/{sample}.filtered.vcf.gz" "{output[0]}"
-mv "$tmp/{sample}.filtered.vcf.gz.tbi" "{output[1]}"
+[ -s "$tmp/{sample}.filtered.vcf.gz.tbi" ] || { echo "consensus_filter_bcftools: tabix produced no index" 1>&2; exit 1; }
+mv -- "$tmp/{sample}.filtered.vcf.gz" "{output[0]}"
+mv -- "$tmp/{sample}.filtered.vcf.gz.tbi" "{output[1]}"
+
 """
 
 [rules.resources]
@@ -2882,13 +2999,45 @@ input = [
 ]
 output = ["variants/ivar/consensus/bcftools/{sample}.consensus.fa"]
 description = "Mask low-coverage positions and call the consensus sequence (upstream MAKE_BED_MASK + BEDTOOLS_MERGE + BEDTOOLS_MASKFASTA + BCFTOOLS_CONSENSUS + RENAME_FASTA_HEADER)"
-when = "!config.skip_consensus && config.consensus_caller == 'bcftools' && config.protocol == 'amplicon' && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && (config.platform == 'nanopore' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)"
+when = "!config.skip_consensus && config.consensus_caller == 'bcftools' && config.protocol == 'amplicon' && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0"
 shell = """
 set -euo pipefail
+wd=$(pwd)
+resolve_path() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) printf '%s' "$wd/$1" ;;
+    esac
+}
+assert_not_input() {
+    local out
+    out=$(resolve_path "$1")
+    shift
+    local inp
+    for inp in "$@"; do
+        [ -n "$inp" ] || continue
+        inp=$(resolve_path "$inp")
+        case "$inp" in
+            "$out"|"$out"/*)
+                echo "refusing to clear output $out: input $inp is inside it" 1>&2
+                exit 1
+                ;;
+        esac
+    done
+}
+assert_not_input "{output[0]}" "{input[0]}" "{input[1]}" "{input[2]}"
 mkdir -p variants/ivar/consensus/bcftools
-rm -f "{output[0]}"
+rm -f -- "{output[0]}"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/consensus_call_{sample}.XXXXXX")
-trap 'rm -rf "$tmp"' EXIT
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
+in0=$(resolve_path "{input[0]}")
+in1=$(resolve_path "{input[1]}")
+in2=$(resolve_path "{input[2]}")
+[ -s "$in0" ] || { echo "consensus_call: missing/empty input BAM {input[0]}" 1>&2; exit 1; }
+[ -s "$in1" ] || { echo "consensus_call: missing/empty filtered VCF {input[1]}" 1>&2; exit 1; }
+gzip -t "$in1" || { echo "consensus_call: corrupt filtered VCF {input[1]}" 1>&2; exit 1; }
+[ -s "$in2" ] || { echo "consensus_call: missing/empty reference FASTA {input[2]}" 1>&2; exit 1; }
 samtools \\
     mpileup \\
     -a --ignore-overlaps --count-orphans --no-BAQ --max-depth 0 --min-BQ 0 \\
@@ -2913,13 +3062,13 @@ cat "$tmp/{sample}.masked.fa" \\
         consensus \\
         "{input[1]}" \\
         > "$tmp/{sample}.consensus.fa"
-[ -s "$tmp/{sample}.consensus.fa" ] || { echo "bcftools consensus produced no FASTA" >&2; exit 1; }
-if ! awk '/^>/ {found=1; exit} END {exit !found}' "$tmp/{sample}.consensus.fa"; then
-    echo "bcftools consensus FASTA has no header" >&2
-    exit 1
-fi
+[ -s "$tmp/{sample}.consensus.fa" ] || { echo "consensus_call: bcftools consensus produced no FASTA" 1>&2; exit 1; }
+awk '/^>/ {found=1; exit} END {exit !found}' "$tmp/{sample}.consensus.fa" || { echo "consensus_call: bcftools consensus FASTA has no header" 1>&2; exit 1; }
+awk '!/^>/ && NF {seq=1; exit} END {exit !seq}' "$tmp/{sample}.consensus.fa" || { echo "consensus_call: bcftools consensus FASTA has no sequence" 1>&2; exit 1; }
 sed "s/>/>{sample} /g" "$tmp/{sample}.consensus.fa" > "$tmp/{sample}.consensus.renamed.fa"
-mv "$tmp/{sample}.consensus.renamed.fa" "{output[0]}"
+[ -s "$tmp/{sample}.consensus.renamed.fa" ] || { echo "consensus_call: renamed consensus FASTA is empty" 1>&2; exit 1; }
+mv -- "$tmp/{sample}.consensus.renamed.fa" "{output[0]}"
+
 """
 
 [rules.resources]
@@ -2941,13 +3090,45 @@ output = ["variants/ivar/consensus/bcftools/{sample}.consensus.fa"]
 description = "Mask low-coverage positions and call the consensus sequence on untrimmed reads (upstream MAKE_BED_MASK + BEDTOOLS_MERGE + BEDTOOLS_MASKFASTA + BCFTOOLS_CONSENSUS + RENAME_FASTA_HEADER, metagenomic branch)"
 # upstream CONSENSUS_BCFTOOLS runs for both protocols; same canonical
 # consensus output as consensus_call (mutually-exclusive gates)
-when = "!config.skip_consensus && config.consensus_caller == 'bcftools' && config.protocol == 'metagenomic' && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && (config.platform == 'nanopore' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)"
+when = "!config.skip_consensus && config.consensus_caller == 'bcftools' && config.protocol == 'metagenomic' && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0"
 shell = """
 set -euo pipefail
+wd=$(pwd)
+resolve_path() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) printf '%s' "$wd/$1" ;;
+    esac
+}
+assert_not_input() {
+    local out
+    out=$(resolve_path "$1")
+    shift
+    local inp
+    for inp in "$@"; do
+        [ -n "$inp" ] || continue
+        inp=$(resolve_path "$inp")
+        case "$inp" in
+            "$out"|"$out"/*)
+                echo "refusing to clear output $out: input $inp is inside it" 1>&2
+                exit 1
+                ;;
+        esac
+    done
+}
+assert_not_input "{output[0]}" "{input[0]}" "{input[1]}" "{input[2]}"
 mkdir -p variants/ivar/consensus/bcftools
-rm -f "{output[0]}"
+rm -f -- "{output[0]}"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/consensus_call_{sample}.XXXXXX")
-trap 'rm -rf "$tmp"' EXIT
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
+in0=$(resolve_path "{input[0]}")
+in1=$(resolve_path "{input[1]}")
+in2=$(resolve_path "{input[2]}")
+[ -s "$in0" ] || { echo "consensus_call_wgs: missing/empty input BAM {input[0]}" 1>&2; exit 1; }
+[ -s "$in1" ] || { echo "consensus_call_wgs: missing/empty filtered VCF {input[1]}" 1>&2; exit 1; }
+gzip -t "$in1" || { echo "consensus_call_wgs: corrupt filtered VCF {input[1]}" 1>&2; exit 1; }
+[ -s "$in2" ] || { echo "consensus_call_wgs: missing/empty reference FASTA {input[2]}" 1>&2; exit 1; }
 samtools \\
     mpileup \\
     -a --ignore-overlaps --count-orphans --no-BAQ --max-depth 0 --min-BQ 0 \\
@@ -2972,13 +3153,13 @@ cat "$tmp/{sample}.masked.fa" \\
         consensus \\
         "{input[1]}" \\
         > "$tmp/{sample}.consensus.fa"
-[ -s "$tmp/{sample}.consensus.fa" ] || { echo "bcftools consensus produced no FASTA" >&2; exit 1; }
-if ! awk '/^>/ {found=1; exit} END {exit !found}' "$tmp/{sample}.consensus.fa"; then
-    echo "bcftools consensus FASTA has no header" >&2
-    exit 1
-fi
+[ -s "$tmp/{sample}.consensus.fa" ] || { echo "consensus_call_wgs: bcftools consensus produced no FASTA" 1>&2; exit 1; }
+awk '/^>/ {found=1; exit} END {exit !found}' "$tmp/{sample}.consensus.fa" || { echo "consensus_call_wgs: bcftools consensus FASTA has no header" 1>&2; exit 1; }
+awk '!/^>/ && NF {seq=1; exit} END {exit !seq}' "$tmp/{sample}.consensus.fa" || { echo "consensus_call_wgs: bcftools consensus FASTA has no sequence" 1>&2; exit 1; }
 sed "s/>/>{sample} /g" "$tmp/{sample}.consensus.fa" > "$tmp/{sample}.consensus.renamed.fa"
-mv "$tmp/{sample}.consensus.renamed.fa" "{output[0]}"
+[ -s "$tmp/{sample}.consensus.renamed.fa" ] || { echo "consensus_call_wgs: renamed consensus FASTA is empty" 1>&2; exit 1; }
+mv -- "$tmp/{sample}.consensus.renamed.fa" "{output[0]}"
+
 """
 
 [rules.resources]
@@ -3002,10 +3183,40 @@ description = "Call the consensus sequence with iVar (upstream IVAR_CONSENSUS, a
 when = "!config.skip_consensus && config.consensus_caller == 'ivar' && config.protocol == 'amplicon' && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
 shell = """
 set -euo pipefail
+wd=$(pwd)
+resolve_path() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) printf '%s' "$wd/$1" ;;
+    esac
+}
+assert_not_input() {
+    local out
+    out=$(resolve_path "$1")
+    shift
+    local inp
+    for inp in "$@"; do
+        [ -n "$inp" ] || continue
+        inp=$(resolve_path "$inp")
+        case "$inp" in
+            "$out"|"$out"/*)
+                echo "refusing to clear output $out: input $inp is inside it" 1>&2
+                exit 1
+                ;;
+        esac
+    done
+}
+assert_not_input "{output[0]}" "{input[0]}" "{input[1]}"
 mkdir -p variants/ivar/consensus/bcftools
-rm -f "{output[0]}"
+rm -f -- "{output[0]}"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/consensus_ivar_{sample}.XXXXXX")
-trap 'rm -rf "$tmp"' EXIT
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
+in0=$(resolve_path "{input[0]}")
+in1=$(resolve_path "{input[1]}")
+[ -s "$in0" ] || { echo "consensus_ivar: missing/empty input BAM {input[0]}" 1>&2; exit 1; }
+[ -s "$in1" ] || { echo "consensus_ivar: missing/empty reference FASTA {input[1]}" 1>&2; exit 1; }
+grep -q '^>' "$in1" || { echo "consensus_ivar: reference FASTA has no header {input[1]}" 1>&2; exit 1; }
 samtools \\
     mpileup \\
     --reference "{input[1]}" \\
@@ -3015,12 +3226,11 @@ samtools \\
         consensus \\
         -t 0.75 -q 20 -m 10 -n N \\
         -p "$tmp/{sample}.consensus"
-[ -s "$tmp/{sample}.consensus.fa" ] || { echo "ivar consensus produced no FASTA" >&2; exit 1; }
-if ! awk '/^>/ {found=1; exit} END {exit !found}' "$tmp/{sample}.consensus.fa"; then
-    echo "ivar consensus FASTA has no header" >&2
-    exit 1
-fi
-mv "$tmp/{sample}.consensus.fa" "{output[0]}"
+[ -s "$tmp/{sample}.consensus.fa" ] || { echo "consensus_ivar: ivar consensus produced no FASTA" 1>&2; exit 1; }
+awk '/^>/ {found=1; exit} END {exit !found}' "$tmp/{sample}.consensus.fa" || { echo "consensus_ivar: ivar consensus FASTA has no header" 1>&2; exit 1; }
+awk '!/^>/ && NF {seq=1; exit} END {exit !seq}' "$tmp/{sample}.consensus.fa" || { echo "consensus_ivar: ivar consensus FASTA has no sequence" 1>&2; exit 1; }
+mv -- "$tmp/{sample}.consensus.fa" "{output[0]}"
+
 """
 
 [rules.resources]
@@ -3039,10 +3249,40 @@ description = "Call the consensus sequence with iVar on untrimmed reads (upstrea
 when = "!config.skip_consensus && config.consensus_caller == 'ivar' && config.protocol == 'metagenomic' && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
 shell = """
 set -euo pipefail
+wd=$(pwd)
+resolve_path() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) printf '%s' "$wd/$1" ;;
+    esac
+}
+assert_not_input() {
+    local out
+    out=$(resolve_path "$1")
+    shift
+    local inp
+    for inp in "$@"; do
+        [ -n "$inp" ] || continue
+        inp=$(resolve_path "$inp")
+        case "$inp" in
+            "$out"|"$out"/*)
+                echo "refusing to clear output $out: input $inp is inside it" 1>&2
+                exit 1
+                ;;
+        esac
+    done
+}
+assert_not_input "{output[0]}" "{input[0]}" "{input[1]}"
 mkdir -p variants/ivar/consensus/bcftools
-rm -f "{output[0]}"
+rm -f -- "{output[0]}"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/consensus_ivar_{sample}.XXXXXX")
-trap 'rm -rf "$tmp"' EXIT
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
+in0=$(resolve_path "{input[0]}")
+in1=$(resolve_path "{input[1]}")
+[ -s "$in0" ] || { echo "consensus_ivar_wgs: missing/empty input BAM {input[0]}" 1>&2; exit 1; }
+[ -s "$in1" ] || { echo "consensus_ivar_wgs: missing/empty reference FASTA {input[1]}" 1>&2; exit 1; }
+grep -q '^>' "$in1" || { echo "consensus_ivar_wgs: reference FASTA has no header {input[1]}" 1>&2; exit 1; }
 samtools \\
     mpileup \\
     --reference "{input[1]}" \\
@@ -3052,12 +3292,11 @@ samtools \\
         consensus \\
         -t 0.75 -q 20 -m 10 -n N \\
         -p "$tmp/{sample}.consensus"
-[ -s "$tmp/{sample}.consensus.fa" ] || { echo "ivar consensus produced no FASTA" >&2; exit 1; }
-if ! awk '/^>/ {found=1; exit} END {exit !found}' "$tmp/{sample}.consensus.fa"; then
-    echo "ivar consensus FASTA has no header" >&2
-    exit 1
-fi
-mv "$tmp/{sample}.consensus.fa" "{output[0]}"
+[ -s "$tmp/{sample}.consensus.fa" ] || { echo "consensus_ivar_wgs: ivar consensus produced no FASTA" 1>&2; exit 1; }
+awk '/^>/ {found=1; exit} END {exit !found}' "$tmp/{sample}.consensus.fa" || { echo "consensus_ivar_wgs: ivar consensus FASTA has no header" 1>&2; exit 1; }
+awk '!/^>/ && NF {seq=1; exit} END {exit !seq}' "$tmp/{sample}.consensus.fa" || { echo "consensus_ivar_wgs: ivar consensus FASTA has no sequence" 1>&2; exit 1; }
+mv -- "$tmp/{sample}.consensus.fa" "{output[0]}"
+
 """
 
 [rules.resources]
@@ -3181,6 +3420,30 @@ when = "!config.skip_consensus && !config.skip_pangolin && config.pango_database
 depends_on = ["artic_minion", "bam_sort_index"]
 shell = """
 set -euo pipefail
+wd=$(pwd)
+resolve_path() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) printf '%s' "$wd/$1" ;;
+    esac
+}
+assert_not_input() {
+    local out
+    out=$(resolve_path "$1")
+    shift
+    local inp
+    for inp in "$@"; do
+        [ -n "$inp" ] || continue
+        inp=$(resolve_path "$inp")
+        case "$inp" in
+            "$out"|"$out"/*)
+                echo "refusing to clear output $out: input $inp is inside it" 1>&2
+                exit 1
+                ;;
+        esac
+    done
+}
+assert_not_input "{output[0]}" "{input[0]}" "{input[1]}"
 mkdir -p variants/ivar/consensus/bcftools/pangolin
 rm -f -- "{output[0]}"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/pangolin_{sample}.XXXXXX")
@@ -3188,17 +3451,20 @@ cleanup_scratch() { rm -rf -- "$tmp"; }
 trap cleanup_scratch EXIT
 export XDG_CACHE_HOME="$tmp/xdg_cache"
 mkdir -p "$XDG_CACHE_HOME"
-[ -s "{input[0]}" ] || { echo "pangolin: missing/empty consensus FASTA {input[0]}" 1>&2; exit 1; }
-grep -q '^>' "{input[0]}" || { echo "pangolin: consensus FASTA has no header {input[0]}" 1>&2; exit 1; }
-[ -d "{input[1]}" ] || { echo "pangolin: missing Pangolin database {input[1]}" 1>&2; exit 1; }
+in0=$(resolve_path "{input[0]}")
+in1=$(resolve_path "{input[1]}")
+[ -s "$in0" ] || { echo "pangolin: missing/empty consensus FASTA {input[0]}" 1>&2; exit 1; }
+grep -q '^>' "$in0" || { echo "pangolin: consensus FASTA has no header {input[0]}" 1>&2; exit 1; }
+[ -d "$in1" ] || { echo "pangolin: missing Pangolin database {input[1]}" 1>&2; exit 1; }
 pangolin \\
-    {input[0]} \\
-    --datadir {input[1]} \\
+    "{input[0]}" \\
+    --datadir "{input[1]}" \\
     --outfile "$tmp/{sample}.pangolin.csv" \\
     --threads {threads}
 [ -s "$tmp/{sample}.pangolin.csv" ] || { echo "pangolin: Pangolin produced no CSV for {sample}" 1>&2; exit 1; }
 head -n 1 "$tmp/{sample}.pangolin.csv" | grep -q '^taxon,' || { echo "pangolin: unexpected CSV header for {sample}" 1>&2; exit 1; }
 mv -- "$tmp/{sample}.pangolin.csv" "{output[0]}"
+
 """
 
 [rules.resources]
@@ -3248,6 +3514,30 @@ when = "!config.skip_consensus && !config.skip_pangolin && config.pango_database
 depends_on = ["pangolin_updatedata", "artic_minion", "bam_sort_index"]
 shell = """
 set -euo pipefail
+wd=$(pwd)
+resolve_path() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) printf '%s' "$wd/$1" ;;
+    esac
+}
+assert_not_input() {
+    local out
+    out=$(resolve_path "$1")
+    shift
+    local inp
+    for inp in "$@"; do
+        [ -n "$inp" ] || continue
+        inp=$(resolve_path "$inp")
+        case "$inp" in
+            "$out"|"$out"/*)
+                echo "refusing to clear output $out: input $inp is inside it" 1>&2
+                exit 1
+                ;;
+        esac
+    done
+}
+assert_not_input "{output[0]}" "{input[0]}" "{input[1]}"
 mkdir -p variants/ivar/consensus/bcftools/pangolin
 rm -f -- "{output[0]}"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/pangolin_run_updated_{sample}.XXXXXX")
@@ -3255,17 +3545,20 @@ cleanup_scratch() { rm -rf -- "$tmp"; }
 trap cleanup_scratch EXIT
 export XDG_CACHE_HOME="$tmp/xdg_cache"
 mkdir -p "$XDG_CACHE_HOME"
-[ -s "{input[0]}" ] || { echo "pangolin_run_updated: missing/empty consensus FASTA {input[0]}" 1>&2; exit 1; }
-grep -q '^>' "{input[0]}" || { echo "pangolin_run_updated: consensus FASTA has no header {input[0]}" 1>&2; exit 1; }
-[ -d "{input[1]}" ] || { echo "pangolin_run_updated: missing Pangolin database {input[1]}" 1>&2; exit 1; }
+in0=$(resolve_path "{input[0]}")
+in1=$(resolve_path "{input[1]}")
+[ -s "$in0" ] || { echo "pangolin_run_updated: missing/empty consensus FASTA {input[0]}" 1>&2; exit 1; }
+grep -q '^>' "$in0" || { echo "pangolin_run_updated: consensus FASTA has no header {input[0]}" 1>&2; exit 1; }
+[ -d "$in1" ] || { echo "pangolin_run_updated: missing Pangolin database {input[1]}" 1>&2; exit 1; }
 pangolin \\
-    {input[0]} \\
-    --datadir {input[1]} \\
+    "{input[0]}" \\
+    --datadir "{input[1]}" \\
     --outfile "$tmp/{sample}.pangolin.csv" \\
     --threads {threads}
 [ -s "$tmp/{sample}.pangolin.csv" ] || { echo "pangolin_run_updated: Pangolin produced no CSV for {sample}" 1>&2; exit 1; }
 head -n 1 "$tmp/{sample}.pangolin.csv" | grep -q '^taxon,' || { echo "pangolin_run_updated: unexpected CSV header for {sample}" 1>&2; exit 1; }
 mv -- "$tmp/{sample}.pangolin.csv" "{output[0]}"
+
 """
 
 [rules.resources]
@@ -3285,18 +3578,35 @@ when = "!config.skip_consensus && !config.skip_nextclade && ((config.platform ==
 depends_on = ["get_nextclade_dataset", "artic_minion", "bam_sort_index"]
 shell = """
 set -euo pipefail
-mkdir -p variants/ivar/consensus/bcftools/nextclade
-rm -f -- "{output[0]}"
 wd=$(pwd)
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/nextclade_{sample}.XXXXXX")
-cleanup_scratch() { rm -rf -- "$tmp"; }
-trap cleanup_scratch EXIT
 resolve_path() {
     case "$1" in
         /*) printf '%s' "$1" ;;
         *) printf '%s' "$wd/$1" ;;
     esac
 }
+assert_not_input() {
+    local out
+    out=$(resolve_path "$1")
+    shift
+    local inp
+    for inp in "$@"; do
+        [ -n "$inp" ] || continue
+        inp=$(resolve_path "$inp")
+        case "$inp" in
+            "$out"|"$out"/*)
+                echo "refusing to clear output $out: input $inp is inside it" 1>&2
+                exit 1
+                ;;
+        esac
+    done
+}
+assert_not_input "{output[0]}" "{input[0]}" "{input[1]}"
+mkdir -p variants/ivar/consensus/bcftools/nextclade
+rm -f -- "{output[0]}"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/nextclade_{sample}.XXXXXX")
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
 in0=$(resolve_path "{input[0]}")
 in1=$(resolve_path "{input[1]}")
 [ -s "$in0" ] || { echo "nextclade: missing/empty consensus FASTA {input[0]}" 1>&2; exit 1; }
@@ -3305,14 +3615,15 @@ grep -q '^>' "$in0" || { echo "nextclade: consensus FASTA has no header {input[0
 nextclade \\
     run \\
     --jobs {threads} \\
-    --input-dataset {input[1]} \\
+    --input-dataset "{input[1]}" \\
     --output-all "$tmp/" \\
     --output-basename {sample} \\
-    {input[0]}
+    "{input[0]}"
 [ -s "$tmp/{sample}.csv" ] || { echo "nextclade: missing/empty CSV for {sample}" 1>&2; exit 1; }
 head -n 1 "$tmp/{sample}.csv" | grep -q 'seqName' || { echo "nextclade: CSV header has no seqName column for {sample}" 1>&2; exit 1; }
 head -n 1 "$tmp/{sample}.csv" | grep -qi 'clade' || { echo "nextclade: CSV header has no clade column for {sample}" 1>&2; exit 1; }
 mv -- "$tmp/{sample}.csv" "{output[0]}"
+
 """
 
 [rules.resources]
@@ -3337,12 +3648,42 @@ when = "!config.skip_consensus && !config.skip_consensus_plots && ((config.platf
 depends_on = ["artic_minion", "bam_sort_index"]
 shell = """
 set -euo pipefail
+wd=$(pwd)
+resolve_path() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) printf '%s' "$wd/$1" ;;
+    esac
+}
+assert_not_input() {
+    local out
+    out=$(resolve_path "$1")
+    shift
+    local inp
+    for inp in "$@"; do
+        [ -n "$inp" ] || continue
+        inp=$(resolve_path "$inp")
+        case "$inp" in
+            "$out"|"$out"/*)
+                echo "refusing to clear output $out: input $inp is inside it" 1>&2
+                exit 1
+                ;;
+        esac
+    done
+}
+assert_not_input "{output[0]}" "{input[0]}"
+assert_not_input "{output[1]}" "{input[0]}"
+assert_not_input "{output[2]}" "{input[0]}"
+assert_not_input "{output[3]}" "{input[0]}"
 rm -f -- "{output[0]}" "{output[1]}" "{output[2]}" "{output[3]}"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/plot_base_density.XXXXXX")
 cleanup_scratch() { rm -rf -- "$tmp"; }
 trap cleanup_scratch EXIT
+in0=$(resolve_path "{input[0]}")
+[ -s "$in0" ] || { echo "plot_base_density: missing/empty consensus FASTA {input[0]}" 1>&2; exit 1; }
+grep -q '^>' "$in0" || { echo "plot_base_density: consensus FASTA has no header {input[0]}" 1>&2; exit 1; }
 Rscript scripts/plot_base_density.r \\
-    --fasta_files {input[0]} \\
+    --fasta_files "{input[0]}" \\
     --prefixes {sample}.consensus \\
     --output_dir "$tmp/"
 for f in {sample}.consensus.base_counts.tsv {sample}.consensus.base_counts.pdf {sample}.consensus.N_run.tsv {sample}.consensus.ACTG_density.pdf; do
@@ -3355,6 +3696,7 @@ mv -- "$tmp/{sample}.consensus.base_counts.tsv" "{output[0]}"
 mv -- "$tmp/{sample}.consensus.base_counts.pdf" "{output[1]}"
 mv -- "$tmp/{sample}.consensus.N_run.tsv" "{output[2]}"
 mv -- "$tmp/{sample}.consensus.ACTG_density.pdf" "{output[3]}"
+
 """
 
 [rules.resources]
@@ -5738,7 +6080,7 @@ conda = "envs/plasmidid.yaml"
 
 [[rules]]
 name = "barcode_qc_manifest"
-input = { path = "{config.fastq_dir}", pattern = "*.fastq.gz" }
+input = { path = "{config.fastq_dir}", pattern = "barcode*/*.fastq.gz" }
 output = [
     "qc/fail_barcodes_no_sample_mqc.tsv",
     "qc/fail_no_barcode_samples_mqc.tsv",

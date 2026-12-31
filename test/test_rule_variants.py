@@ -3,7 +3,9 @@
 import gzip
 import json
 import os
+import subprocess
 import sys
+from pathlib import Path
 
 from rule_test_base import RuleShellTestBase, PY
 
@@ -33,7 +35,12 @@ elif sub == "consensus":
     prefix = args[args.index("-p") + 1]
     sys.stdin.read()
     with open(prefix + ".fa", "w") as fh:
-        fh.write(">custom_contig\nACGTACGTAC\n")
+        if os.environ.get("STUB_IVAR_HEADER_ONLY") == "1":
+            fh.write(">custom_contig\n")
+        elif os.environ.get("STUB_IVAR_NO_HEADER") == "1":
+            fh.write("ACGTACGTAC\n")
+        else:
+            fh.write(">custom_contig\nACGTACGTAC\n")
     print("ivar consensus log")
 else:
     sys.exit(2)
@@ -390,26 +397,140 @@ sys.exit(1)
 
 
 class ConsensusIvarTests(RuleShellTestBase):
+    OUT = "variants/ivar/consensus/bcftools/S1.consensus.fa"
+
+    def setUp(self):
+        super().setUp()
+        self.tmpdir = self.wd.root / "tmp"
+        self.tmpdir.mkdir(exist_ok=True)
+        self.wd.env["TMPDIR"] = str(self.tmpdir)
+
+    def assert_scratch_clean(self):
+        self.assertEqual(list(self.tmpdir.iterdir()), [],
+                         f"scratch leftover under {self.tmpdir}")
+
+    def run_custom_shell(self, shell, env_extra=None):
+        script = self.wd.root / "_mutated_rule.sh"
+        script.write_text(shell)
+        env = self.wd.env.copy()
+        if env_extra:
+            env.update({k: str(v) for k, v in env_extra.items()})
+        return subprocess.run(["bash", str(script)], cwd=self.wd.root, env=env,
+                              capture_output=True, text=True, timeout=120)
+
+    @staticmethod
+    def remove_guard_lines(shell, rule):
+        kept = []
+        removed = 0
+        marker = f'|| {{ echo "{rule}:'
+        for line in shell.splitlines(keepends=True):
+            if marker in line:
+                removed += 1
+                kept.append(":\n")
+                continue
+            kept.append(line)
+        assert removed > 0, f"no guard lines found for {rule}"
+        return "".join(kept), removed
+
+    def remove_clear_line(self, shell):
+        candidates = [line for line in shell.splitlines(keepends=True)
+                      if line.startswith("rm -f -- ")]
+        self.assertEqual(len(candidates), 1, candidates)
+        return shell.replace(candidates[0], ":\n", 1)
+
     def _setup(self):
         self.py_stub("samtools", SAMTOOLS_STUB)
         self.py_stub("ivar", IVAR_STUB)
         self.write("variants/bowtie2/S1.ivar_trim.sorted.bam", "BAM")
         self.write("variants/bowtie2/S1.sorted.bam", "BAM")
         self.write("reference/genome.fa", ">custom_contig\nACGTACGTAC\n")
+        log = self.wd.root / "args.log"
+        if log.exists():
+            log.unlink()
+        return {"STUB_ARGS_LOG": str(log)}, log
 
     def test_both_consensus_ivar_branches(self):
         for rule in ("consensus_ivar", "consensus_ivar_wgs"):
-            self._setup()
-            proc, _, outputs = self.assert_run_ok(rule)
-            self.assertIn(">custom_contig", self.wd.read(outputs[0]))
+            with self.subTest(rule=rule):
+                env, log = self._setup()
+                self.write(self.OUT, "STALE\n")
+                proc, _, outputs = self.assert_run_ok(rule, env_extra=env)
+                self.assertEqual(self.wd.read(outputs[0]),
+                                 ">custom_contig\nACGTACGTAC\n")
+                lines = log.read_text().splitlines()
+                ivar_calls = [json.loads(x) for x in lines if x.startswith("[")]
+                self.assertEqual(len(ivar_calls), 1, lines)
+                args = ivar_calls[0]
+                self.assertEqual(args[1], "consensus")
+                for flag, val in (("-t", "0.75"), ("-q", "20"),
+                                  ("-m", "10"), ("-n", "N")):
+                    self.assertEqual(args[args.index(flag) + 1], val)
+                prefix = args[args.index("-p") + 1]
+                self.assertTrue(prefix.startswith(str(self.tmpdir) + os.sep), prefix)
+                rel = Path(prefix).relative_to(self.tmpdir)
+                self.assertTrue(rel.parts[0].startswith("consensus_ivar_S1."),
+                                prefix)
+                self.assertEqual(rel.parts[-1], "S1.consensus")
+                self.assert_scratch_clean()
 
     def test_failure_with_stale_cwd_fasta(self):
-        self._setup()
+        env, log = self._setup()
         self.py_stub("ivar", IVAR_STUB)
         self.write("S1.consensus.fa", ">STALE\nAAAA\n")
-        self.write("variants/ivar/consensus/bcftools/S1.consensus.fa", ">STALE\n")
-        self.assert_run_fails("consensus_ivar", env_extra={"STUB_IVAR_FAIL": "1"})
-        self.assert_no_path("variants/ivar/consensus/bcftools/S1.consensus.fa")
+        self.write(self.OUT, ">STALE\n")
+        self.assert_run_fails("consensus_ivar", env_extra=env | {
+            "STUB_IVAR_FAIL": "1"})
+        self.assert_no_path(self.OUT)
+        self.assert_scratch_clean()
+
+    def test_missing_and_bad_inputs_fail_closed(self):
+        for rule in ("consensus_ivar", "consensus_ivar_wgs"):
+            for case in ("missing-bam", "missing-ref", "bad-ref"):
+                with self.subTest(rule=rule, case=case):
+                    env, log = self._setup()
+                    if case == "missing-bam":
+                        os.unlink(self.wd.root / "variants/bowtie2/S1.ivar_trim.sorted.bam")
+                        os.unlink(self.wd.root / "variants/bowtie2/S1.sorted.bam")
+                    elif case == "missing-ref":
+                        os.unlink(self.wd.root / "reference/genome.fa")
+                    else:
+                        self.write("reference/genome.fa", "ACGTACGT\n")
+                    self.write(self.OUT, "STALE\n")
+                    self.assert_run_fails(rule, env_extra=env)
+                    self.assert_no_path(self.OUT)
+                    self.assert_scratch_clean()
+
+    def test_bad_fasta_outputs_fail_closed(self):
+        for key in ("STUB_IVAR_HEADER_ONLY", "STUB_IVAR_NO_HEADER"):
+            with self.subTest(key=key):
+                env, log = self._setup()
+                env[key] = "1"
+                self.write(self.OUT, "STALE\n")
+                self.assert_run_fails("consensus_ivar", env_extra=env)
+                self.assert_no_path(self.OUT)
+                self.assert_scratch_clean()
+
+    def test_stale_clear_mutation_leaves_stale_on_failure(self):
+        env, log = self._setup()
+        env["STUB_IVAR_FAIL"] = "1"
+        self.write(self.OUT, "STALE\n")
+        shell, _, _, _ = self.wd.expand("consensus_ivar")
+        mutated = self.remove_clear_line(shell)
+        proc = self.run_custom_shell(mutated, env)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(self.wd.read(self.OUT), "STALE\n")
+        self.assert_scratch_clean()
+
+    def test_output_guard_mutation_accepts_header_only_fasta(self):
+        env, log = self._setup()
+        env["STUB_IVAR_HEADER_ONLY"] = "1"
+        shell, _, _, _ = self.wd.expand("consensus_ivar")
+        mutated, removed = self.remove_guard_lines(shell, "consensus_ivar")
+        self.assertGreaterEqual(removed, 4)
+        proc = self.run_custom_shell(mutated, env)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.wd.read(self.OUT), ">custom_contig\n")
+        self.assert_scratch_clean()
 
 
 if __name__ == "__main__":

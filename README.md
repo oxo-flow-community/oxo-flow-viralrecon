@@ -474,7 +474,12 @@ versions for the default path; user-visible differences are summarized here:
   quote-unaware balanced-paren scanning of grouped `when` expressions keep
   the Freyja demix/boot and platform-conditional gates balanced. Shell awk
   probes use portable `[(]` instead (never `\x28`). Zero-variant samples are
-  gated platform-conditionally on the iVar bcftools-stats record count.
+  gated on the per-sample iVar bcftools-stats record count (`> 0`) on the
+  Illumina branch; the nanopore branch uses its reads/mapped gates instead.
+  Dead inner `(config.platform == 'nanopore' || ...)` alternatives were
+  removed from `consensus_filter`, `consensus_filter_bcftools`,
+  `consensus_call` and `consensus_call_wgs`, whose outer
+  `platform != 'nanopore'` made them unreachable.
 - **Nanopore gates** — `min_guppyplex_reads` gates `artic_minion` and all
   downstream nanopore consumers; `barcode_qc_manifest` writes fail TSVs
   (including a placeholder `fail_guppyplex_count` header); `kraken2_nanopore`
@@ -541,6 +546,121 @@ versions for the default path; user-visible differences are summarized here:
   stage scratch under `${TMPDIR:-/tmp}` via per-rule `mktemp -d` + `EXIT`
   traps. `freyja_update` publishes only its three declared database outputs,
   discarding upstream extra files with the per-run scratch directory.
+- **Gated-rule hardening and portability fixes** — the 12 phase-1 gated
+  rules (`consensus_call`, `consensus_call_wgs`, `consensus_filter`,
+  `consensus_filter_bcftools`, `consensus_ivar`, `consensus_ivar_wgs`,
+  `snpeff_ann`, `snpsift_extract`, `pangolin`, `pangolin_run_updated`,
+  `nextclade`, `plot_base_density`) use strict `set -euo pipefail`, a
+  resolved-path `assert_not_input` guard for every output before any clear,
+  guarded `rm -f --` stale-output clearing, per-rule private `mktemp -d`
+  scratch under `${TMPDIR:-/tmp}` with an `EXIT` trap, fail-closed input
+  (`-s`, `gzip -t`, FASTA header, database dir) and output validation, and
+  `mv --` publish. `barcode_qc_manifest`'s `fastq_dir` pattern is
+  `barcode*/*.fastq.gz` so engines that require at least one directory
+  match accept the nested barcode layout. `untar_kraken2_db` is POSIX
+  portable: it omits GNU-only `tar -a` (both GNU and BSD tar auto-detect
+  compression on read) and counts top-level archive prefixes with
+  `sed`/`awk` instead of GNU `grep -o -P`, preserving upstream
+  `--strip-components 1` semantics for single-prefix tarballs.
+
+## Branch coverage and live-run scope
+
+`test/branch_coverage_inventory.json` is the machine-readable inventory of
+all 104 rules: exact `when` expressions, config/runtime gate atoms,
+live-default classification, executed-test modules, engine scenarios and
+hardened-rule evidence. `test/test_branch_coverage_inventory.py` parses
+`main.oxoflow` and fails when any rule, gate, config default, default-plan
+classification, runtime-skip reason or cited test evidence drifts. Every rule
+is executed by at least one production-shell test module with deterministic
+stubs/fixtures (no rule is unreferenced/unexecuted).
+
+### What the default live run executes
+
+- The host live run at base commit `11ee5ee8` (2 samples, defaults below)
+  reported `66 succeeded, 14 skipped, 0 failed` with exit code 0. The 48
+  rules planned by default comprise 41 distinct executed rules (66
+  successful invocations including per-sample instances) and 7 runtime-skipped
+  rules (2 samples each = the 14 skipped attempts, all `condition evaluated
+  to false`). The other 56 rules are statically gated off by the default
+  config (nanopore-only, metagenomic-only, alternate callers/consensus/
+  assemblers, database update/build branches, opt-in flags such as
+  MarkDuplicates, plasmidID, host-filtered alignment, pycoQC, additional
+  annotation, gunzip); each is enabled in a truth-table config scenario and
+  would need a matching profile and staged inputs to run live.
+- The 7 runtime-skipped rules are `consensus_call`, `consensus_filter`,
+  `nextclade`, `pangolin`, `plot_base_density`, `snpeff_ann` and
+  `snpsift_extract`. Each carries the Illumina runtime atom
+  `regex_extract('variants/ivar/{sample}.bcftools_stats.txt',
+  'SN\s*0\s*number\sof\srecords:\s*(\d+)', 1) > 0` in addition to
+  `mapped_reads > min_mapped_reads`. The shipped live fixture produces zero
+  variant records, so that atom is false for both samples (7 rules x 2
+  samples = 14 skipped attempts). To execute them live, supply a
+  variant-bearing fixture/dataset whose bcftools-stats output reports
+  `SN 0 number of records: N` with `N > 0` while mapped reads remain above
+  `min_mapped_reads` (for the nanopore branch, reads above
+  `min_guppyplex_reads` plus staged Nextclade/Pangolin reference
+  directories; the host profile's staged Nextclade/Pangolin reference data
+  are unused on Illumina because these rules are runtime-gated off).
+- **Default config/profile check:** the host live config snapshot is
+  `platform=illumina`, `protocol=amplicon`, skip flags false and
+  `fastq_dir=test/fixtures/raw_nanopore`. This is a host profile choice, not
+  a repo default defect: `fastq_dir` is read only on the nanopore branch
+  (`barcode_qc_manifest` and nanopore FASTQ globs), while the Illumina
+  default consumes `raw_dir=test/fixtures/raw` and matches the shipped
+  Illumina fixtures. Upstream leaves platform/protocol/fastq_dir unset; the
+  port's documented `illumina`/`amplicon` defaults are intentional. The host
+  profile's `fastq_dir` override is inert on Illumina; repo defaults and host
+  profile arguments were not changed.
+
+### Gated branches exercised by executed stub/fixture tests
+
+- **Shell-level execution:** production shells are extracted from
+  `main.oxoflow` and run under `bash` with deterministic boundary stubs and
+  minimal fixtures. Phase 1 adds executed coverage for all 12 hardened gated
+  rules (`consensus_call`/`_wgs`, `consensus_filter`/`_bcftools`,
+  `consensus_ivar`/`_wgs`, `snpeff_ann`, `snpsift_extract`, `pangolin`,
+  `pangolin_run_updated`, `nextclade`, `plot_base_density`) in
+  `test_rule_consensus.py`, `test_rule_variants.py`,
+  `test_rule_branch_coverage_phase4.py` and
+  `test/check_engine_runs.py:scenario_gated_variant_consensus_family`.
+  Assertions cover exact consensus FASTA records/headers, filtered VCF
+  gzip records and `.tbi`, caller-specific `--include` expressions, Pangolin
+  and Nextclade CSV columns/rows, SnpEff VCF/CSV/summary/record counts,
+  SnpSift header/rows, base-count TSV and `N_run` numeric values, PDF magic
+  bytes, private scratch cleanup, and fail-closed rejection of missing,
+  corrupt gzip, header-only/empty-malformed outputs. Failure/rerun tests seed
+  stale outputs and verify they are cleared before writes; mutation tests
+  remove the stale-clear or an output guard and confirm the tests fail.
+  `assert_not_input` is tested for every output of each hardened rule with a
+  mutation that deletes the input when the guard is neutered.
+- **Engine-level runtime gates:** `test/check_engine_runs.py` runs real
+  `oxo-flow` with conda environments stripped and external tools replaced by
+  stubs. `scenario_gated_variant_consensus_family` exercises variant-record
+  `> 0` true/false (including zero-variant skips for all rules with that
+  atom), mapped-read `> min_mapped_reads` equality/true/false, and nanopore
+  `reads_count > min_guppyplex_reads` true/false. The new
+  `scenario_fastp_empty_reads_gate` exercises `reads_count('fastp/...') > 0`
+  both ways for `kraken2`, `align_bowtie2`, `align_bowtie2_hostfiltered`,
+  `assembly_fastq` and `assembly_kraken2_reads` (zero-record valid gzip
+  fastp outputs skip; one-read outputs run). Existing scenarios cover Freyja
+  mapped/read gates, Mosdepth/plot filters, nanopore outputs and reference/
+  assembly gates.
+- **Static gate truth table:** `test/test_branch_truth_table.py` evaluates all
+  real `when` expressions (runtime atoms deferred) against an independent
+  intended-gating model over 53 config scenarios; every gated rule is
+  required to be observed both true and false. It also runs an engine
+  dry-run spot-check on a combined multi-gate config and an engine
+  gate-removal mutation test; `scenario_gated_variant_consensus_family`
+  additionally removes the runtime variant-record atom from `snpeff_ann`
+  and confirms the zero-variant fixture then executes it.
+- **What remains stubbed/static:** engine scenarios do not build conda
+  environments and replace external binaries (bcftools, samtools, bedtools,
+  iVar, snpEff, SnpSift, Pangolin, Nextclade, Freyja, mosdepth, Rscript plot
+  scripts, assembly/QC tools, etc.) with deterministic stubs; real tool
+  scientific output, network-dependent database builds/downloads and
+  commercial ONT basecalling (`guppy`/`guppy_barcoder`, a structural exclusion)
+  are not executed here. The inventory records per-rule shell modules and
+  engine scenarios so the executed-vs-stubbed boundary is explicit.
 
 ## Test
 
@@ -564,8 +684,17 @@ a venv). It runs:
   values, failure injection, stale-output cleanup and rerun behaviour
   (including stale per-sample files in variant/Pangolin directories).
 - Real-engine minimal execution tests (`test/check_engine_runs.py`) over
-  selected production rules with boundary stubs, plus numeric script tests
-  (`test/test_scripts.py`) and static/env-pin checks.
+  selected production rules with boundary stubs, including the gated
+  variant/consensus/annotation/plot family and empty-fastp reads gate, plus
+  numeric script tests (`test/test_scripts.py`) and static/env-pin checks.
+- Branch-coverage inventory drift tests
+  (`test/test_branch_coverage_inventory.py` against
+  `test/branch_coverage_inventory.json`) and the 53-scenario static gate
+  truth table plus engine spot-checks/mutations
+  (`test/test_branch_truth_table.py`); gated-rule hardening and
+  input-inside-output guard mutations are in
+  `test/test_rule_branch_coverage_phase4.py`, `test/test_rule_consensus.py`
+  and `test/test_rule_variants.py`.
 
 CI pins the oxo-flow v0.36.1 release asset with its SHA-256. The suite is
 offline (no network) and does not build conda environments; stub-executed
