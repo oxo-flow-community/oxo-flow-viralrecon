@@ -81,6 +81,8 @@ class RuleWorkdir:
         subs = {"sample": sample, "threads": "2", "effective_memory_mb": "1024"}
         subs.update(extra_subs or {})
         raw_inputs = rule.get("input", [])
+        if isinstance(raw_inputs, dict):
+            raw_inputs = [raw_inputs]
         inputs = []
         for idx, item in enumerate(raw_inputs):
             if input_override and idx in input_override:
