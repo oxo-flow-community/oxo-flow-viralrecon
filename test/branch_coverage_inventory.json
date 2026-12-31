@@ -351,7 +351,8 @@
   "test_method_notes": [
     "Every rule is executed via its extracted production shell body under bash with deterministic stubs/fixtures in the shell_test_modules listed per rule. multiqc and multiqc_nanopore are rendered/run directly in temporary directories by test_rule_multiqc.py and test_audit_g2_multiqc.py (manual production-shell harness, not RuleWorkdir).",
     "Real oxo-flow engine scenarios (test/check_engine_runs.py) strip [rules.environment], use minimal env-less workflows and deterministic boundary stubs; they verify engine literal-glob inputs, when-gate evaluation, DAG ordering and output contracts, not real tool scientific equivalence.",
-    "Conda environments, network-dependent database builds/downloads and real external binaries are not executed in these offline tests."
+    "Conda environments, network-dependent database builds/downloads and real external binaries are not executed in these offline tests.",
+    "Engine scenarios run on CI's pinned oxo-flow v0.36.1 and locally on v0.38.1; runtime-gated fixtures stage every declared source input so v0.36.1's pre-gate missing-source preflight cannot mask gate evaluation (v0.38.1 prunes unreachable rules at plan time instead)."
   ],
   "hardening": {
     "hardened_rules": [

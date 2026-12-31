@@ -659,8 +659,12 @@ stubs/fixtures (no rule is unreferenced/unexecuted).
   scripts, assembly/QC tools, etc.) with deterministic stubs; real tool
   scientific output, network-dependent database builds/downloads and
   commercial ONT basecalling (`guppy`/`guppy_barcoder`, a structural exclusion)
-  are not executed here. The inventory records per-rule shell modules and
-  engine scenarios so the executed-vs-stubbed boundary is explicit.
+  are not executed here. Engine scenarios run on CI's pinned engine v0.36.1
+  and locally on v0.38.1; runtime-gated fixtures stage every declared source
+  input so v0.36.1's pre-gate missing-source preflight cannot mask gate
+  evaluation (v0.38.1 prunes unreachable rules at plan time instead). The
+  inventory records per-rule shell modules and engine scenarios so the
+  executed-vs-stubbed boundary is explicit.
 
 ## Test
 

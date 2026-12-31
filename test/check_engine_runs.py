@@ -2694,6 +2694,12 @@ def scenario_fastp_empty_reads_gate(tmp):
         run.write_stub(tool, MARKER_STUB, python=True)
     fastq_gz(run.path("fastp/S1_1.fastp.fastq.gz"), 0)
     fastq_gz(run.path("fastp/S1_2.fastp.fastq.gz"), 0)
+    # Stage the host-filter source inputs unconditionally: the rule is
+    # gated on fastp reads_count > 0, but engine v0.36.1 validates missing
+    # workflow source inputs before evaluating runtime gates, and this
+    # minimal workflow has no kraken2 producer rule.
+    fastq_gz(run.path("kraken2/S1.unclassified_1.fastq.gz"), 1)
+    fastq_gz(run.path("kraken2/S1.unclassified_2.fastq.gz"), 1)
     _bowtie2_index(run)
     run_ok(run, run.workflow(["align_bowtie2_hostfiltered"]),
            "--arg", "kraken2_variants_host_filter=true", samples="first:1")
