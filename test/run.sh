@@ -144,13 +144,14 @@ grep -qi 'nextclade' <<< "$net_bullet" \
     || fail "README network downloads bullet omits Nextclade"
 
 echo "==> assembly scratch is per-run (mktemp -d + EXIT trap)"
-trap_pat="trap 'rm -rf \"\$tmp\"' EXIT"
 for rule in assemble_spades assemble_unicycler assemble_minia; do
     body=$(rule_shell "$rule")
     [ -n "$body" ] || fail "rule $rule has no shell block"
     grep -q 'mktemp -d' <<< "$body" \
         || fail "$rule: scratch is not per-run (missing mktemp -d)"
-    grep -Fq "$trap_pat" <<< "$body" \
+    grep -Fq 'cleanup_scratch() {' <<< "$body" \
+        || fail "$rule: missing cleanup_scratch function"
+    grep -Fq 'trap cleanup_scratch EXIT' <<< "$body" \
         || fail "$rule: missing EXIT trap cleanup"
     if grep -qE 'mkdir -p \.tmp/(spades|unicycler|minia)_\{sample\}' <<< "$body"; then
         fail "$rule: fixed scratch dir is reused across runs"
