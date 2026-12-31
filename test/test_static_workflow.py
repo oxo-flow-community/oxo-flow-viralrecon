@@ -620,9 +620,9 @@ class BranchCoverageGuardTests(unittest.TestCase):
             self.assertTrue(
                 all(line.startswith("mv -- ") for line in lines
                     if line.startswith("mv ")), name)
-            # Input paths may be absolute (config.raw_dir, --arg overrides);
-            # never blindly prefix them with $wd.
-            self.assertNotIn("$wd/{input", shell, name)
+            # Input/output paths may be absolute (config.raw_dir, --arg
+            # overrides); never blindly prefix them with $wd.
+            self.assertNotIn("$wd/{", shell, name)
             path_rules = {
                 "fastqc_raw", "fastp", "fastqc_trim", "snpeff_ann",
                 "nextclade", "fastqc_primers", "assemble_spades",
