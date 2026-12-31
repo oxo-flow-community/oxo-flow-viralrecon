@@ -620,6 +620,29 @@ class BranchCoverageGuardTests(unittest.TestCase):
             self.assertTrue(
                 all(line.startswith("mv -- ") for line in lines
                     if line.startswith("mv ")), name)
+            # Input paths may be absolute (config.raw_dir, --arg overrides);
+            # never blindly prefix them with $wd.
+            self.assertNotIn("$wd/{input", shell, name)
+            path_rules = {
+                "fastqc_raw", "fastp", "fastqc_trim", "snpeff_ann",
+                "nextclade", "fastqc_primers", "assemble_spades",
+                "assemble_unicycler", "assemble_minia",
+            }
+            if name in path_rules:
+                self.assertIn("resolve_path() {", shell, name)
+                self.assertIn('case "$1" in', shell, name)
+                self.assertIn('in0=$(resolve_path "{input[0]}")', shell, name)
+            if name == "fastp":
+                # fastp legitimately emits 0-byte gzip outputs when no reads
+                # pass/write; require presence and validate only non-empty.
+                self.assertIn('[ -f "$tmp/$f" ]', shell, name)
+                self.assertIn('if [ -s "$tmp/$f" ]; then', shell, name)
+            if name == "snpeff_ann":
+                # Upstream snpEff summary is an HTML fragment (no <html>).
+                self.assertIn("grep -qi 'snpEff'", shell, name)
+                self.assertNotIn("grep -qi '<html'", shell, name)
+            if name == "cat_fastq":
+                self.assertIn("[ $((n % 4)) -eq 0 ]", shell, name)
             if name in ("assemble_spades", "assemble_unicycler",
                         "assemble_minia"):
                 self.assertNotIn("$wd/.tmp", shell, name)

@@ -119,7 +119,17 @@ if not in1 or not os.path.isfile(in1) or not os.path.isfile(opts.get("--in2", ""
     sys.exit(5)
 with gzip.open(in1, "rt") as fh:
     n = sum(1 for _ in fh) // 4
-out_n = max(n - 1, 0)
+# Model fastp 1.0.1's lazy gzip writer: a clean sample writes no failed reads
+# (save_trimmed_fail=true still creates 0-byte fail files); an all-filtered
+# sample writes 0-byte trimmed files (upstream gates on reads_count > 0).
+clean = os.environ.get("STUB_FASTP_CLEAN") == "1"
+all_filtered = os.environ.get("STUB_FASTP_ALL_FILTERED") == "1"
+if all_filtered:
+    out_n, fail_n = 0, n
+elif clean:
+    out_n, fail_n = n, 0
+else:
+    out_n, fail_n = max(n - 1, 0), 1
 omit = os.environ.get("STUB_FASTP_OMIT", "")
 empty = os.environ.get("STUB_FASTP_EMPTY", "")
 corrupt = os.environ.get("STUB_FASTP_CORRUPT", "")
@@ -144,6 +154,13 @@ def emit_gz(path, count):
         return
     if skip(path, "empty"):
         return
+    if count == 0:
+        if os.environ.get("STUB_FASTP_EMPTY_GZIP") == "1":
+            with gzip.open(path, "wt") as fh:
+                fh.write("")
+        else:
+            open(path, "wb").close()
+        return
     with gzip.open(path, "wt") as fh:
         fh.write(fastq_text(count))
 
@@ -160,14 +177,15 @@ if not skip(jsonp, "empty") and not skip(jsonp, "corrupt"):
     open(jsonp, "w").write(json.dumps({
         "summary": {"before_filtering": {"total_reads": n * 2},
                     "after_filtering": {"total_reads": out_n * 2}},
-        "filtering_result": {"passed_filter_reads": out_n * 2},
+        "filtering_result": {"passed_filter_reads": out_n * 2,
+                             "failed_reads": fail_n * 2},
     }))
 if not skip(htmlp, "empty") and not skip(htmlp, "corrupt"):
     open(htmlp, "w").write(
         f"<!DOCTYPE html><html><body>fastp processed {n} reads</body></html>\n")
 if opts.get("--failed_out"):
     for k in ("--failed_out", "--unpaired1", "--unpaired2"):
-        emit_gz(opts[k], 1)
+        emit_gz(opts[k], fail_n)
 if os.environ.get("STUB_FASTP_EMPTY_LOG") != "1":
     sys.stderr.write(f"fastp: processed {n} reads\n")
 """
@@ -419,10 +437,24 @@ if os.environ.get("STUB_SNPEFF_EMPTY_SUMMARY") == "1":
     open("snpEff_summary.html", "w").close()
 elif os.environ.get("STUB_SNPEFF_BAD_SUMMARY") == "1":
     open("snpEff_summary.html", "w").write("not html\n")
-else:
+elif os.environ.get("STUB_SNPEFF_NON_SNPEFF_HTML") == "1":
     open("snpEff_summary.html", "w").write(
-        "<html><body><h1>snpEff summary</h1><p>variants: "
-        f"{records}</p></body></html>\n")
+        "<!DOCTYPE html><html><body><h1>other report</h1>"
+        "<table></table></body></html>\n")
+else:
+    # Upstream snpEff_summary.ftl (v4.3t and v5.1) renders an HTML fragment
+    # without <html>/<head>/<body>; model that shape.
+    open("snpEff_summary.html", "w").write(
+        "<style>\n.histo { table-layout:fixed; }\n</style>\n"
+        "<!-- SnpEff summary statistics -->\n"
+        "<center>\n<div class=\"main\">\n"
+        "<center> <h3> SnpEff: Variant analysis </h3> </center>\n"
+        "<b>Summary</b><p>\n"
+        "<table border=0>\n"
+        "\t<tr> <td> <b> Genome </b> </td> <td> stub </td> </tr>\n"
+        "\t<tr> <td> <b> SnpEff version </b> </td> <td> <pre>stub</pre> </td> </tr>\n"
+        f"\t<tr> <td> <b> Number of variants processed </b> </td> <td> {records} </td> </tr>\n"
+        "</table>\n</div>\n</center>\n")
 if os.environ.get("STUB_SNPEFF_OMIT_SUMMARY") == "1":
     os.unlink("snpEff_summary.html")
 """
@@ -918,6 +950,43 @@ class CatFastqTests(Phase3Base):
         self.assertEqual(gzip.open(self.wd.root / self.OUTS[1], "rt").read(), r2)
         self.assert_scratch_clean()
 
+    def test_fastq_record_count_contract(self):
+        # Malformed partial records (line count not divisible by 4) fail closed.
+        for bad_lines in ("@r1\nACGT\n+\n", "@r1\nACGT\n+\nIIII\n@r2\nACGT\n"):
+            with self.subTest(bad_lines=bad_lines):
+                self.reset()
+                self.write_gz("bad_count_raw/S1_R1.fastq.gz", bad_lines)
+                self.write_gz("bad_count_raw/S1_R2.fastq.gz", make_fastq(1))
+                for rel in self.OUTS:
+                    self.write(rel, "STALE\n")
+                proc, _, _ = self.assert_run_fails(
+                    "cat_fastq", config={"raw_dir": "bad_count_raw"})
+                self.assertIn("not a multiple of 4", proc.stderr)
+                self.assert_outputs_absent(self.OUTS)
+                self.assert_scratch_clean()
+        # A valid zero-record gzip FASTQ is a legitimate empty edge.
+        self.reset()
+        self.write_gz("empty_gzip_raw/S1_R1.fastq.gz", "")
+        self.write_gz("empty_gzip_raw/S1_R2.fastq.gz", "")
+        for rel in self.OUTS:
+            self.write(rel, "STALE\n")
+        self.assert_run_ok("cat_fastq", config={"raw_dir": "empty_gzip_raw"})
+        for rel in self.OUTS:
+            with gzip.open(self.wd.root / rel, "rt") as fh:
+                self.assertEqual(fh.read(), "")
+        self.assert_scratch_clean()
+
+    def test_absolute_raw_dir(self):
+        self.write_gz("abs_raw/S1_R1.fastq.gz", make_fastq(2))
+        self.write_gz("abs_raw/S1_R2.fastq.gz", make_fastq(3))
+        abs_raw = str(self.wd.root / "abs_raw")
+        self.assert_run_ok("cat_fastq", config={"raw_dir": abs_raw})
+        with gzip.open(self.wd.root / self.OUTS[0], "rt") as fh:
+            self.assertEqual(fh.read(), make_fastq(2))
+        with gzip.open(self.wd.root / self.OUTS[1], "rt") as fh:
+            self.assertEqual(fh.read(), make_fastq(3))
+        self.assert_scratch_clean()
+
     def test_missing_empty_and_corrupt_inputs_fail_closed(self):
         self.write("bad_raw/S1_R1.fastq.gz", "not-gzip\n")
         self.write("bad_raw/S1_R2.fastq.gz", "not-gzip\n")
@@ -1027,6 +1096,32 @@ class FastqcTests(Phase3Base):
                 self.assert_run_ok(rule, config={"out_dir": "alt_results"}, env_extra=env)
                 for rel in alt_outs:
                     self.assertTrue(self.wd.exists(rel), rel)
+                self.assert_scratch_clean()
+
+    def test_absolute_raw_dir_inputs_and_out_dir(self):
+        for rule, mode, inputs, outdir, names, prefix in self.CASES:
+            with self.subTest(rule=rule):
+                self.reset()
+                env, log = self._setup(rule, mode, inputs, outdir, names, prefix)
+                abs_root = self.wd.root / "abs_results"
+                config = {"out_dir": str(abs_root)}
+                kwargs = {}
+                if mode == "raw":
+                    abs_raw = self.wd.root / "abs_raw"
+                    abs_raw.mkdir(parents=True, exist_ok=True)
+                    for rel in inputs:
+                        (abs_raw / Path(rel).name).write_bytes(
+                            (self.wd.root / rel).read_bytes())
+                    config["raw_dir"] = str(abs_raw)
+                else:
+                    kwargs["input_override"] = {
+                        i: str(self.wd.root / rel) for i, rel in enumerate(inputs)
+                    }
+                self.assert_run_ok(rule, config=config, env_extra=env, **kwargs)
+                tail = outdir.split("results/", 1)[1]
+                for name in names:
+                    path = abs_root / tail / name
+                    self.assertTrue(path.exists(), path)
                 self.assert_scratch_clean()
 
     def test_failure_clears_stale_outputs(self):
@@ -1163,6 +1258,84 @@ class FastpTests(Phase3Base):
                         self.assertEqual(text, "")
                 self.assert_scratch_clean()
 
+    def test_absolute_input_paths(self):
+        env, log = self._setup()
+        paths = {
+            0: str(self.wd.root / "fastp/S1_1.fastq.gz"),
+            1: str(self.wd.root / "fastp/S1_2.fastq.gz"),
+        }
+        self.assert_run_ok("fastp", input_override=paths, env_extra=env)
+        args = read_calls(log)[0]["args"]
+        self.assert_tmp_path(args[1], "fastp_S1", "S1_fqp_1.fastq.gz")
+        self.assert_tmp_path(args[3], "fastp_S1", "S1_fqp_2.fastq.gz")
+        with gzip.open(self.wd.root / self.OUTS[0], "rt") as fh:
+            self.assertEqual(len(fh.read().splitlines()) // 4, 3)
+        self.assert_scratch_clean()
+
+    def test_legitimate_zero_byte_and_empty_gzip_outputs(self):
+        # A clean sample with save_trimmed_fail=true writes 0 failed reads
+        # (0-byte fail/unpaired outputs) while trimmed reads are non-empty.
+        for empty_gzip in (False, True):
+            with self.subTest(case="clean", empty_gzip=empty_gzip):
+                self.reset()
+                env, log = self._setup()
+                env["STUB_FASTP_CLEAN"] = "1"
+                if empty_gzip:
+                    env["STUB_FASTP_EMPTY_GZIP"] = "1"
+                self.assert_run_ok("fastp", config={"save_trimmed_fail": True},
+                                   env_extra=env)
+                for rel in self.OUTS[:2]:
+                    with gzip.open(self.wd.root / rel, "rt") as fh:
+                        self.assertEqual(len(fh.read().splitlines()) // 4, 4)
+                for rel in self.OUTS[5:]:
+                    if empty_gzip:
+                        with gzip.open(self.wd.root / rel, "rt") as fh:
+                            self.assertEqual(fh.read(), "")
+                    else:
+                        self.assertEqual(self.wd.path(rel).stat().st_size, 0)
+                js = json.loads(self.wd.read(self.OUTS[2]))
+                self.assertEqual(js["summary"]["after_filtering"]["total_reads"], 8)
+                self.assertEqual(js["filtering_result"]["failed_reads"], 0)
+                self.assert_scratch_clean()
+        # An all-filtered sample writes 0-byte trimmed outputs; upstream gates
+        # downstream rules on reads_count > 0. Both save_trimmed_fail branches
+        # must accept and publish these legitimate empty outputs.
+        for save_fail in (False, True):
+            for empty_gzip in (False, True):
+                with self.subTest(case="all-filtered", save_fail=save_fail,
+                                  empty_gzip=empty_gzip):
+                    self.reset()
+                    env, log = self._setup()
+                    env["STUB_FASTP_ALL_FILTERED"] = "1"
+                    if empty_gzip:
+                        env["STUB_FASTP_EMPTY_GZIP"] = "1"
+                    for rel in self.OUTS:
+                        self.write(rel, "STALE\n")
+                    self.assert_run_ok(
+                        "fastp", config={"save_trimmed_fail": save_fail},
+                        env_extra=env)
+                    for rel in self.OUTS[:2]:
+                        if empty_gzip:
+                            with gzip.open(self.wd.root / rel, "rt") as fh:
+                                self.assertEqual(fh.read(), "")
+                        else:
+                            self.assertEqual(self.wd.path(rel).stat().st_size, 0)
+                    js = json.loads(self.wd.read(self.OUTS[2]))
+                    self.assertEqual(js["summary"]["after_filtering"]["total_reads"], 0)
+                    self.assertEqual(js["filtering_result"]["passed_filter_reads"], 0)
+                    if save_fail:
+                        for rel in self.OUTS[5:]:
+                            with gzip.open(self.wd.root / rel, "rt") as fh:
+                                self.assertEqual(
+                                    len(fh.read().splitlines()) // 4, 4)
+                    else:
+                        for rel in self.OUTS[5:]:
+                            with gzip.open(self.wd.root / rel, "rt") as fh:
+                                self.assertEqual(fh.read(), "")
+                    for rel in self.OUTS:
+                        self.assertTrue(self.wd.exists(rel), rel)
+                    self.assert_scratch_clean()
+
     def test_failure_clears_stale_outputs(self):
         env, log = self._setup()
         env["STUB_FASTP_FAIL"] = "1"
@@ -1179,8 +1352,12 @@ class FastpTests(Phase3Base):
             ("STUB_FASTP_EMPTY", "S1.fastp.json", False),
             ("STUB_FASTP_EMPTY", "S1.fastp.html", False),
             ("STUB_FASTP_CORRUPT", "S1_1.fastp.fastq.gz", False),
+            ("STUB_FASTP_OMIT", "S1_1.fastp.fastq.gz", False),
             ("STUB_FASTP_EMPTY_LOG", "1", False),
             ("STUB_FASTP_OMIT", "S1.paired.fail.fastq.gz", True),
+            ("STUB_FASTP_OMIT", "S1_1.fail.fastq.gz", True),
+            ("STUB_FASTP_CORRUPT", "S1.paired.fail.fastq.gz", True),
+            ("STUB_FASTP_CORRUPT", "S1_1.fail.fastq.gz", True),
         )
         for key, val, save_fail in cases:
             with self.subTest(key=key, val=val, save_fail=save_fail):
@@ -1791,9 +1968,30 @@ class SnpeffAnnTests(Phase3Base):
         self.assertIn("chr1\t241", vcf)
         self.assertEqual(self.wd.read(self.OUTS[1]), "TBI\n")
         self.assertIn("missense_variant (1)", self.wd.read(self.OUTS[2]))
-        self.assertIn("variants: 1", self.wd.read(self.OUTS[3]))
+        summary = self.wd.read(self.OUTS[3])
+        self.assertNotIn("<html", summary.lower())
+        self.assertIn("SnpEff: Variant analysis", summary)
+        self.assertIn("<table", summary)
+        self.assertIn("<td> 1 </td>", summary)
         self.assertIn("SN\t0\tnumber of records:\t4", self.wd.read(self.OUTS[4]))
         self.assert_no_path("snpEff_summary.html")
+        self.assert_scratch_clean()
+
+    def test_absolute_input_paths(self):
+        env, log = self._setup()
+        paths = {
+            0: str(self.wd.root / "variants/ivar/S1.sorted.vcf.gz"),
+            1: str(self.wd.root / "reference/genome.fa"),
+            2: str(self.wd.root / "reference/snpeff_db"),
+            3: str(self.wd.root / "reference/snpeff.config"),
+        }
+        self.assertTrue(all(os.path.exists(p) for p in paths.values()))
+        self.assert_run_ok("snpeff_ann", input_override=paths, env_extra=env)
+        args = read_calls(log)[0]["args"]
+        self.assertEqual(args[2:4], ["-config", paths[3]])
+        self.assertEqual(args[4:6], ["-dataDir", paths[2]])
+        self.assertEqual(args[6], paths[0])
+        self.assertEqual(self.wd.read(self.OUTS[1]), "TBI\n")
         self.assert_scratch_clean()
 
     def test_failure_clears_stale_outputs(self):
@@ -1836,6 +2034,7 @@ class SnpeffAnnTests(Phase3Base):
             ("STUB_SNPEFF_OMIT_SUMMARY", "1"),
             ("STUB_SNPEFF_EMPTY_SUMMARY", "1"),
             ("STUB_SNPEFF_BAD_SUMMARY", "1"),
+            ("STUB_SNPEFF_NON_SNPEFF_HTML", "1"),
             ("STUB_SNPEFF_EMPTY_CSV", "1"),
             ("STUB_BGZIP_FAIL", "1"),
             ("STUB_TABIX_OMIT", "1"),
@@ -2177,6 +2376,19 @@ class NextcladeTests(Phase3Base):
         self.assertEqual([x.name for x in out_parent.iterdir()], ["S1.csv"])
         self.assert_scratch_clean()
 
+    def test_absolute_input_paths(self):
+        env, log = self._setup()
+        paths = {
+            0: str(self.wd.root / self.CELL),
+            1: str(self.wd.root / "reference/nextclade_db"),
+        }
+        self.assert_run_ok("nextclade", input_override=paths, env_extra=env)
+        args = read_calls(log)[0]["args"]
+        self.assertEqual(args[4], paths[1])
+        self.assertEqual(args[-1], paths[0])
+        self.assertIn("S1;20I", self.wd.read(self.OUT))
+        self.assert_scratch_clean()
+
     def test_failure_clears_stale_outputs(self):
         env, log = self._setup()
         env["STUB_NEXTCLADE_FAIL"] = "1"
@@ -2350,6 +2562,30 @@ class AssemblerTests(Phase3Base):
                         self.wd.path(outs[2]).read_bytes()[:8],
                         b"\x89HDF\r\n\x1a\n")
                 self.assert_no_path(".tmp")
+                self.assert_scratch_clean()
+
+    def test_absolute_input_paths(self):
+        for rule, outs in self.CASES.items():
+            with self.subTest(rule=rule):
+                self.reset()
+                env, log = self._setup(rule)
+                paths = {i: str(self.wd.root / rel)
+                         for i, rel in enumerate(self.INPUTS)}
+                self.assert_run_ok(rule, input_override=paths, env_extra=env)
+                args = read_calls(log)[0]["args"]
+                if rule == "assemble_spades":
+                    self.assertEqual(args[6], paths[0])
+                    self.assertEqual(args[8], paths[1])
+                elif rule == "assemble_unicycler":
+                    self.assertEqual(args[3], paths[0])
+                    self.assertEqual(args[5], paths[1])
+                else:
+                    # minia reads the list from scratch; the stub checks both
+                    # listed inputs are readable, so reaching publish proves
+                    # the absolute paths were written correctly.
+                    self.assertEqual(args[6:8], ["-in", "S1.input_files.txt"])
+                for rel in outs:
+                    self.assertTrue(self.wd.exists(rel), rel)
                 self.assert_scratch_clean()
 
     def test_failure_clears_stale_outputs(self):
