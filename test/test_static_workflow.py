@@ -247,8 +247,12 @@ class WorkflowStructureTests(unittest.TestCase):
             self.assertNotIn("2>|", shell)
             self.assertIn("mktemp -d", shell)
         mpileup = RULES["call_variants_ivar"]["shell"]
-        self.assertIn("| tee \"$mpileup_out\" | ivar", mpileup)
-        self.assertNotIn('mpileup_tee="|', mpileup)
+        # upstream emits optional *.mpileup; the port separates that stream
+        # into save_mpileup_ivar and never writes an empty placeholder
+        self.assertIn("| ivar", mpileup)
+        self.assertNotIn("tee", mpileup)
+        self.assertIn("save_mpileup_ivar", RULES)
+        self.assertIn("save_mpileup_bcftools", RULES)
         kn = RULES["kraken2_nanopore"]["shell"]
         self.assertIn("--output /dev/null", kn)
         self.assertIn("pigz -p", kn)
@@ -323,9 +327,18 @@ class WorkflowStructureTests(unittest.TestCase):
             self.assertNotIn('$13 == "TRUE"', shell, name)
         for name in ("freyja_boot", "freyja_boot_updated"):
             shell = RULES[name]["shell"]
-            self.assertIn("{sample}.boot_lineages.csv", shell, name)
-            self.assertIn("{sample}.boot_summarized.csv", shell, name)
-            self.assertNotIn("boot.lineages.csv", shell, name)
+            outputs = RULES[name]["output"]
+            self.assertIn(
+                "variants/freyja/bootstrap/{sample}_lineages.csv", outputs)
+            self.assertIn(
+                "variants/freyja/bootstrap/{sample}_summarized.csv", outputs)
+            self.assertIn(
+                "variants/freyja/bootstrap/{sample}_lineages.pdf", outputs)
+            self.assertIn(
+                "variants/freyja/bootstrap/{sample}_summarized.pdf", outputs)
+            self.assertIn("{sample}_lineages.csv", shell, name)
+            self.assertIn("{sample}_lineages.pdf", shell, name)
+            self.assertIn('mv -- "$tmp/{sample}_lineages.pdf"', shell, name)
 
     def test_nanopore_mosdepth_plot_and_multiqc_wiring(self):
         amp = RULES["mosdepth_amplicon_nanopore"]
@@ -355,11 +368,12 @@ class WorkflowStructureTests(unittest.TestCase):
             self.assertIn("config.min_guppyplex_reads", RULES[name]["shell"])
         for name in ("plot_mosdepth_genome", "plot_mosdepth_amplicon"):
             shell = RULES[name]["shell"]
-            # production mosdepth beds are {sample}.mosdepth.regions.bed.gz
-            self.assertIn("*.mosdepth.regions.bed.gz", shell)
-            self.assertIn('samp=$(basename "$bed" .mosdepth.regions.bed.gz)', shell)
-            self.assertIn("--input_suffix .mosdepth.regions.bed.gz", shell)
-            self.assertNotIn('samp=$(basename "$bed" .regions.bed.gz)', shell)
+            # production illumina mosdepth beds are upstream {sample}.regions.bed.gz
+            self.assertTrue(RULES[name]["input"][0].endswith("*.regions.bed.gz"))
+            self.assertIn('samp=$(basename "$bed" .regions.bed.gz)', shell)
+            self.assertIn("--input_suffix .regions.bed.gz", shell)
+            self.assertIn("--output_suffix mosdepth", shell)
+            self.assertNotIn(".mosdepth.regions.bed.gz", shell)
             self.assertIn(".sorted.bam.flagstat", shell)
             self.assertIn("samples_csv", shell)
             self.assertNotIn("{sample}", shell)
@@ -367,9 +381,11 @@ class WorkflowStructureTests(unittest.TestCase):
             # multi-sample regions), never for 4-column genome regions
             self.assertIn('[ "$eff_ncol" -eq 5 ]', shell)
             self.assertNotIn('if [ "${#beds[@]}" -gt 1 ]; then', shell)
-            # empty upstream channel (all samples filtered) emits sentinels
-            self.assertIn("NO_INPUTS.txt", shell)
+            # empty upstream channel (all samples filtered) leaves an empty
+            # output directory, no placeholder TSV/PDF sentinel
+            self.assertNotIn("NO_INPUTS.txt", shell)
             self.assertIn("upstream plot channel empty", shell)
+            self.assertIn("mkdir -p -- \"$outdir\"", shell)
         self.assertIn("variants/mosdepth/all_samples_amplicon_coverage_mqc.tsv",
                       RULES["plot_mosdepth_amplicon_nanopore"]["output"])
         np_multi = RULES["multiqc_nanopore"]["expand_inputs"]
@@ -448,9 +464,9 @@ class BranchCoverageGuardTests(unittest.TestCase):
     """Static guards so gated rules and fail-closed stale clears stay tested."""
 
     STALE_CLEAR_LINES = {
-        "gunzip_fasta": 'rm -f "{output[0]}"',
-        "gunzip_gff": 'rm -f "{output[0]}"',
-        "gunzip_primer_bed": 'rm -f "{output[0]}"',
+        "gunzip_fasta": 'rm -f -- "{output[0]}"',
+        "gunzip_gff": 'rm -f -- "{output[0]}"',
+        "gunzip_primer_bed": 'rm -f -- "{output[0]}"',
         "untar_kraken2_db": 'rm -rf -- "$out"',
         "kraken2_build": 'rm -rf -- "{output[0]}"',
         "get_primer_fasta": 'rm -f "{output[0]}"',
@@ -458,7 +474,7 @@ class BranchCoverageGuardTests(unittest.TestCase):
             "rm -f {output[0]} {output[1]} {output[2]} {output[3]} "
             "{output[4]} {output[5]}",
         "mosdepth_genome_wgs":
-            "rm -f {output[0]} {output[1]} {output[2]} {output[3]}",
+            'rm -f -- "{output[0]}" "{output[1]}" "{output[2]}" "{output[3]}"',
         "pangolin_updatedata": 'rm -rf -- "{output[0]}"',
         "nextclade_clade_mqc": 'rm -f "{output[0]}"',
         "prepare_genome": 'rm -f -- "{output[0]}" "{output[1]}"',
@@ -825,7 +841,7 @@ class UsabilityDocumentationTests(unittest.TestCase):
             "fastqc_primers", "fastqc_raw", "fastqc_trim",
             "multiqc", "multiqc_nanopore",
         ])
-        self.assertEqual(len(workdir_rules), 98)
+        self.assertEqual(len(workdir_rules), 109)
         self.assertEqual(other_config_rules, ["freyja_update"])
         self.assertEqual(
             len(out_dir_rules) + len(workdir_rules) + len(other_config_rules),
@@ -834,8 +850,8 @@ class UsabilityDocumentationTests(unittest.TestCase):
         # README must not claim universal out_dir coverage.
         self.assertNotIn("Everything lands under `out_dir`", README)
         self.assertNotIn("all results are written directly under `out_dir`", README)
-        self.assertIn("Only 5 of the 104 rules honor", README)
-        self.assertIn("98 declare workflow-relative outputs", README)
+        self.assertIn("Only 5 of the 115 rules honor", README)
+        self.assertIn("109 declare workflow-relative outputs", README)
         self.assertIn("`freyja_update` writes under `freyja_db_name`", README)
         self.assertIn("only relocates the FastQC and MultiQC outputs", README)
         out_row = next(
@@ -843,7 +859,7 @@ class UsabilityDocumentationTests(unittest.TestCase):
             if line.startswith("| `out_dir` |")
         )
         self.assertIn("only the 5 rules that honor it", out_row)
-        self.assertIn("The other 99 rules ignore it", out_row)
+        self.assertIn("The other 110 rules ignore it", out_row)
         for rule in out_dir_rules:
             self.assertIn(f"`{rule}`", out_row, rule)
         for path in ("results/", "fastp/", "kraken2/", "variants/", "assembly/",
@@ -854,7 +870,7 @@ class UsabilityDocumentationTests(unittest.TestCase):
             if req.startswith("disk:")
         )
         self.assertNotIn("results under out_dir", disk)
-        self.assertIn("98 of 104 rules", disk)
+        self.assertIn("109 of 115 rules", disk)
         self.assertIn("freyja_update writes under freyja_db_name", disk)
         self.assertIn("only the 5 FastQC/MultiQC rules", disk)
 
@@ -888,7 +904,7 @@ class UsabilityDocumentationTests(unittest.TestCase):
             and "EXIT" in rule.get("shell", "")
         )
         self.assertEqual(strict, len(RULES))
-        self.assertEqual(scratch, 88)
+        self.assertEqual(scratch, 107)
         flat_readme = re.sub(r"\s+", " ", README)
         self.assertIn(
             f"{scratch} of {len(RULES)} use per-run `mktemp -d` scratch with an `EXIT` trap",

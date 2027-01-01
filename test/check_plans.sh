@@ -111,6 +111,19 @@ assert_plan "$p" abacas_minia skip
 assert_plan "$p" gunzip_fasta skip
 assert_plan "$p" gunzip_gff skip
 assert_plan "$p" gunzip_primer_bed skip
+assert_plan "$p" stage_fasta run
+assert_plan "$p" stage_gff run
+assert_plan "$p" stage_primer_bed run
+assert_plan "$p" route_pre_markdup_trimmed run
+assert_plan "$p" route_pre_markdup_untrimmed skip
+assert_plan "$p" route_analysis_markdup skip
+assert_plan "$p" route_analysis_plain run
+assert_plan "$p" markduplicates skip
+assert_plan "$p" save_mpileup_ivar skip
+assert_plan "$p" save_mpileup_bcftools skip
+assert_plan "$p" barcode_read_count skip
+assert_plan "$p" guppyplex_qc skip
+assert_plan "$p" barcode_qc_manifest skip
 assert_plan "$p" untar_kraken2_db run
 assert_plan "$p" kraken2_build skip
 assert_plan "$p" get_primer_fasta run
@@ -375,14 +388,63 @@ for rule in call_variants_bcftools call_variants_bcftools_wgs norm_vcf_bcftools 
 done
 assert_plan "$p" artic_minion run
 
-gzip -c reference/genome.fa > "$tmpdir/genome.fa.gz"
-gzip -c reference/genome.gff > "$tmpdir/genome.gff.gz"
-gzip -c reference/primers.bed > "$tmpdir/primers.bed.gz"
-echo "==> plan: gated reference-prep, build and clade rules"
+gzip -c reference/fixtures/genome.fa > "$tmpdir/genome.fa.gz"
+gzip -c reference/fixtures/genome.gff > "$tmpdir/genome.gff.gz"
+gzip -c reference/fixtures/primers.bed > "$tmpdir/primers.bed.gz"
+printf '>altchr\nACGTACGT\n' > "$tmpdir/custom.fa"
+printf '##gff-version 3\naltchr\tx\tgene\t1\t4\t.\t+\t.\tID=g1\n' > "$tmpdir/custom.gtf"
+printf 'altchr\t0\t4\tp1\t0\t+\n' > "$tmpdir/custom.bed"
+echo "==> plan: reference staging, routing and gated rules"
+p=$(plan custom_refs --arg fasta="$tmpdir/custom.fa" --arg gff="$tmpdir/custom.gtf" --arg primer_bed="$tmpdir/custom.bed")
+assert_plan "$p" stage_fasta run
+assert_plan "$p" stage_gff run
+assert_plan "$p" stage_primer_bed run
+assert_plan "$p" gunzip_fasta skip
+assert_plan "$p" build_snpeff_db run
 p=$(plan gzrefs --arg fasta="$tmpdir/genome.fa.gz" --arg gff="$tmpdir/genome.gff.gz" --arg primer_bed="$tmpdir/primers.bed.gz" --arg fasta_ends_gz=true --arg gff_ends_gz=true --arg primer_bed_ends_gz=true)
 assert_plan "$p" gunzip_fasta run
 assert_plan "$p" gunzip_gff run
 assert_plan "$p" gunzip_primer_bed run
+assert_plan "$p" stage_fasta skip
+assert_plan "$p" stage_gff skip
+assert_plan "$p" stage_primer_bed skip
+p=$(plan skip_ivar_trim --arg skip_ivar_trim=true)
+if grep -q "unreachable — its upstream is when-gated false" "$p"; then
+    grep "unreachable — its upstream is when-gated false" "$p"
+    fail "skip_ivar_trim=true left downstream rules unreachable"
+fi
+for rule in route_pre_markdup_untrimmed route_analysis_plain call_variants_ivar consensus_call snpeff_ann pangolin nextclade plot_base_density freyja_variants freyja_demix freyja_boot mosdepth_genome mosdepth_amplicon plot_mosdepth_genome plot_mosdepth_amplicon picard_metrics; do
+    assert_plan "$p" "$rule" run
+done
+for rule in ivar_trim bam_sort_index_trimmed route_pre_markdup_trimmed route_analysis_markdup call_variants_bcftools consensus_ivar; do
+    assert_plan "$p" "$rule" skip
+done
+p=$(plan skip_ivar_trim_bcftools_ivar --arg skip_ivar_trim=true --arg variant_caller=bcftools --arg consensus_caller=ivar)
+for rule in route_pre_markdup_untrimmed route_analysis_plain call_variants_bcftools consensus_ivar; do
+    assert_plan "$p" "$rule" run
+done
+for rule in ivar_trim bam_sort_index_trimmed route_pre_markdup_trimmed route_analysis_markdup call_variants_ivar consensus_call; do
+    assert_plan "$p" "$rule" skip
+done
+p=$(plan markduplicates_enabled --arg skip_markduplicates=false)
+assert_plan "$p" markduplicates run
+assert_plan "$p" route_analysis_markdup run
+assert_plan "$p" route_analysis_plain skip
+assert_plan "$p" route_pre_markdup_trimmed run
+assert_plan "$p" call_variants_ivar run
+p=$(plan save_mpileup_ivar --arg save_mpileup=true)
+assert_plan "$p" save_mpileup_ivar run
+assert_plan "$p" save_mpileup_bcftools skip
+p=$(plan save_mpileup_bcftools --arg variant_caller=bcftools --arg save_mpileup=true)
+assert_plan "$p" save_mpileup_bcftools run
+assert_plan "$p" save_mpileup_ivar skip
+assert_plan "$p" call_variants_bcftools run
+p=$(plan nanopore_barcode_filters --arg platform=nanopore)
+assert_plan "$p" barcode_read_count run
+assert_plan "$p" barcode_qc_manifest run
+assert_plan "$p" guppyplex_qc run
+assert_plan "$p" artic_guppyplex run
+assert_plan "$p" artic_minion run
 p=$(plan k2build --arg kraken2_db=)
 assert_plan "$p" untar_kraken2_db skip
 assert_plan "$p" kraken2_build run

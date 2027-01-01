@@ -785,7 +785,8 @@ opts = {}
 i = 0
 while i < len(args):
     a = args[i]
-    if a in ("--summary_file", "-f", "--json_outfile", "-j"):
+    if a in ("--summary_file", "-f", "--json_outfile", "-j",
+             "--html_outfile", "-o"):
         if i + 1 >= len(args):
             sys.exit(3)
         opts[a] = args[i + 1]
@@ -795,24 +796,42 @@ while i < len(args):
         sys.exit(4)
 summary = opts.get("--summary_file") or opts.get("-f")
 out = opts.get("--json_outfile") or opts.get("-j")
-if not summary or not os.path.isfile(summary) or not out:
+html = opts.get("--html_outfile") or opts.get("-o")
+if not summary or not os.path.isfile(summary) or not out or not html:
     sys.exit(5)
 with open(summary) as fh:
     rows = [line for line in fh if line.strip()]
 reads = max(len(rows) - 1, 0)
 if os.environ.get("STUB_PYCOQC_OMIT") == "1":
     sys.exit(0)
+if os.environ.get("STUB_PYCOQC_OMIT_HTML") == "1":
+    open(out, "w").write(json.dumps({
+        "summary": {"total_reads": reads, "mean_read_length": 5.0},
+        "reads": [{"read_id": i, "length": 5} for i in range(reads)],
+    }))
+    sys.exit(0)
+if os.environ.get("STUB_PYCOQC_BAD_HTML") == "1":
+    open(out, "w").write(json.dumps({
+        "summary": {"total_reads": reads, "mean_read_length": 5.0},
+        "reads": [{"read_id": i, "length": 5} for i in range(reads)],
+    }))
+    open(html, "w").write("not html\n")
+    sys.exit(0)
 if os.environ.get("STUB_PYCOQC_EMPTY") == "1":
     open(out, "w").close()
+    open(html, "w").write("<html>stub</html>\n")
 elif os.environ.get("STUB_PYCOQC_CORRUPT") == "1":
     open(out, "w").write("not-json\n")
+    open(html, "w").write("<html>stub</html>\n")
 elif os.environ.get("STUB_PYCOQC_EMPTY_OBJECT") == "1":
     open(out, "w").write("{}\n")
+    open(html, "w").write("<html>stub</html>\n")
 else:
     open(out, "w").write(json.dumps({
         "summary": {"total_reads": reads, "mean_read_length": 5.0},
         "reads": [{"read_id": i, "length": 5} for i in range(reads)],
     }))
+    open(html, "w").write("<html><body>pycoQC stub</body></html>\n")
 """
 
 
@@ -1589,14 +1608,14 @@ class Kraken2Tests(Phase3Base):
 class MosdepthTests(Phase3Base):
     CASES = (
         ("mosdepth_genome",
-         "variants/bowtie2/S1.ivar_trim.sorted.bam",
+         "variants/bowtie2/S1.analysis.sorted.bam",
          None,
-         "variants/bowtie2/mosdepth/genome",
+         "variants/bowtie2/mosdepth/_work/genome",
          ["--threads", "2", "--fast-mode", "--by", "200"], "genome"),
         ("mosdepth_amplicon",
-         "variants/bowtie2/S1.ivar_trim.sorted.bam",
+         "variants/bowtie2/S1.analysis.sorted.bam",
          "reference/primers.collapsed.bed",
-         "variants/bowtie2/mosdepth/amplicon",
+         "variants/bowtie2/mosdepth/_work/amplicon",
          ["--threads", "2", "--fast-mode", "--use-median",
           "--thresholds", "0,1,10,50,100,500", "--by",
           "reference/primers.collapsed.bed"], "amplicon"),
@@ -1608,11 +1627,12 @@ class MosdepthTests(Phase3Base):
         if bed:
             self.write(bed, "chr1\t1\t10\n")
         self.outdir = outdir
+        # upstream mosdepth prefix {sample}: {sample}.mosdepth.summary.txt etc
         self.outs = [
-            f"{outdir}/S1.mosdepth.mosdepth.summary.txt",
-            f"{outdir}/S1.mosdepth.mosdepth.global.dist.txt",
-            f"{outdir}/S1.mosdepth.per-base.bed.gz",
-            f"{outdir}/S1.mosdepth.regions.bed.gz",
+            f"{outdir}/S1.mosdepth.summary.txt",
+            f"{outdir}/S1.mosdepth.global.dist.txt",
+            f"{outdir}/S1.per-base.bed.gz",
+            f"{outdir}/S1.regions.bed.gz",
         ]
         self.bam = bam
         env, log = self.args_log("mosdepth.log")
@@ -1630,7 +1650,7 @@ class MosdepthTests(Phase3Base):
                 self.assertEqual(len(calls), 1)
                 args = calls[0]["args"]
                 self.assertEqual(args[:-2], flags)
-                self.assert_tmp_path(args[-2], rule + "_S1", "S1.mosdepth")
+                self.assert_tmp_path(args[-2], rule + "_S1", "S1")
                 self.assertEqual(args[-1], bam)
                 self.assertEqual(
                     self.wd.read(self.outs[0]),
@@ -1726,9 +1746,9 @@ class MosdepthTests(Phase3Base):
 class FreyjaVariantsTests(Phase3Base):
     CASES = (
         ("freyja_variants",
-         ["variants/bowtie2/S1.ivar_trim.sorted.bam", "reference/genome.fa"], 1),
+         ["variants/bowtie2/S1.analysis.sorted.bam", "reference/genome.fa"], 1),
         ("freyja_variants_wgs",
-         ["variants/bowtie2/S1.sorted.bam", "reference/genome.fa"], 1),
+         ["variants/bowtie2/S1.analysis.sorted.bam", "reference/genome.fa"], 1),
         ("freyja_variants_nanopore",
          ["variants/artic_minion/S1.primertrimmed.rg.sorted.bam",
           "variants/artic_minion/S1.primertrimmed.rg.sorted.bam.bai",
@@ -2793,13 +2813,11 @@ class BarcodeQcManifestTests(Phase3Base):
         "qc/fail_barcodes_no_sample_mqc.tsv",
         "qc/fail_no_barcode_samples_mqc.tsv",
         "qc/fail_barcode_count_samples_mqc.tsv",
-        "qc/fail_guppyplex_count_samples_mqc.tsv",
     ]
     HEADERS = [
         "Barcode\tRead count\n",
         "Sample\tMissing barcode\n",
         "Sample\tBarcode count\n",
-        "Sample\tRead count\n",
     ]
 
     def _custom(self):
@@ -2826,7 +2844,9 @@ class BarcodeQcManifestTests(Phase3Base):
                          "Sample\tMissing barcode\nS3\tbarcode9\n")
         self.assertEqual(self.wd.read(self.OUTS[2]),
                          "Sample\tBarcode count\nS2\t4\n")
-        self.assertEqual(self.wd.read(self.OUTS[3]), self.HEADERS[3])
+        self.assertFalse(self.wd.exists(
+            "qc/fail_guppyplex_count_samples_mqc.tsv"),
+            "guppyplex fail table must not be a placeholder from barcode_qc_manifest")
         self.assert_scratch_clean()
 
     def test_healthy_input_produces_header_only_tables(self):
@@ -2888,7 +2908,7 @@ class BarcodeQcManifestTests(Phase3Base):
                "min_barcode_reads": 5}
         shell = self.expand_shell("barcode_qc_manifest", config=cfg)
         mutated, removed = self.remove_guard_lines(shell, "barcode_qc_manifest")
-        self.assertGreaterEqual(removed, 12)
+        self.assertGreaterEqual(removed, 10)
         proc = self.run_custom_shell(mutated)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         for rel, header in zip(self.OUTS, self.HEADERS):
@@ -2917,6 +2937,8 @@ class BarcodeQcManifestTests(Phase3Base):
 class PycoqcTests(Phase3Base):
     SUMMARY = "nanopore/S1.sequencing_summary.txt"
     OUT = "pycoqc/pycoqc.json"
+    HTML = "pycoqc/pycoqc.html"
+    BOTH = (OUT, HTML)
 
     def _setup(self):
         self.py_stub("pycoqc", PYCOQC_STUB)
@@ -2933,32 +2955,43 @@ class PycoqcTests(Phase3Base):
         calls = read_calls(log)
         self.assertEqual(len(calls), 1)
         args = calls[0]["args"]
-        self.assertEqual(args[:2], ["--summary_file", self.SUMMARY])
-        self.assertEqual(args[2], "--json_outfile")
-        self.assert_tmp_path(args[3], "pycoqc.", "pycoqc.json")
-        self.assertEqual(len(args), 4)
+        self.assertEqual(len(args), 6)
+        self.assertIn("--summary_file", args)
+        self.assertEqual(args[args.index("--summary_file") + 1], self.SUMMARY)
+        self.assertIn("--json_outfile", args)
+        json_tmp = args[args.index("--json_outfile") + 1]
+        self.assertIn("--html_outfile", args)
+        html_tmp = args[args.index("--html_outfile") + 1]
+        self.assert_tmp_path(json_tmp, "pycoqc.", "pycoqc.json")
+        self.assert_tmp_path(html_tmp, "pycoqc.", "pycoqc.html")
         data = json.loads(self.wd.read(self.OUT))
         self.assertEqual(data["summary"]["total_reads"], 3)
+        self.assertIn("<html", self.wd.read(self.HTML))
         self.assert_scratch_clean()
         shell = self.expand_shell("pycoqc", config=cfg)
         code = "\n".join(line for line in shell.splitlines()
                          if not line.lstrip().startswith("#"))
         self.assertNotIn("--json_output", code)
         self.assertIn("--json_outfile", code)
+        self.assertIn("--html_outfile", code)
 
     def test_failure_clears_stale_outputs(self):
         env, log = self._setup()
         env["STUB_PYCOQC_FAIL"] = "1"
-        self.write(self.OUT, "STALE\n")
+        for rel in self.BOTH:
+            self.write(rel, "STALE\n")
         self.assert_run_fails("pycoqc",
                               config={"sequencing_summary": self.SUMMARY},
                               env_extra=env)
-        self.assert_no_path(self.OUT)
+        for rel in self.BOTH:
+            self.assert_no_path(rel)
         self.assert_scratch_clean()
 
     def test_missing_and_corrupt_outputs_fail_closed(self):
         for key, val in (
             ("STUB_PYCOQC_OMIT", "1"),
+            ("STUB_PYCOQC_OMIT_HTML", "1"),
+            ("STUB_PYCOQC_BAD_HTML", "1"),
             ("STUB_PYCOQC_EMPTY", "1"),
             ("STUB_PYCOQC_CORRUPT", "1"),
             ("STUB_PYCOQC_EMPTY_OBJECT", "1"),
@@ -2967,11 +3000,13 @@ class PycoqcTests(Phase3Base):
                 self.reset()
                 env, log = self._setup()
                 env[key] = val
-                self.write(self.OUT, "STALE\n")
+                for rel in self.BOTH:
+                    self.write(rel, "STALE\n")
                 self.assert_run_fails(
                     "pycoqc", config={"sequencing_summary": self.SUMMARY},
                     env_extra=env)
-                self.assert_no_path(self.OUT)
+                for rel in self.BOTH:
+                    self.assert_no_path(rel)
                 self.assert_scratch_clean()
 
     def test_missing_and_empty_summary_fail_closed(self):
@@ -2983,30 +3018,36 @@ class PycoqcTests(Phase3Base):
                     os.unlink(self.wd.root / self.SUMMARY)
                 else:
                     self.write(self.SUMMARY, "")
-                self.write(self.OUT, "STALE\n")
+                for rel in self.BOTH:
+                    self.write(rel, "STALE\n")
                 self.assert_run_fails(
                     "pycoqc", config={"sequencing_summary": self.SUMMARY},
                     env_extra=env)
-                self.assert_no_path(self.OUT)
+                for rel in self.BOTH:
+                    self.assert_no_path(rel)
                 self.assert_scratch_clean()
 
     def test_rerun_replaces_stale_outputs(self):
         env, log = self._setup()
-        self.write(self.OUT, "STALE\n")
+        for rel in self.BOTH:
+            self.write(rel, "STALE\n")
         self.assert_run_ok("pycoqc", config={"sequencing_summary": self.SUMMARY},
                            env_extra=env)
         self.assertEqual(json.loads(self.wd.read(self.OUT))["summary"]["total_reads"], 3)
+        self.assertIn("<html", self.wd.read(self.HTML))
         self.assert_scratch_clean()
 
     def test_stale_clear_mutation_leaves_stale_on_failure(self):
         env, log = self._setup()
         env["STUB_PYCOQC_FAIL"] = "1"
-        self.write(self.OUT, "STALE\n")
+        for rel in self.BOTH:
+            self.write(rel, "STALE\n")
         shell = self.expand_shell("pycoqc", config={"sequencing_summary": self.SUMMARY})
-        mutated = self.remove_clear_line(shell, (self.OUT,))
+        mutated = self.remove_clear_line(shell, self.BOTH)
         proc = self.run_custom_shell(mutated, env)
         self.assertNotEqual(proc.returncode, 0)
-        self.assertEqual(self.wd.read(self.OUT), "STALE\n")
+        for rel in self.BOTH:
+            self.assertEqual(self.wd.read(rel), "STALE\n")
 
     def test_output_guard_mutation_accepts_corrupt_json(self):
         env, log = self._setup()
@@ -3017,6 +3058,7 @@ class PycoqcTests(Phase3Base):
         proc = self.run_custom_shell(mutated, env)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(self.wd.read(self.OUT), "not-json\n")
+        self.assertIn("<html", self.wd.read(self.HTML))
         self.assert_scratch_clean()
 
 

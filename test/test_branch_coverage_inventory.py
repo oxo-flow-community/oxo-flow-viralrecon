@@ -130,10 +130,10 @@ class InventoryDriftTests(unittest.TestCase):
         skip_set = {name for name, state in self.plan.items() if not state}
         self.assertLessEqual(RUNTIME_SKIPPED, run_set)
         executed = run_set - RUNTIME_SKIPPED
-        self.assertEqual(len(run_set), 48)
-        self.assertEqual(len(executed), 41)
+        self.assertEqual(len(run_set), 53)
+        self.assertEqual(len(executed), 46)
         self.assertEqual(len(RUNTIME_SKIPPED), 7)
-        self.assertEqual(len(skip_set), 56)
+        self.assertEqual(len(skip_set), 62)
 
         live = INVENTORY["live_default"]
         self.assertEqual(
@@ -161,11 +161,13 @@ class InventoryDriftTests(unittest.TestCase):
             len(RUNTIME_SKIPPED) * live["host_observation"]["samples"], 14)
 
         summary = INVENTORY["summary"]
-        self.assertEqual(summary["default_live_executed_distinct_rules"], 41)
+        self.assertEqual(summary["default_live_executed_distinct_rules"], 46)
         self.assertEqual(
             summary["default_live_runtime_skipped_distinct_rules"], 7)
         self.assertEqual(
-            summary["default_live_plan_skipped_distinct_rules"], 56)
+            summary["default_live_plan_skipped_distinct_rules"], 62)
+        self.assertIn("historical", live["host_observation"]["historical_note"].lower())
+        self.assertIn("no new host live run", live["host_observation"]["historical_note"].lower())
         self.assertEqual(summary["shell_executed_test_rules"], len(RULES))
         self.assertEqual(summary["hardened_rules"], len(HARDENED))
 
@@ -181,7 +183,7 @@ class InventoryDriftTests(unittest.TestCase):
         self.assertIn("zero variant records", text)
         self.assertEqual(len(live["what_is_needed_to_execute_the_14_live"]), 2)
         self.assertIn("non-zero", live["what_is_needed_to_execute_the_14_live"][0])
-        self.assertIn("56", live["why_56_planned_rules_are_statically_skipped"])
+        self.assertIn("62", live["why_62_planned_rules_are_statically_skipped"])
         assessment = live["default_config_profile_assessment"]
         self.assertEqual(assessment["repo_defaults"]["platform"], "illumina")
         self.assertEqual(

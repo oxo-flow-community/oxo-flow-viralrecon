@@ -2,20 +2,20 @@
   "schema": "oxo-flow-viralrecon-branch-coverage-inventory/v1",
   "source": {
     "workflow": "main.oxoflow",
-    "rule_count": 104,
-    "dependencies": 57,
+    "rule_count": 115,
+    "dependencies": 55,
     "generated_from_rule_file": true
   },
   "summary": {
-    "total_rules": 104,
-    "default_live_executed_distinct_rules": 41,
+    "total_rules": 115,
+    "default_live_executed_distinct_rules": 46,
     "default_live_runtime_skipped_distinct_rules": 7,
-    "default_live_plan_skipped_distinct_rules": 56,
-    "shell_executed_test_rules": 104,
+    "default_live_plan_skipped_distinct_rules": 62,
+    "shell_executed_test_rules": 115,
     "remaining_unreferenced_or_unexecuted_rules": 0,
-    "truth_table_scenarios": 53,
+    "truth_table_scenarios": 56,
     "hardened_rules": 12,
-    "engine_scenario_groups": 19
+    "engine_scenario_groups": 20
   },
   "live_default": {
     "host_observation": {
@@ -31,7 +31,8 @@
         "protocol": "amplicon",
         "skip_flags": "all false",
         "fastq_dir": "test/fixtures/raw_nanopore"
-      }
+      },
+      "historical_note": "Historical host live observation at the pre-remediation 104-rule head 11ee5ee8 (48 planned = 41 executed + 7 runtime-skipped, 56 statically skipped). The current 115-rule head is verified by engine validate/lint/dry-run plans, 20 engine scenario groups, and executed shell tests; no new host live run was performed for this head."
     },
     "distinct_rule_classification": {
       "executed": [
@@ -73,7 +74,12 @@
         "prepare_primer_fasta",
         "quast_assembly",
         "quast_consensus",
+        "route_analysis_plain",
+        "route_pre_markdup_trimmed",
         "sort_vcf",
+        "stage_fasta",
+        "stage_gff",
+        "stage_primer_bed",
         "untar_kraken2_db",
         "variants_long_table"
       ],
@@ -98,6 +104,7 @@
         "assembly_fastq",
         "bandage_unicycler",
         "barcode_qc_manifest",
+        "barcode_read_count",
         "bcftools_stats_nanopore",
         "blast_assembly_minia",
         "blast_assembly_unicycler",
@@ -118,6 +125,7 @@
         "gunzip_fasta",
         "gunzip_gff",
         "gunzip_primer_bed",
+        "guppyplex_qc",
         "kraken2_build",
         "kraken2_nanopore",
         "markduplicates",
@@ -141,16 +149,20 @@
         "pycoqc",
         "quast_assembly_minia",
         "quast_assembly_unicycler",
+        "route_analysis_markdup",
+        "route_pre_markdup_untrimmed",
+        "save_mpileup_bcftools",
+        "save_mpileup_ivar",
         "variants_long_table_bcftools",
         "vcfuniq_nanopore"
       ]
     },
-    "why_14_rule_instances_skipped": "The 7 runtime-skipped rules (consensus_call, consensus_filter, nextclade, pangolin, plot_base_density, snpeff_ann, snpsift_extract) each carry the illumina runtime atom regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\\\s*0\\\\s*number\\\\sof\\\\srecords:\\\\s*(\\\\d+)', 1) > 0 in addition to mapped_reads > min_mapped_reads. The shipped live fixture produces zero variant records, so that atom is false for both samples: 7 rules x 2 samples = 14 skipped attempts. The other 41 planned rules ran (66 successful invocations including per-sample instances).",
+    "why_14_rule_instances_skipped": "The 7 runtime-skipped rules (consensus_call, consensus_filter, nextclade, pangolin, plot_base_density, snpeff_ann, snpsift_extract) each carry the illumina runtime atom regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0 in addition to mapped_reads > min_mapped_reads. The shipped live fixture produces zero variant records, so that atom is false for both samples: 7 rules x 2 samples = 14 skipped attempts. The other 46 planned rules run (two samples each unless per-sample/aggregate). Under consensus_caller=ivar the zero-variant clause is bypassed for Pangolin/Nextclade/base-density.",
     "what_is_needed_to_execute_the_14_live": [
       "Provide fixture/reference inputs whose iVar/bcftools variant calling yields a non-zero record count and whose variants/ivar/{sample}.bcftools_stats.txt has 'SN\\t0\\tnumber of records:\\t<N>' with N > 0 (or a real variant-bearing dataset), while mapped reads remain > config.min_mapped_reads.",
       "For the gated nanopore branch, also stage reads with reads_count > config.min_guppyplex_reads and the staged nextclade_dataset / pango_database reference directories the host profile already provides (the host profile's staged nextclade/pango refdata are unused on illumina because these rules are runtime-gated off)."
     ],
-    "why_56_planned_rules_are_statically_skipped": "Under shipped defaults (platform=illumina, protocol=amplicon, variant_caller=ivar, consensus_caller=bcftools, assemblers=spades, skip_markduplicates=true, skip_plasmidid=true, skip_* default false, additional_annotation and sequencing_summary empty, pango_database/freyja fixtures set, kraken2_db fixture set), 56 rules are gated off by static when clauses: nanopore-only rules (platform=nanopore), metagenomic-only rules (protocol=metagenomic), alternate callers/consensus/assemblers, update/build branches selected only when database/config paths are empty, and opt-in stages (host-filtered alignment, markduplicates, plasmidID, pycoQC, additional annotation, gunzip, etc.). Each is enabled in a truth-table config scenario; enabling a config branch live requires a matching profile/inputs/stubs.",
+    "why_62_planned_rules_are_statically_skipped": "Under shipped defaults (platform=illumina, protocol=amplicon, variant_caller=ivar, consensus_caller=bcftools, assemblers=spades, skip_markduplicates=true, skip_plasmidid=true, skip_* default false, additional_annotation and sequencing_summary empty, pango_database/freyja fixtures set, kraken2_db fixture set), 62 rules are gated off by static when clauses: nanopore-only rules (platform=nanopore), metagenomic-only rules (protocol=metagenomic), alternate callers/consensus/assemblers, update/build branches selected only when database/config paths are empty, opt-in stages (host-filtered alignment, markduplicates, plasmidID, pycoQC, additional annotation, gunzip), and the alternate pre-MarkDuplicates/analysis routing and save_mpileup branches. Each is enabled in a truth-table config scenario; enabling a config branch live requires a matching profile/inputs/stubs.",
     "default_config_profile_assessment": {
       "repo_defaults": {
         "platform": "illumina",
@@ -168,8 +180,8 @@
   },
   "branch_coverage": {
     "static_when_gates": {
-      "method": "test/test_branch_truth_table.py compares every rule's when expression (runtime atoms deferred true) against an independent intended-gating model over 53 config scenarios, requiring every gated rule to appear both true and false; engine dry-run spot-check on a combined multi-gate scenario and engine gate-removal mutation test.",
-      "gated_rules": 103,
+      "method": "test/test_branch_truth_table.py compares every rule when expression (runtime atoms deferred true) against an independent intended-gating model over 56 config scenarios, requiring every gated rule to appear both true and false; engine dry-run spot-check on a combined multi-gate scenario and engine gate-removal mutation are executed.",
+      "gated_rules": 114,
       "always_on_rules": [
         "prepare_genome"
       ],
@@ -184,12 +196,14 @@
         "kraken2_assembly_host_filter",
         "kraken2_db",
         "kraken2_variants_host_filter",
+        "min_barcode_reads",
         "min_guppyplex_reads",
         "min_mapped_reads",
         "pango_database",
         "platform",
         "primer_bed_ends_gz",
         "protocol",
+        "save_mpileup",
         "sequencing_summary",
         "skip_abacas",
         "skip_assembly",
@@ -307,15 +321,23 @@
           "picard_metrics",
           "picard_metrics_wgs",
           "plot_base_density",
+          "route_analysis_markdup",
+          "route_analysis_plain",
+          "route_pre_markdup_trimmed",
+          "route_pre_markdup_untrimmed",
+          "save_mpileup_bcftools",
+          "save_mpileup_ivar",
           "snpeff_ann",
           "snpsift_extract",
           "sort_vcf"
         ],
         "true_executed": [
-          "default live run (host observation) for default-enabled mapped-gated rules",
+          "historical host observation base 11ee5ee8 for default-enabled mapped-gated rules",
           "test/check_engine_runs.py:scenario_freyja_gates (mapped=100 > 1)",
           "test/check_engine_runs.py:scenario_nanopore_mosdepth_outputs",
-          "test/check_engine_runs.py:scenario_gated_variant_consensus_family (mapped=5000 > 1000)"
+          "test/check_engine_runs.py:scenario_index_and_mosdepth_wgs_gates",
+          "test/check_engine_runs.py:scenario_gated_variant_consensus_family (mapped=5000 > 1000)",
+          "test/test_audit_p1_remediation.py route/save shells with mapped gates; test/check_plans.sh route/save plans"
         ],
         "false_executed": [
           "test/check_engine_runs.py:scenario_align_zero_mapped (mapped=0 gates downstream ivar_trim)",
@@ -339,20 +361,21 @@
           "snpsift_extract"
         ],
         "true_executed": [
-          "test/check_engine_runs.py:scenario_gated_variant_consensus_family (records=1; all ten rules with this atom execute, with exact output assertions for filtered VCF, snpEff/SnpSift, Pangolin/Nextclade, consensus FASTA and base density)"
+          "test/check_engine_runs.py:scenario_gated_variant_consensus_family (records=1; all rules with this atom execute, with exact output assertions for filtered VCF, snpEff/SnpSift, Pangolin/Nextclade, consensus FASTA and base density)"
         ],
         "false_executed": [
-          "default live run (host observation: 7 rules x 2 samples = 14 skipped with condition evaluated to false)",
-          "test/check_engine_runs.py:scenario_gated_variant_consensus_family (records=0; all ten rules skip, including explicit zero-stats skips for consensus_filter, consensus_filter_bcftools, consensus_call, consensus_call_wgs, pangolin_run_updated; gate-removal mutation executes snpeff_ann)"
+          "historical host observation base 11ee5ee8 (7 rules x 2 samples = 14 skipped with condition evaluated to false)",
+          "test/check_engine_runs.py:scenario_gated_variant_consensus_family (records=0; all rules skip, including explicit zero-stats skips and the consensus_caller=ivar bypass case where Pangolin/Nextclade/base-density run despite zero variant records; gate-removal mutation executes snpeff_ann)"
         ]
       }
     }
   },
   "test_method_notes": [
-    "Every rule is executed via its extracted production shell body under bash with deterministic stubs/fixtures in the shell_test_modules listed per rule. multiqc and multiqc_nanopore are rendered/run directly in temporary directories by test_rule_multiqc.py and test_audit_g2_multiqc.py (manual production-shell harness, not RuleWorkdir).",
-    "Real oxo-flow engine scenarios (test/check_engine_runs.py) strip [rules.environment], use minimal env-less workflows and deterministic boundary stubs; they verify engine literal-glob inputs, when-gate evaluation, DAG ordering and output contracts, not real tool scientific equivalence.",
-    "Conda environments, network-dependent database builds/downloads and real external binaries are not executed in these offline tests.",
-    "Engine scenarios run on CI's pinned oxo-flow v0.36.1 and locally on v0.38.1; runtime-gated fixtures stage every declared source input so v0.36.1's pre-gate missing-source preflight cannot mask gate evaluation (v0.38.1 prunes unreachable rules at plan time instead)."
+    "Production shells are extracted verbatim from main.oxoflow and executed under bash with deterministic boundary stubs and minimal fixtures; numeric outputs, failure injection, stale clearing and rerun behavior are asserted per rule.",
+    "test/check_engine_runs.py executes real oxo-flow with conda stripped and external tools stubbed over 20 scenario groups, including custom-reference staging, barcode gates, dedup/trim routing plans, Freyja zero-PASS failure and consensus_caller=ivar zero-variant downstream routing.",
+    "test/test_audit_p1_remediation.py adds 34 executed shell tests plus mutation self-tests for staging, routing/dedup, barcode/guppyplex thresholds, snpEff GFF3/GTF dispatch and naming, save_mpileup, and plain-directory Kraken2 DB handling.",
+    "test/check_plans.sh asserts default and branch plans (custom/gzip references, skip_ivar_trim reachability, skip_markduplicates routing, save_mpileup, nanopore barcode filters).",
+    "test/test_branch_truth_table.py evaluates all static when gates over 56 config scenarios with an independent intended-gating model; every gated rule is observed both true and false."
   ],
   "hardening": {
     "hardened_rules": [
@@ -403,9 +426,83 @@
     "Removed unreachable inner (config.platform == 'nanopore' || ...) clauses from consensus_filter, consensus_filter_bcftools, consensus_call, consensus_call_wgs when expressions; outer platform != 'nanopore' made the nanopore alternative dead. Replaced with the live variant_records > 0 gate.",
     "barcode_qc_manifest fastq_dir input pattern changed to barcode*/*.fastq.gz so engine v0.38.1 Dir-pattern >=1-match validation accepts nested nanopore barcode FASTQs.",
     "untar_kraken2_db made POSIX-portable: dropped GNU-only tar -a (auto-detect works on GNU/BSD) and replaced GNU grep -o -P prefix counting with sed/awk portable prefix counting.",
-    "Default config/profile evaluation: illumina default + raw_nanopore fastq_dir is host profile choice; fastq_dir is inert on illumina and repo defaults match shipped Illumina fixtures; no repo default change and no host profile change."
+    "Default config/profile evaluation: illumina default + raw_nanopore fastq_dir is host profile choice; fastq_dir is inert on illumina and repo defaults match shipped Illumina fixtures; no repo default change and no host profile change.",
+    "Audit P1-1: configured fasta/gff/primer_bed are staged (or gunzipped) to canonical reference paths; every consumer reads the staged canonical files; fixture defaults moved under reference/fixtures/.",
+    "Audit P2-1/P2-2: pre-MarkDuplicates and analysis BAM routing rules keep downstream reachable under skip_ivar_trim=true and feed the MarkDuplicates BAM downstream when skip_markduplicates=false.",
+    "Audit P2-3/P2-4/P2-5: strict barcode count > min_barcode_reads gate before guppyplex and real guppyplex_qc table; snpEff GFF3/GTF dispatch with basename DB naming; Freyja zero-PASS rules fail closed and publish upstream boot names/PDFs.",
+    "Audit P3-1/P3-2/P3-3/P3-4/P3-5/P3-7/P3-8: Illumina mosdepth upstream names and per-sample coverage outputs without sentinel TSV/PDF; consensus_caller=ivar zero-variant downstream routing; resource alignment; save_mpileup rules for both callers; plain-directory Kraken2 DB; PycoQC HTML+JSON, Freyja boot and mosdepth output alignment; README env-pin/resource/output/unported-parameter fidelity tables.",
+    "Audit P1-1: configured fasta/gff/primer_bed are staged (or gunzipped) to canonical reference paths; every consumer reads the staged canonical files; fixture defaults moved under reference/fixtures/.",
+    "Audit P2-1/P2-2: pre-MarkDuplicates and analysis BAM routing rules keep downstream reachable under skip_ivar_trim=true and feed the MarkDuplicates BAM downstream when skip_markduplicates=false.",
+    "Audit P2-3/P2-4/P2-5: strict barcode count > min_barcode_reads gate before guppyplex and real guppyplex_qc table; snpEff GFF3/GTF dispatch with basename DB naming; Freyja zero-PASS rules fail closed and publish upstream boot names/PDFs.",
+    "Audit P3-1/P3-2/P3-3/P3-4/P3-5/P3-7/P3-8: Illumina mosdepth upstream names and per-sample coverage outputs without sentinel TSV/PDF; consensus_caller=ivar zero-variant downstream routing; resource alignment; save_mpileup rules for both callers; plain-directory Kraken2 DB; PycoQC HTML+JSON, Freyja boot and mosdepth output alignment; README env-pin/resource/output/unported-parameter fidelity tables."
   ],
   "rules": [
+    {
+      "name": "stage_fasta",
+      "when": "!config.fasta_ends_gz",
+      "gate_kind": "static",
+      "config_atoms": [
+        "fasta_ends_gz"
+      ],
+      "runtime_atoms": [],
+      "live_default": "executed",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_p1_remediation.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_audit_p1_staging_and_barcode_gate"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "stage_gff",
+      "when": "!config.gff_ends_gz",
+      "gate_kind": "static",
+      "config_atoms": [
+        "gff_ends_gz"
+      ],
+      "runtime_atoms": [],
+      "live_default": "executed",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_p1_remediation.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_audit_p1_staging_and_barcode_gate"
+        ],
+        "hardened": false
+      }
+    },
+    {
+      "name": "stage_primer_bed",
+      "when": "!config.primer_bed_ends_gz",
+      "gate_kind": "static",
+      "config_atoms": [
+        "primer_bed_ends_gz"
+      ],
+      "runtime_atoms": [],
+      "live_default": "executed",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_p1_remediation.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_audit_p1_staging_and_barcode_gate"
+        ],
+        "hardened": false
+      }
+    },
     {
       "name": "gunzip_fasta",
       "when": "config.fasta_ends_gz",
@@ -415,7 +512,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -437,7 +534,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -459,7 +556,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -479,15 +576,17 @@
       "config_atoms": [],
       "runtime_atoms": [],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
         "shell_test_modules": [
+          "test_audit_p1_remediation.py",
           "test_rule_branch_coverage_phase2.py"
         ],
         "engine_scenarios": [
-          "test/check_engine_runs.py:scenario_reference_and_assembly_rules"
+          "test/check_engine_runs.py:scenario_reference_and_assembly_rules",
+          "test/check_engine_runs.py:scenario_audit_p1_staging_and_barcode_gate"
         ],
         "hardened": false
       }
@@ -502,11 +601,12 @@
       ],
       "runtime_atoms": [],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
         "shell_test_modules": [
+          "test_audit_p1_remediation.py",
           "test_rule_branch_coverage.py"
         ],
         "engine_scenarios": [
@@ -525,7 +625,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -550,7 +650,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -573,7 +673,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -581,7 +681,8 @@
           "test_rule_branch_coverage.py"
         ],
         "engine_scenarios": [
-          "test/check_engine_runs.py:scenario_index_and_mosdepth_wgs_gates"
+          "test/check_engine_runs.py:scenario_index_and_mosdepth_wgs_gates",
+          "test/check_engine_runs.py:scenario_audit_p1_staging_and_barcode_gate"
         ],
         "hardened": false
       }
@@ -596,7 +697,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -619,7 +720,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -642,7 +743,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -665,11 +766,12 @@
       ],
       "runtime_atoms": [],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
         "shell_test_modules": [
+          "test_audit_p1_remediation.py",
           "test_rule_branch_coverage_phase2.py"
         ],
         "engine_scenarios": [
@@ -687,7 +789,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -708,7 +810,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -729,7 +831,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -755,7 +857,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -777,7 +879,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -801,7 +903,7 @@
         "reads_count_fastp_gt_zero"
       ],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -834,7 +936,7 @@
         "reads_count_fastp_gt_zero"
       ],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -863,7 +965,7 @@
         "reads_count_fastp_gt_zero"
       ],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -886,7 +988,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -914,14 +1016,13 @@
         "mapped_reads_gt_min_mapped_reads"
       ],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
         "shell_test_modules": [
           "test_audit_g2_strict.py",
-          "test_rule_branch_coverage_phase3.py",
-          "test_rule_consensus.py",
+          "test_audit_p1_remediation.py",
           "test_rule_multiqc.py",
           "test_rule_variants.py"
         ],
@@ -947,12 +1048,114 @@
         "mapped_reads_gt_min_mapped_reads"
       ],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
         "shell_test_modules": [
           "test_audit_g2_strict.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "route_pre_markdup_trimmed",
+      "when": "!config.skip_variants && config.platform != 'nanopore' && !config.skip_ivar_trim && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "min_mapped_reads",
+        "platform",
+        "protocol",
+        "skip_ivar_trim",
+        "skip_variants"
+      ],
+      "runtime_atoms": [
+        "mapped_reads_gt_min_mapped_reads"
+      ],
+      "live_default": "executed",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_p1_remediation.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "route_pre_markdup_untrimmed",
+      "when": "!config.skip_variants && config.platform != 'nanopore' && (config.skip_ivar_trim || config.protocol != 'amplicon') && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "min_mapped_reads",
+        "platform",
+        "protocol",
+        "skip_ivar_trim",
+        "skip_variants"
+      ],
+      "runtime_atoms": [
+        "mapped_reads_gt_min_mapped_reads"
+      ],
+      "live_default": "plan_skipped",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_p1_remediation.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "route_analysis_markdup",
+      "when": "!config.skip_variants && config.platform != 'nanopore' && !config.skip_markduplicates && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "min_mapped_reads",
+        "platform",
+        "skip_markduplicates",
+        "skip_variants"
+      ],
+      "runtime_atoms": [
+        "mapped_reads_gt_min_mapped_reads"
+      ],
+      "live_default": "plan_skipped",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_p1_remediation.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "route_analysis_plain",
+      "when": "!config.skip_variants && config.platform != 'nanopore' && config.skip_markduplicates && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "min_mapped_reads",
+        "platform",
+        "skip_markduplicates",
+        "skip_variants"
+      ],
+      "runtime_atoms": [
+        "mapped_reads_gt_min_mapped_reads"
+      ],
+      "live_default": "executed",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_p1_remediation.py"
         ],
         "engine_scenarios": [],
         "hardened": false
@@ -972,12 +1175,13 @@
         "mapped_reads_gt_min_mapped_reads"
       ],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
         "shell_test_modules": [
-          "test_audit_g2_strict.py"
+          "test_audit_g2_strict.py",
+          "test_audit_p1_remediation.py"
         ],
         "engine_scenarios": [],
         "hardened": false
@@ -997,12 +1201,13 @@
         "mapped_reads_gt_min_mapped_reads"
       ],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
         "shell_test_modules": [
-          "test_audit_g2_strict.py"
+          "test_audit_g2_strict.py",
+          "test_audit_p1_remediation.py"
         ],
         "engine_scenarios": [],
         "hardened": false
@@ -1023,12 +1228,13 @@
         "mapped_reads_gt_min_mapped_reads"
       ],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
         "shell_test_modules": [
-          "test_audit_g2_strict.py"
+          "test_audit_g2_strict.py",
+          "test_audit_p1_remediation.py"
         ],
         "engine_scenarios": [],
         "hardened": false
@@ -1048,12 +1254,13 @@
         "mapped_reads_gt_min_mapped_reads"
       ],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
         "shell_test_modules": [
-          "test_audit_g2_strict.py"
+          "test_audit_g2_strict.py",
+          "test_audit_p1_remediation.py"
         ],
         "engine_scenarios": [],
         "hardened": false
@@ -1074,12 +1281,13 @@
         "mapped_reads_gt_min_mapped_reads"
       ],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
         "shell_test_modules": [
           "test_audit_g2.py",
+          "test_audit_p1_remediation.py",
           "test_rule_branch_coverage_phase3.py"
         ],
         "engine_scenarios": [
@@ -1102,11 +1310,12 @@
         "mapped_reads_gt_min_mapped_reads"
       ],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
         "shell_test_modules": [
+          "test_audit_p1_remediation.py",
           "test_rule_branch_coverage.py"
         ],
         "engine_scenarios": [
@@ -1125,12 +1334,13 @@
       ],
       "runtime_atoms": [],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
         "shell_test_modules": [
-          "test_audit_g2.py"
+          "test_audit_g2.py",
+          "test_audit_p1_remediation.py"
         ],
         "engine_scenarios": [
           "test/check_engine_runs.py:scenario_illumina_plot_outputs",
@@ -1154,12 +1364,13 @@
         "mapped_reads_gt_min_mapped_reads"
       ],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
         "shell_test_modules": [
           "test_audit_g2.py",
+          "test_audit_p1_remediation.py",
           "test_rule_branch_coverage_phase3.py"
         ],
         "engine_scenarios": [
@@ -1179,12 +1390,13 @@
       ],
       "runtime_atoms": [],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
         "shell_test_modules": [
-          "test_audit_g2.py"
+          "test_audit_g2.py",
+          "test_audit_p1_remediation.py"
         ],
         "engine_scenarios": [
           "test/check_engine_runs.py:scenario_illumina_plot_outputs",
@@ -1208,11 +1420,12 @@
         "mapped_reads_gt_min_mapped_reads"
       ],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
         "shell_test_modules": [
+          "test_audit_p1_remediation.py",
           "test_rule_branch_coverage_phase3.py"
         ],
         "engine_scenarios": [],
@@ -1234,11 +1447,12 @@
         "mapped_reads_gt_min_mapped_reads"
       ],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
         "shell_test_modules": [
+          "test_audit_p1_remediation.py",
           "test_rule_branch_coverage_phase3.py"
         ],
         "engine_scenarios": [],
@@ -1263,12 +1477,13 @@
         "mapped_reads_gt_min_mapped_reads"
       ],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
         "shell_test_modules": [
-          "test_audit_g2.py"
+          "test_audit_g2.py",
+          "test_audit_p1_remediation.py"
         ],
         "engine_scenarios": [
           "test/check_engine_runs.py:scenario_freyja_gates"
@@ -1295,12 +1510,13 @@
         "mapped_reads_gt_min_mapped_reads"
       ],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
         "shell_test_modules": [
-          "test_audit_g2.py"
+          "test_audit_g2.py",
+          "test_audit_p1_remediation.py"
         ],
         "engine_scenarios": [
           "test/check_engine_runs.py:scenario_freyja_gates"
@@ -1320,7 +1536,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -1349,12 +1565,13 @@
         "mapped_reads_gt_min_mapped_reads"
       ],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
         "shell_test_modules": [
-          "test_audit_g2.py"
+          "test_audit_g2.py",
+          "test_audit_p1_remediation.py"
         ],
         "engine_scenarios": [
           "test/check_engine_runs.py:scenario_freyja_gates"
@@ -1381,12 +1598,13 @@
         "mapped_reads_gt_min_mapped_reads"
       ],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
         "shell_test_modules": [
-          "test_audit_g2.py"
+          "test_audit_g2.py",
+          "test_audit_p1_remediation.py"
         ],
         "engine_scenarios": [
           "test/check_engine_runs.py:scenario_freyja_gates"
@@ -1409,11 +1627,40 @@
         "mapped_reads_gt_min_mapped_reads"
       ],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
         "shell_test_modules": [
+          "test_audit_p1_remediation.py",
+          "test_rule_variants.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "save_mpileup_ivar",
+      "when": "!config.skip_variants && config.platform != 'nanopore' && config.variant_caller == 'ivar' && config.protocol == 'amplicon' && config.save_mpileup && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "min_mapped_reads",
+        "platform",
+        "protocol",
+        "save_mpileup",
+        "skip_variants",
+        "variant_caller"
+      ],
+      "runtime_atoms": [
+        "mapped_reads_gt_min_mapped_reads"
+      ],
+      "live_default": "plan_skipped",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_p1_remediation.py",
           "test_rule_variants.py"
         ],
         "engine_scenarios": [],
@@ -1435,11 +1682,12 @@
         "mapped_reads_gt_min_mapped_reads"
       ],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
         "shell_test_modules": [
+          "test_audit_p1_remediation.py",
           "test_rule_variants.py"
         ],
         "engine_scenarios": [],
@@ -1460,12 +1708,40 @@
         "mapped_reads_gt_min_mapped_reads"
       ],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
         "shell_test_modules": [
+          "test_audit_p1_remediation.py",
           "test_rule_variants.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "save_mpileup_bcftools",
+      "when": "!config.skip_variants && config.platform != 'nanopore' && config.save_mpileup && ((config.variant_caller == 'bcftools' && config.protocol == 'amplicon') || config.protocol == 'metagenomic') && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads",
+      "gate_kind": "static+runtime",
+      "config_atoms": [
+        "min_mapped_reads",
+        "platform",
+        "protocol",
+        "save_mpileup",
+        "skip_variants",
+        "variant_caller"
+      ],
+      "runtime_atoms": [
+        "mapped_reads_gt_min_mapped_reads"
+      ],
+      "live_default": "plan_skipped",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_p1_remediation.py"
         ],
         "engine_scenarios": [],
         "hardened": false
@@ -1486,7 +1762,7 @@
         "mapped_reads_gt_min_mapped_reads"
       ],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -1512,7 +1788,7 @@
         "mapped_reads_gt_min_mapped_reads"
       ],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -1538,7 +1814,7 @@
         "mapped_reads_gt_min_mapped_reads"
       ],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -1566,11 +1842,12 @@
         "variant_records_gt_zero"
       ],
       "live_default": "runtime_skipped",
-      "live_reason": "Static gate true and mapped reads above min_mapped_reads, but the live fixture yielded zero bcftools_stats variant records, so the variant_records_gt_zero runtime atom evaluated false (condition evaluated to false). Two samples -> 2 of the 14 skipped rule instances.",
+      "live_reason": "Included in the current default plan but runtime-gated false on the shipped zero-variant fixture (variant_records_gt_zero false for both samples); zero/true branches executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
         "shell_test_modules": [
+          "test_audit_p1_remediation.py",
           "test_rule_branch_coverage_phase3.py",
           "test_rule_branch_coverage_phase4.py"
         ],
@@ -1598,7 +1875,7 @@
         "variant_records_gt_zero"
       ],
       "live_default": "runtime_skipped",
-      "live_reason": "Static gate true and mapped reads above min_mapped_reads, but the live fixture yielded zero bcftools_stats variant records, so the variant_records_gt_zero runtime atom evaluated false (condition evaluated to false). Two samples -> 2 of the 14 skipped rule instances.",
+      "live_reason": "Included in the current default plan but runtime-gated false on the shipped zero-variant fixture (variant_records_gt_zero false for both samples); zero/true branches executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -1630,7 +1907,7 @@
         "variant_records_gt_zero"
       ],
       "live_default": "runtime_skipped",
-      "live_reason": "Static gate true and mapped reads above min_mapped_reads, but the live fixture yielded zero bcftools_stats variant records, so the variant_records_gt_zero runtime atom evaluated false (condition evaluated to false). Two samples -> 2 of the 14 skipped rule instances.",
+      "live_reason": "Included in the current default plan but runtime-gated false on the shipped zero-variant fixture (variant_records_gt_zero false for both samples); zero/true branches executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -1661,7 +1938,7 @@
         "variant_records_gt_zero"
       ],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -1691,11 +1968,12 @@
         "variant_records_gt_zero"
       ],
       "live_default": "runtime_skipped",
-      "live_reason": "Static gate true and mapped reads above min_mapped_reads, but the live fixture yielded zero bcftools_stats variant records, so the variant_records_gt_zero runtime atom evaluated false (condition evaluated to false). Two samples -> 2 of the 14 skipped rule instances.",
+      "live_reason": "Included in the current default plan but runtime-gated false on the shipped zero-variant fixture (variant_records_gt_zero false for both samples); zero/true branches executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
         "shell_test_modules": [
+          "test_audit_p1_remediation.py",
           "test_rule_branch_coverage_phase4.py",
           "test_rule_consensus.py"
         ],
@@ -1721,11 +1999,12 @@
         "variant_records_gt_zero"
       ],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
         "shell_test_modules": [
+          "test_audit_p1_remediation.py",
           "test_rule_branch_coverage_phase4.py",
           "test_rule_consensus.py"
         ],
@@ -1750,11 +2029,12 @@
         "mapped_reads_gt_min_mapped_reads"
       ],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
         "shell_test_modules": [
+          "test_audit_p1_remediation.py",
           "test_rule_branch_coverage_phase4.py",
           "test_rule_variants.py"
         ],
@@ -1779,11 +2059,12 @@
         "mapped_reads_gt_min_mapped_reads"
       ],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
         "shell_test_modules": [
+          "test_audit_p1_remediation.py",
           "test_rule_branch_coverage_phase4.py",
           "test_rule_variants.py"
         ],
@@ -1803,7 +2084,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -1817,9 +2098,10 @@
     },
     {
       "name": "pangolin",
-      "when": "!config.skip_consensus && !config.skip_pangolin && config.pango_database != '' && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0))",
+      "when": "!config.skip_consensus && !config.skip_pangolin && config.pango_database != '' && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && (config.consensus_caller == 'ivar' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)))",
       "gate_kind": "static+runtime",
       "config_atoms": [
+        "consensus_caller",
         "min_guppyplex_reads",
         "min_mapped_reads",
         "pango_database",
@@ -1833,7 +2115,7 @@
         "variant_records_gt_zero"
       ],
       "live_default": "runtime_skipped",
-      "live_reason": "Static gate true and mapped reads above min_mapped_reads, but the live fixture yielded zero bcftools_stats variant records, so the variant_records_gt_zero runtime atom evaluated false (condition evaluated to false). Two samples -> 2 of the 14 skipped rule instances.",
+      "live_reason": "Included in the current default plan but runtime-gated false on the shipped zero-variant fixture (variant_records_gt_zero false for both samples); zero/true branches executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -1863,7 +2145,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -1878,9 +2160,10 @@
     },
     {
       "name": "pangolin_run_updated",
-      "when": "!config.skip_consensus && !config.skip_pangolin && config.pango_database == '' && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0))",
+      "when": "!config.skip_consensus && !config.skip_pangolin && config.pango_database == '' && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && (config.consensus_caller == 'ivar' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)))",
       "gate_kind": "static+runtime",
       "config_atoms": [
+        "consensus_caller",
         "min_guppyplex_reads",
         "min_mapped_reads",
         "pango_database",
@@ -1894,7 +2177,7 @@
         "variant_records_gt_zero"
       ],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -1910,9 +2193,10 @@
     },
     {
       "name": "nextclade",
-      "when": "!config.skip_consensus && !config.skip_nextclade && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0))",
+      "when": "!config.skip_consensus && !config.skip_nextclade && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && (config.consensus_caller == 'ivar' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)))",
       "gate_kind": "static+runtime",
       "config_atoms": [
+        "consensus_caller",
         "min_guppyplex_reads",
         "min_mapped_reads",
         "platform",
@@ -1925,7 +2209,7 @@
         "variant_records_gt_zero"
       ],
       "live_default": "runtime_skipped",
-      "live_reason": "Static gate true and mapped reads above min_mapped_reads, but the live fixture yielded zero bcftools_stats variant records, so the variant_records_gt_zero runtime atom evaluated false (condition evaluated to false). Two samples -> 2 of the 14 skipped rule instances.",
+      "live_reason": "Included in the current default plan but runtime-gated false on the shipped zero-variant fixture (variant_records_gt_zero false for both samples); zero/true branches executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -1945,9 +2229,10 @@
     },
     {
       "name": "plot_base_density",
-      "when": "!config.skip_consensus && !config.skip_consensus_plots && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0))",
+      "when": "!config.skip_consensus && !config.skip_consensus_plots && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && (config.consensus_caller == 'ivar' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)))",
       "gate_kind": "static+runtime",
       "config_atoms": [
+        "consensus_caller",
         "min_guppyplex_reads",
         "min_mapped_reads",
         "platform",
@@ -1960,7 +2245,7 @@
         "variant_records_gt_zero"
       ],
       "live_default": "runtime_skipped",
-      "live_reason": "Static gate true and mapped reads above min_mapped_reads, but the live fixture yielded zero bcftools_stats variant records, so the variant_records_gt_zero runtime atom evaluated false (condition evaluated to false). Two samples -> 2 of the 14 skipped rule instances.",
+      "live_reason": "Included in the current default plan but runtime-gated false on the shipped zero-variant fixture (variant_records_gt_zero false for both samples); zero/true branches executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -1985,7 +2270,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -2011,7 +2296,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -2039,7 +2324,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -2062,7 +2347,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -2082,7 +2367,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -2111,7 +2396,7 @@
         "reads_count_fastp_gt_zero"
       ],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -2138,7 +2423,7 @@
         "reads_count_fastp_gt_zero"
       ],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -2163,7 +2448,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -2186,7 +2471,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -2211,7 +2496,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -2233,7 +2518,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -2256,7 +2541,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -2282,7 +2567,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -2306,7 +2591,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -2332,7 +2617,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -2357,7 +2642,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -2380,7 +2665,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -2406,7 +2691,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -2430,7 +2715,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -2456,7 +2741,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -2481,7 +2766,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -2504,7 +2789,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -2528,7 +2813,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -2554,7 +2839,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -2580,7 +2865,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -2604,7 +2889,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -2628,7 +2913,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -2649,14 +2934,37 @@
       ],
       "runtime_atoms": [],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
         "shell_test_modules": [
+          "test_audit_p1_remediation.py",
           "test_rule_branch_coverage_phase3.py"
         ],
         "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "barcode_read_count",
+      "when": "config.platform == 'nanopore'",
+      "gate_kind": "static",
+      "config_atoms": [
+        "platform"
+      ],
+      "runtime_atoms": [],
+      "live_default": "plan_skipped",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_p1_remediation.py"
+        ],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_audit_p1_staging_and_barcode_gate"
+        ],
         "hardened": false
       }
     },
@@ -2671,11 +2979,12 @@
       ],
       "runtime_atoms": [],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
         "shell_test_modules": [
+          "test_audit_p1_remediation.py",
           "test_rule_branch_coverage_phase3.py"
         ],
         "engine_scenarios": [],
@@ -2684,6 +2993,28 @@
     },
     {
       "name": "artic_guppyplex",
+      "when": "config.platform == 'nanopore' && regex_extract('qc/barcode_reads/{sample}.count.txt', '^(\\d+)\\s*$', 1) > config.min_barcode_reads",
+      "gate_kind": "static",
+      "config_atoms": [
+        "min_barcode_reads",
+        "platform"
+      ],
+      "runtime_atoms": [],
+      "live_default": "plan_skipped",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
+      "tests": {
+        "status": "executed",
+        "method": "production shell executed with deterministic stubs/fixtures",
+        "shell_test_modules": [
+          "test_audit_p1_remediation.py",
+          "test_rule_nanopore.py"
+        ],
+        "engine_scenarios": [],
+        "hardened": false
+      }
+    },
+    {
+      "name": "guppyplex_qc",
       "when": "config.platform == 'nanopore'",
       "gate_kind": "static",
       "config_atoms": [
@@ -2691,12 +3022,12 @@
       ],
       "runtime_atoms": [],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
         "shell_test_modules": [
-          "test_rule_nanopore.py"
+          "test_audit_p1_remediation.py"
         ],
         "engine_scenarios": [],
         "hardened": false
@@ -2712,11 +3043,12 @@
       ],
       "runtime_atoms": [],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
         "shell_test_modules": [
+          "test_audit_p1_remediation.py",
           "test_rule_nanopore.py"
         ],
         "engine_scenarios": [],
@@ -2734,7 +3066,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -2756,7 +3088,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -2777,7 +3109,7 @@
       ],
       "runtime_atoms": [],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -2800,7 +3132,7 @@
         "reads_count_nanopore_gt_min_guppyplex"
       ],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -2833,7 +3165,7 @@
         "reads_count_nanopore_gt_min_guppyplex"
       ],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -2858,7 +3190,7 @@
         "reads_count_nanopore_gt_min_guppyplex"
       ],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -2883,7 +3215,7 @@
         "reads_count_nanopore_gt_min_guppyplex"
       ],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -2912,7 +3244,7 @@
         "mapped_reads_gt_min_mapped_reads"
       ],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -2942,7 +3274,7 @@
         "mapped_reads_gt_min_mapped_reads"
       ],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -2966,12 +3298,13 @@
       ],
       "runtime_atoms": [],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
         "shell_test_modules": [
           "test_audit_g2.py",
+          "test_audit_p1_remediation.py",
           "test_rule_workdir_paths.py"
         ],
         "engine_scenarios": [
@@ -2991,12 +3324,13 @@
       ],
       "runtime_atoms": [],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
         "shell_test_modules": [
           "test_audit_g2.py",
+          "test_audit_p1_remediation.py",
           "test_rule_workdir_paths.py"
         ],
         "engine_scenarios": [
@@ -3022,7 +3356,7 @@
         "mapped_reads_gt_min_mapped_reads"
       ],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
@@ -3042,12 +3376,13 @@
       ],
       "runtime_atoms": [],
       "live_default": "executed",
-      "live_reason": "Executed successfully in the default live run on the host (condition true at plan/runtime).",
+      "live_reason": "Included in the current 115-rule default plan (run) and executed by the production-shell tests below; historical host live evidence is at the 104-rule base commit.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
         "shell_test_modules": [
           "test_audit_g2_multiqc.py",
+          "test_audit_p1_remediation.py",
           "test_rule_multiqc.py"
         ],
         "engine_scenarios": [],
@@ -3063,12 +3398,13 @@
       ],
       "runtime_atoms": [],
       "live_default": "plan_skipped",
-      "live_reason": "when statically false under shipped default config (platform/protocol/skip/caller/database/input flags); enabled in at least one truth-table config scenario and/or targeted engine scenario.",
+      "live_reason": "Statically gated off under the shipped default config (when evaluates false); enabled/executed in tests.",
       "tests": {
         "status": "executed",
         "method": "production shell executed with deterministic stubs/fixtures",
         "shell_test_modules": [
           "test_audit_g2_multiqc.py",
+          "test_audit_p1_remediation.py",
           "test_rule_multiqc.py"
         ],
         "engine_scenarios": [],

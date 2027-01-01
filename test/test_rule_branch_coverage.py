@@ -463,15 +463,15 @@ class BuildBowtie2IndexTests(BranchCoverageTestBase):
 
 class MosdepthGenomeWgsTests(BranchCoverageTestBase):
     OUTPUTS = [
-        "variants/bowtie2/mosdepth/genome/S1.mosdepth.mosdepth.summary.txt",
-        "variants/bowtie2/mosdepth/genome/S1.mosdepth.mosdepth.global.dist.txt",
-        "variants/bowtie2/mosdepth/genome/S1.mosdepth.per-base.bed.gz",
-        "variants/bowtie2/mosdepth/genome/S1.mosdepth.regions.bed.gz",
+        "variants/bowtie2/mosdepth/_work/genome/S1.mosdepth.summary.txt",
+        "variants/bowtie2/mosdepth/_work/genome/S1.mosdepth.global.dist.txt",
+        "variants/bowtie2/mosdepth/_work/genome/S1.per-base.bed.gz",
+        "variants/bowtie2/mosdepth/_work/genome/S1.regions.bed.gz",
     ]
 
     def _setup(self):
         self.py_stub("mosdepth", MOSDEPTH_STUB)
-        self.write("variants/bowtie2/S1.sorted.bam", "BAM\n")
+        self.write("variants/bowtie2/S1.analysis.sorted.bam", "BAM\n")
         return self.args_log("mosdepth_args.log")
 
     def test_args_outputs_and_rerun(self):
@@ -490,11 +490,15 @@ class MosdepthGenomeWgsTests(BranchCoverageTestBase):
         for rel in self.OUTPUTS[2:]:
             with gzip.open(self.wd.root / rel, "rt") as fh:
                 self.assertEqual(fh.read(), "chr1\t1\t10\t5\n")
-        self.assertEqual(self.read_calls(log), [[
+        calls = self.read_calls(log)
+        self.assertEqual(len(calls), 1)
+        call = calls[0]
+        self.assertEqual(call[:6], [
             "mosdepth", "--threads", "2", "--fast-mode", "--by", "200",
-            "variants/bowtie2/mosdepth/genome/S1.mosdepth",
-            "variants/bowtie2/S1.sorted.bam",
-        ]])
+        ])
+        self.assertTrue(call[6].endswith("/S1"), call[6])
+        self.assertIn("mosdepth_genome_wgs_S1.", call[6])
+        self.assertEqual(call[7], "variants/bowtie2/S1.analysis.sorted.bam")
 
     def test_failure_clears_stale_outputs(self):
         log, env = self._setup()

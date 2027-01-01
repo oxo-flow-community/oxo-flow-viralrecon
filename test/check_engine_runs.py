@@ -401,6 +401,8 @@ elif args and args[0] == "boot":
     os.makedirs(os.path.dirname(base), exist_ok=True)
     open(base + "_lineages.csv", "w").write("lineage,abundance\nB.1,1.0\n")
     open(base + "_summarized.csv", "w").write("lineage,abundance\nB.1,1.0\n")
+    open(base + "_lineages.pdf", "w").write("%PDF-1.4\n%%EOF\n")
+    open(base + "_summarized.pdf", "w").write("%PDF-1.4\n%%EOF\n")
 else:
     sys.exit(2)
 """
@@ -1010,20 +1012,54 @@ def scenario_freyja_gates(tmp):
                      "--arg", "freyja_lineages=reference/freyja_lineages.json"]
         run_ok(run, wf, *args, *extra, samples="first:1")
         demix = run.exists("variants/freyja/demix/S1.tsv")
-        boot = (run.exists("variants/freyja/bootstrap/S1.lineages.csv") and
-                run.exists("variants/freyja/bootstrap/S1_summarized.csv"))
+        boot = (run.exists("variants/freyja/bootstrap/S1_lineages.csv") and
+                run.exists("variants/freyja/bootstrap/S1_summarized.csv") and
+                run.exists("variants/freyja/bootstrap/S1_lineages.pdf") and
+                run.exists("variants/freyja/bootstrap/S1_summarized.pdf"))
         marker = run.exists("markers/freyja")
         marker_text = run.read("markers/freyja") if marker else ""
         if expected == "both":
             assert demix and boot and marker, (name, demix, boot, marker)
             assert "demix" in marker_text and "boot" in marker_text, marker_text
-            assert run.read("variants/freyja/bootstrap/S1.lineages.csv").startswith("lineage,abundance")
+            assert run.read("variants/freyja/bootstrap/S1_lineages.csv").startswith("lineage,abundance")
+            assert run.read("variants/freyja/bootstrap/S1_summarized.csv").startswith("lineage,abundance")
+            assert run.read("variants/freyja/bootstrap/S1_lineages.pdf").startswith("%PDF-")
+            assert run.read("variants/freyja/bootstrap/S1_summarized.pdf").startswith("%PDF-")
         elif expected == "demix_only":
             assert demix and not boot and marker, (name, demix, boot, marker)
             assert "demix" in marker_text and "boot" not in marker_text, marker_text
         else:
             assert not demix and not boot and not marker, (name, demix, boot, marker)
         print(f"PASS engine Freyja {name}: {expected}")
+
+    # Zero PASS variants must fail closed (upstream Freyja dies on the empty
+    # mutation set; it never drops such samples or writes header-only files).
+    for updated in (False, True):
+        name = "illumina_zero_pass_updated" if updated else "illumina_zero_pass"
+        run = MinimalRun(tmp / name)
+        markers = setup_freyja_case(run, "illumina", mapped=100, reads=20)
+        run.write("variants/freyja/variants/S1.variants.tsv",
+                  header_zero := (
+                      "REGION\tPOS\tREF\tALT\tREF_DP\tREF_RV\tREF_QUAL\tALT_DP\t"
+                      "ALT_RV\tALT_QUAL\tALT_FREQ\tTOTAL_DP\tPVAL\tPASS\tGFF_FEATURE\t"
+                      "REF_CODON\tREF_AA\tALT_CODON\tALT_AA\tPOS_AA\n"
+                  ) + "\t".join(["x"] * 12 + ["0.99", "FALSE", "CDS", "AAA", "K", "ATA", "I", "5"]) + "\n")
+        names = (["freyja_demix_updated", "freyja_boot_updated"] if updated
+                 else ["freyja_demix", "freyja_boot"])
+        wf = run.workflow(names, strip_depends=True)
+        args = ["--arg", "min_mapped_reads=1"]
+        if updated:
+            args += ["--arg", "freyja_barcodes=", "--arg", "freyja_lineages=",
+                     "--arg", "freyja_db_name=reference/freyja_db"]
+        else:
+            args += ["--arg", "freyja_barcodes=reference/freyja_barcodes.csv",
+                     "--arg", "freyja_lineages=reference/freyja_lineages.json"]
+        run_fail(run, wf, *args, samples="first:1")
+        assert not run.exists("variants/freyja/demix/S1.tsv"), name
+        assert not run.exists("variants/freyja/bootstrap/S1_lineages.csv"), name
+        assert not run.exists("variants/freyja/bootstrap/S1_summarized.csv"), name
+        assert not markers.joinpath("freyja").exists() or "demix" not in (markers / "freyja").read_text(), name
+        print(f"PASS engine Freyja {name}: zero PASS variants fail closed")
     print("PASS engine Freyja when gates (both platforms, updated and skip flags)")
 
 
@@ -1231,53 +1267,73 @@ def scenario_illumina_plot_outputs(tmp):
         run.write_stub("Rscript", NANOPORE_PLOT_STUB, python=True)
         for s in samples:
             write_gz(run.path(
-                f"variants/bowtie2/mosdepth/{subdir}/{s}.mosdepth.regions.bed.gz"), rows)
+                f"variants/bowtie2/mosdepth/_work/{subdir}/{s}.regions.bed.gz"), rows)
+            run.write(
+                f"variants/bowtie2/mosdepth/_work/{subdir}/{s}.mosdepth.summary.txt",
+                "chrom\tlength\tbases\tmean\tmin\tmax\n"
+                "chr1\t400\t200\t0.5\t0\t5\n")
             m = 5000 if mapped is None else mapped.get(s, 5000)
             run.write(f"variants/bowtie2/samtools_stats/{s}.sorted.bam.flagstat",
                       f"{m} + 0 mapped (100.00% : N/A)\n")
         return run, markers
 
-    # Production 4-column genome beds: Rscript runs, real rows published,
-    # only the declared heatmap sentinel is emitted for the no-heatmap shape.
+    # Production 4-column genome beds: Rscript runs with upstream names and
+    # suffix; output directory holds real per-sample coverage + summaries and
+    # no heatmap sentinel (upstream emits no heatmap for the 4-column shape).
     run, markers = make_run("ill_genome_plot", "genome", GENOME_BED_TEXT)
     run_ok(run, run.workflow(["plot_mosdepth_genome"]), samples="first:2")
     assert (markers / "rscript").exists(), "Rscript was not invoked"
     rargs = (markers / "rscript").read_text()
     assert len(rargs.strip().splitlines()) == 1, rargs
-    assert "S1.mosdepth.regions.bed.gz" in rargs
-    assert "S2.mosdepth.regions.bed.gz" in rargs
-    assert "--input_suffix .mosdepth.regions.bed.gz" in rargs
+    assert "_work/genome/S1.regions.bed.gz" in rargs
+    assert "_work/genome/S2.regions.bed.gz" in rargs
+    assert "--input_suffix .regions.bed.gz" in rargs
+    assert "--output_suffix mosdepth" in rargs
+    outdir = run.path("variants/bowtie2/mosdepth/genome")
     cov = run.read("variants/bowtie2/mosdepth/genome/all_samples.mosdepth.coverage.tsv")
     assert cov.startswith("chrom\tstart\tend\tcoverage\tsample\n"), cov
     assert "chr1\t1\t200\t5\tS1" in cov
     assert "chr1\t201\t400\t7\tS2" in cov
     assert "S1.mosdepth" not in cov
-    assert run.read(
-        "variants/bowtie2/mosdepth/genome/all_samples.mosdepth.heatmap.tsv") == "sample\tnote\n"
-    assert not run.exists("variants/bowtie2/mosdepth/genome/NO_INPUTS.txt")
-    print("PASS engine Illumina genome plot production names + Rscript ran")
+    assert not (outdir / "all_samples.mosdepth.heatmap.tsv").exists()
+    assert not (outdir / "all_samples.mosdepth.heatmap.pdf").exists()
+    assert not (outdir / "NO_INPUTS.txt").exists()
+    for s in ("S1", "S2"):
+        assert (outdir / f"{s}.mosdepth.coverage.tsv").stat().st_size > 0
+        assert (outdir / f"{s}.mosdepth.coverage.pdf").stat().st_size > 0
+        assert (outdir / f"{s}.mosdepth.summary.txt").read_text().startswith("chrom\t")
+    print("PASS engine Illumina genome plot upstream names + per-sample outputs")
 
     # Production 5-column amplicon beds: real heatmap data published.
     run2, markers2 = make_run("ill_amplicon_plot", "amplicon", AMPLICON_BED_TEXT)
     run_ok(run2, run2.workflow(["plot_mosdepth_amplicon"]), samples="first:2")
     rargs2 = (markers2 / "rscript").read_text()
     assert len(rargs2.strip().splitlines()) == 1, rargs2
-    assert "S1.mosdepth.regions.bed.gz" in rargs2
-    assert "--input_suffix .mosdepth.regions.bed.gz" in rargs2
+    assert "_work/amplicon/S1.regions.bed.gz" in rargs2
+    assert "--input_suffix .regions.bed.gz" in rargs2
+    assert "--output_suffix mosdepth" in rargs2
     cov2 = run2.read("variants/bowtie2/mosdepth/amplicon/all_samples.mosdepth.coverage.tsv")
     assert "chr1\t1\t10\tamp1\t5\tS1" in cov2
     ht = run2.read("variants/bowtie2/mosdepth/amplicon/all_samples.mosdepth.heatmap.tsv")
     assert "sample\tamp1\tamp2" in ht and "S1\t" in ht and "S1.mosdepth" not in ht
-    print("PASS engine Illumina amplicon plot production names + real heatmap")
+    assert run2.read(
+        "variants/bowtie2/mosdepth/amplicon/all_samples.mosdepth.heatmap.pdf").startswith("%PDF-")
+    for s in ("S1", "S2"):
+        assert run2.exists(f"variants/bowtie2/mosdepth/amplicon/{s}.mosdepth.coverage.tsv")
+        assert run2.exists(f"variants/bowtie2/mosdepth/amplicon/{s}.mosdepth.coverage.pdf")
+        assert run2.exists(f"variants/bowtie2/mosdepth/amplicon/{s}.mosdepth.summary.txt")
+    print("PASS engine Illumina amplicon plot upstream names + real heatmap")
 
     # Sample subset: S2 production bed on disk must not leak.
     run3, markers3 = make_run("ill_amplicon_subset", "amplicon", AMPLICON_BED_TEXT)
     run_ok(run3, run3.workflow(["plot_mosdepth_amplicon"]), samples="first:1")
     rargs3 = (markers3 / "rscript").read_text()
-    assert "S1.mosdepth.regions.bed.gz" in rargs3
-    assert "S2.mosdepth.regions.bed.gz" not in rargs3
+    assert "_work/amplicon/S1.regions.bed.gz" in rargs3
+    assert "S2.regions.bed.gz" not in rargs3
     cov3 = run3.read("variants/bowtie2/mosdepth/amplicon/all_samples.mosdepth.coverage.tsv")
     assert "\tS1\n" in cov3 and "\tS2\n" not in cov3
+    assert run3.exists("variants/bowtie2/mosdepth/amplicon/S1.mosdepth.summary.txt")
+    assert not run3.exists("variants/bowtie2/mosdepth/amplicon/S2.mosdepth.summary.txt")
     print("PASS engine Illumina plot selected-sample filter")
 
     # min_mapped_reads gate: S2 below threshold dropped, S1 published.
@@ -1285,25 +1341,24 @@ def scenario_illumina_plot_outputs(tmp):
                               mapped={"S1": 5000, "S2": 0})
     run_ok(run4, run4.workflow(["plot_mosdepth_genome"]), samples="first:2")
     rargs4 = (markers4 / "rscript").read_text()
-    assert "S1.mosdepth.regions.bed.gz" in rargs4
-    assert "S2.mosdepth.regions.bed.gz" not in rargs4
+    assert "_work/genome/S1.regions.bed.gz" in rargs4
+    assert "S2.regions.bed.gz" not in rargs4
     cov4 = run4.read("variants/bowtie2/mosdepth/genome/all_samples.mosdepth.coverage.tsv")
     assert "\tS1\n" in cov4 and "\tS2\n" not in cov4
+    assert not run4.exists("variants/bowtie2/mosdepth/genome/S2.mosdepth.summary.txt")
     print("PASS engine Illumina plot min_mapped_reads gate filter")
 
-    # All gate-failed with stale production beds: sentinel and no Rscript.
+    # All gate-failed with stale production beds: no Rscript and an empty
+    # output directory (upstream channel empty); stale _work beds remain and
+    # are ignored; no sentinel files are written.
     run5, markers5 = make_run("ill_amplicon_all_gate", "amplicon", AMPLICON_BED_TEXT,
                               mapped={"S1": 0, "S2": 0})
     run_ok(run5, run5.workflow(["plot_mosdepth_amplicon"]), samples="first:2")
     assert not (markers5 / "rscript").exists(), "stale beds reached Rscript"
-    assert run5.exists("variants/bowtie2/mosdepth/amplicon/NO_INPUTS.txt")
-    assert run5.read(
-        "variants/bowtie2/mosdepth/amplicon/all_samples.mosdepth.heatmap.tsv") == "sample\tnote\n"
-    assert run5.read(
-        "variants/bowtie2/mosdepth/amplicon/all_samples.mosdepth.coverage.tsv"
-    ) == "chrom\tstart\tend\tregion\tcoverage\tsample\n"
-    assert run5.exists("variants/bowtie2/mosdepth/amplicon/S1.mosdepth.regions.bed.gz")
-    print("PASS engine Illumina stale gate-failed beds sentinel")
+    outdir5 = run5.path("variants/bowtie2/mosdepth/amplicon")
+    assert outdir5.is_dir() and list(outdir5.iterdir()) == [], list(outdir5.iterdir())
+    assert run5.exists("variants/bowtie2/mosdepth/_work/amplicon/S1.regions.bed.gz")
+    print("PASS engine Illumina stale gate-failed beds leave empty output dir")
 
 
 def _engine_pruned_rule(run, rule):
@@ -1323,10 +1378,10 @@ def _engine_pruned_rule(run, rule):
 def scenario_plot_all_filtered(tmp):
     """All samples fail min_mapped_reads: mosdepth rules are skipped by their
     runtime gates. Engines that defer runtime readers still run the
-    statically-gated plot rules and must emit the upstream empty-channel
-    sentinels instead of failing; engines that propagate runtime gates prune
-    the plot rules entirely. Stale production beds from an earlier run are
-    present and must be ignored in both cases."""
+    statically-gated plot rules, which must leave an empty output directory
+    (upstream channel empty; no sentinel files) instead of failing; engines
+    that propagate runtime gates prune the plot rules entirely. Stale
+    production beds from an earlier run are present and must be ignored."""
     for name, mosdepth_rule, plot_rule, subdir in (
         ("ill_genome_all_filtered", "mosdepth_genome", "plot_mosdepth_genome", "genome"),
         ("ill_amplicon_all_filtered", "mosdepth_amplicon", "plot_mosdepth_amplicon", "amplicon"),
@@ -1337,40 +1392,36 @@ def scenario_plot_all_filtered(tmp):
         run.env["STUB_MARKER_DIR"] = str(markers)
         run.write_stub("Rscript", NANOPORE_PLOT_STUB, python=True)
         outdir = f"variants/bowtie2/mosdepth/{subdir}"
+        workdir = f"variants/bowtie2/mosdepth/_work/{subdir}"
         rows = GENOME_BED_TEXT if subdir == "genome" else AMPLICON_BED_TEXT
         for s in ("S1", "S2"):
-            run.write(f"variants/bowtie2/{s}.ivar_trim.sorted.bam", "BAM\n")
+            run.write(f"variants/bowtie2/{s}.analysis.sorted.bam", "BAM\n")
             run.write(f"variants/bowtie2/samtools_stats/{s}.sorted.bam.flagstat",
                       "0 + 0 mapped (0.00% : N/A)\n")
-            write_gz(run.path(f"{outdir}/{s}.mosdepth.regions.bed.gz"), rows)
+            write_gz(run.path(f"{workdir}/{s}.regions.bed.gz"), rows)
+            run.write(f"{workdir}/{s}.mosdepth.summary.txt",
+                      "chrom\tlength\tbases\tmean\tmin\tmax\nchr1\t400\t0\t0\t0\t0\n")
         run.write("reference/primers.collapsed.bed", "chr1\t1\t10\tamp1\n")
         wf = run.workflow([mosdepth_rule, plot_rule])
         run_ok(run, wf, "--arg", "min_mapped_reads=1000", samples="first:2")
         pruned = _engine_pruned_rule(run, plot_rule)
+        stale_outputs = (
+            f"{outdir}/all_samples.mosdepth.coverage.tsv",
+            f"{outdir}/all_samples.mosdepth.heatmap.tsv",
+            f"{outdir}/all_samples.mosdepth.heatmap.pdf",
+            f"{outdir}/NO_INPUTS.txt",
+        )
+        for rel in stale_outputs:
+            assert not run.exists(rel), rel
         if pruned:
-            for rel in (
-                f"{outdir}/all_samples.mosdepth.coverage.tsv",
-                f"{outdir}/all_samples.mosdepth.heatmap.tsv",
-                f"{outdir}/all_samples.mosdepth.heatmap.pdf",
-                f"{outdir}/NO_INPUTS.txt",
-            ):
-                assert not run.exists(rel), rel
+            assert not run.exists(outdir)
         else:
-            for rel in (
-                f"{outdir}/all_samples.mosdepth.coverage.tsv",
-                f"{outdir}/all_samples.mosdepth.heatmap.tsv",
-                f"{outdir}/all_samples.mosdepth.heatmap.pdf",
-                f"{outdir}/NO_INPUTS.txt",
-            ):
-                assert run.exists(rel) and run.path(rel).stat().st_size > 0, rel
-            assert run.read(f"{outdir}/all_samples.mosdepth.heatmap.tsv") == "sample\tnote\n"
-            header = ("chrom\tstart\tend\tcoverage\tsample\n" if subdir == "genome"
-                      else "chrom\tstart\tend\tregion\tcoverage\tsample\n")
-            assert run.read(f"{outdir}/all_samples.mosdepth.coverage.tsv") == header
+            assert run.path(outdir).is_dir(), outdir
+            assert list(run.path(outdir).iterdir()) == [], list(run.path(outdir).iterdir())
         assert not (markers / "rscript").exists(), "stale beds reached Rscript"
         for s in ("S1", "S2"):
-            assert run.exists(f"{outdir}/{s}.mosdepth.regions.bed.gz")
-        mode = "plot rule pruned" if pruned else "plot sentinel emitted"
+            assert run.exists(f"{workdir}/{s}.regions.bed.gz")
+        mode = "plot rule pruned" if pruned else "empty output dir"
         print(f"PASS engine {name}: stale all-filtered beds dropped, {mode}")
 
     for name, suffix, mosdepth_rule, plot_rule in (
@@ -1573,17 +1624,17 @@ def scenario_index_and_mosdepth_wgs_gates(tmp):
     print("PASS engine primer/index rules skipped by skip_cutadapt/skip_variants")
 
     wgs_outputs = [
-        "variants/bowtie2/mosdepth/genome/S1.mosdepth.mosdepth.summary.txt",
-        "variants/bowtie2/mosdepth/genome/S1.mosdepth.mosdepth.global.dist.txt",
-        "variants/bowtie2/mosdepth/genome/S1.mosdepth.per-base.bed.gz",
-        "variants/bowtie2/mosdepth/genome/S1.mosdepth.regions.bed.gz",
+        "variants/bowtie2/mosdepth/_work/genome/S1.mosdepth.summary.txt",
+        "variants/bowtie2/mosdepth/_work/genome/S1.mosdepth.global.dist.txt",
+        "variants/bowtie2/mosdepth/_work/genome/S1.per-base.bed.gz",
+        "variants/bowtie2/mosdepth/_work/genome/S1.regions.bed.gz",
     ]
 
     def wgs_run(name):
         r = MinimalRun(tmp / name)
         r.env["STUB_ARGS_LOG"] = str(r.root / "mosdepth.log")
         r.write_stub("mosdepth", MOSDEPTH_WGS_ENGINE_STUB, python=True)
-        r.write("variants/bowtie2/S1.sorted.bam", "BAM\n")
+        r.write("variants/bowtie2/S1.analysis.sorted.bam", "BAM\n")
         return r
 
     run = wgs_run("wgs_enabled")
@@ -1596,11 +1647,13 @@ def scenario_index_and_mosdepth_wgs_gates(tmp):
         assert run.exists(rel) and run.path(rel).stat().st_size > 0, rel
     calls = [json.loads(line) for line in
              (run.root / "mosdepth.log").read_text().splitlines()]
-    assert calls == [[
+    assert len(calls) == 1, calls
+    call = calls[0]
+    assert call[:6] == [
         "mosdepth", "--threads", "1", "--fast-mode", "--by", "200",
-        "variants/bowtie2/mosdepth/genome/S1.mosdepth",
-        "variants/bowtie2/S1.sorted.bam",
-    ]], calls
+    ], call
+    assert call[6].endswith("/S1") and "mosdepth_genome_wgs_S1." in call[6], call
+    assert call[7:] == ["variants/bowtie2/S1.analysis.sorted.bam"], call
     print("PASS engine mosdepth_genome_wgs metagenomic enabled")
 
     gate_cases = [
@@ -2297,6 +2350,7 @@ def gated_fixture(root, *, mapped=5000, records=1, reads=20,
     run.write("reference/pangolin_db/pangolin_data.csv", "lineage\nB.1\n")
     run.write("variants/bowtie2/S1.ivar_trim.sorted.bam", "BAM\n")
     run.write("variants/bowtie2/S1.sorted.bam", "BAM\n")
+    run.write("variants/bowtie2/S1.analysis.sorted.bam", "BAM\n")
     write_gz(
         run.path("variants/ivar/S1.sorted.vcf.gz"),
         "##fileformat=VCFv4.2\n"
@@ -2489,6 +2543,57 @@ def scenario_gated_variant_consensus_family(tmp):
         assert not run.exists(out), out
     assert not log.exists(), gated_calls(log)
     print("PASS engine illumina zero-variant skip branch")
+
+    # consensus_caller=ivar: upstream runs CONSENSUS_IVAR on all mapped
+    # samples and passes every consensus to Pangolin/Nextclade/base-density,
+    # including when bcftools stats report zero variant records. The bcftools
+    # SN>0 gate must not apply to the ivar consensus path.
+    run, log = gated_fixture(tmp / "ivar_consensus_zero_variant",
+                             records=0, precreate_consensus=False)
+    run_ok(run, run.workflow(["consensus_ivar"]),
+           "--arg", "consensus_caller=ivar", samples="first:1")
+    assert run.exists(
+        "variants/ivar/consensus/bcftools/S1.consensus.fa")
+    assert "SN\t0\tnumber of records:\t0" in run.read(
+        "variants/ivar/S1.bcftools_stats.txt")
+    phase2_scratch_clean(run)
+    run, log = gated_fixture(tmp / "ivar_consensus_zero_downstream",
+                             records=0, precreate_consensus=True)
+    wf = run.workflow(["pangolin", "nextclade", "plot_base_density"])
+    run_ok(run, wf, "--arg", "consensus_caller=ivar", samples="first:1", jobs="2")
+    assert run.exists(
+        "variants/ivar/consensus/bcftools/pangolin/S1.pangolin.csv")
+    assert run.exists("variants/ivar/consensus/bcftools/nextclade/S1.csv")
+    assert run.exists(
+        "variants/ivar/consensus/bcftools/base_qc/S1.consensus.base_counts.tsv")
+    calls = gated_calls(log)
+    for tool in ("pangolin", "nextclade"):
+        assert any(c.get("tool") == tool for c in calls), (tool, calls)
+    assert any(c.get("tool") is None and "--fasta_files" in c.get("args", [])
+               for c in calls), calls
+    phase2_scratch_clean(run)
+    print("PASS engine consensus_caller=ivar zero-variant routing")
+
+    # Mutation self-test: removing the ivar-caller bypass clause from
+    # pangolin's when gate must make the same zero-variant fixture skip.
+    run, log = gated_fixture(tmp / "ivar_consensus_gate_mutation",
+                             records=0, precreate_consensus=True)
+    wf = run.workflow(["pangolin"])
+    text = wf.read_text()
+    needles = [
+        "config.consensus_caller == 'ivar' || ",
+    ]
+    mutated = text
+    for needle in needles:
+        assert needle in mutated, text
+        mutated = mutated.replace(needle, "", 1)
+    mut_wf = run.path("mutated_ivar_gate.oxoflow")
+    mut_wf.write_text(mutated)
+    run_ok(run, mut_wf, "--arg", "consensus_caller=ivar", samples="first:1")
+    assert not run.exists(
+        "variants/ivar/consensus/bcftools/pangolin/S1.pangolin.csv")
+    assert not log.exists()
+    print("PASS engine consensus_caller=ivar gate-removal mutation detected")
 
     # Mutation self-test: remove the runtime variant-records atom from
     # snpeff_ann's when expression; the same zero-variant fixture must then
@@ -2774,6 +2879,118 @@ def scenario_fastp_empty_reads_gate(tmp):
     print("PASS engine nonempty fastp outputs run assembly_kraken2_reads")
 
 
+SAMTOOLS_FAIDX_ENGINE_STUB = r"""
+import sys
+args = sys.argv[1:]
+if not args or args[0] != "faidx":
+    sys.exit(2)
+path = args[1]
+records = []
+name = None
+length = 0
+with open(path) as fh:
+    for line in fh:
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith(">"):
+            if name is not None:
+                records.append((name, length))
+            name = line[1:].split()[0]
+            length = 0
+        else:
+            length += len(line)
+    if name is not None:
+        records.append((name, length))
+with open(path + ".fai", "w") as fh:
+    for name, length in records:
+        fh.write(f"{name}\t{length}\t0\t{length}\t{length + 1}\n")
+"""
+
+ARTIC_GUPPYPLEX_ENGINE_STUB = r"""
+import json, os, sys
+args = sys.argv[1:]
+log = os.environ.get("STUB_ARGS_LOG")
+if log:
+    with open(log, "a") as fh:
+        fh.write(json.dumps(args) + "\n")
+out = args[args.index("--output") + 1]
+os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+open(out, "w").write("@r1\nACGT\n+\nIIII\n")
+"""
+
+PIGZ_ENGINE_STUB = r"""
+import gzip, os, sys
+args = sys.argv[1:]
+if "-t" in args:
+    with gzip.open(args[-1], "rb") as fh:
+        fh.read()
+    sys.exit(0)
+path = [a for a in args if not a.startswith("-") and not a.isdigit()][-1]
+with open(path, "rb") as fh:
+    payload = fh.read()
+if not path.endswith(".gz"):
+    path = path + ".gz"
+with open(path, "wb") as fh:
+    fh.write(gzip.compress(payload))
+"""
+
+
+def scenario_audit_p1_staging_and_barcode_gate(tmp):
+    """P1-1 configured references drive downstream consumers; P2-3 strict
+    barcode-read gate before guppyplex."""
+    tmp = Path(tmp) / "audit_p1"
+    run = MinimalRun(tmp / "custom_refs")
+    run.write("custom/alt.fa",
+              ">altchr\nACGTACGTACGT\n>alt2\nTTTT\n")
+    run.write("custom/alt.gff",
+              "##gff-version 3\naltchr\tx\tgene\t1\t4\t.\t+\t.\tID=g1\n")
+    run.write("custom/alt.bed", "altchr\t0\t4\tp1\t0\t+\n")
+    run.write_stub("samtools", SAMTOOLS_FAIDX_ENGINE_STUB, python=True)
+    run.write_stub("bedtools", BEDTOOLS_ENGINE_STUB, python=True)
+    wf = run.workflow(["stage_fasta", "stage_gff", "stage_primer_bed",
+                       "prepare_genome", "get_primer_fasta"])
+    run_ok(run, wf,
+           "--arg", "fasta=custom/alt.fa",
+           "--arg", "gff=custom/alt.gff",
+           "--arg", "primer_bed=custom/alt.bed",
+           samples="first:1")
+    assert run.read("reference/genome.fa").startswith(">altchr\n")
+    assert ">chr1" not in run.read("reference/genome.fa")
+    assert run.read("reference/genome.gff").endswith("ID=g1\n")
+    assert run.read("reference/primers.bed") == "altchr\t0\t4\tp1\t0\t+\n"
+    assert run.read("reference/genome.sizes") == "altchr\t12\nalt2\t4\n"
+    assert run.read("reference/primers.fa") == ">p1\nACGT\n"
+    print("PASS engine P1-1 configured references staged and consumed downstream")
+
+    run = MinimalRun(tmp / "barcode_gate")
+    log = run.root / "artic.log"
+    run.env["STUB_ARGS_LOG"] = str(log)
+    run.write_stub("artic", ARTIC_GUPPYPLEX_ENGINE_STUB, python=True)
+    run.write_stub("pigz", PIGZ_ENGINE_STUB, python=True)
+    fastq_gz(run.path("test/fixtures/raw_nanopore/barcode1/a.fastq.gz"), 50)
+    run_ok(run, run.workflow(["barcode_read_count"]),
+           "--arg", "platform=nanopore", samples="first:1")
+    assert run.read("qc/barcode_reads/S1.count.txt") == "50\n"
+    wf_gp = run.workflow(["artic_guppyplex"])
+    # Below threshold (50 < 100) and equal threshold (100 <= 100) skip.
+    for count, label in ((50, "below"), (100, "equal")):
+        run.write("qc/barcode_reads/S1.count.txt", f"{count}\n")
+        run_ok(run, wf_gp, "--arg", "platform=nanopore",
+               "--arg", "min_barcode_reads=100", samples="first:1")
+        assert not run.exists("fastq/S1.fastq.gz"), label
+        assert not log.exists(), (label, log.read_text())
+    # Above threshold (101 > 100) runs guppyplex.
+    run.write("qc/barcode_reads/S1.count.txt", "101\n")
+    run_ok(run, wf_gp, "--arg", "platform=nanopore",
+           "--arg", "min_barcode_reads=100", samples="first:1")
+    assert run.exists("fastq/S1.fastq.gz")
+    assert "guppyplex" in log.read_text()
+    with gzip.open(run.path("fastq/S1.fastq.gz"), "rt") as fh:
+        assert fh.read().startswith("@r1\nACGT")
+    print("PASS engine P2-3 barcode count > min_barcode_reads gate (50/100 skip, 101 run)")
+
+
 def main():
     scenarios = [scenario_long_table_zero_mixed_skip,
                  scenario_long_table_all_candidates_absent,
@@ -2793,7 +3010,8 @@ def main():
                  scenario_reference_and_assembly_rules,
                  scenario_plot_base_density_gates,
                  scenario_gated_variant_consensus_family,
-                 scenario_fastp_empty_reads_gate]
+                 scenario_fastp_empty_reads_gate,
+                 scenario_audit_p1_staging_and_barcode_gate]
     with tempfile.TemporaryDirectory(prefix="vr-engine-tests-") as tmp:
         for fn in scenarios:
             fn(tmp)
