@@ -82,7 +82,9 @@ fixture.
   fixture is a stub — use a real database for real data)
 - Pangolin data directory (`config.pango_database`) and Freyja barcodes /
   lineages files (`config.freyja_barcodes` / `config.freyja_lineages`; the
-  fixture paths are placeholders for real runs)
+  shipped fixtures are minimal real-schema tables — a `usher_barcodes`-style
+  CSV with `REF+POS+ALT` mutation columns and a JSON lineages list — for real
+  runs stage the upstream database or leave them empty for `freyja_update`)
 - Nextclade dataset: downloaded automatically (`nextclade dataset get --name
   sars-cov-2 --tag 2024-10-17--16-48-48Z`) when `config.nextclade_dataset` is
   empty (the default). Set `config.nextclade_dataset` (or pass `--arg
@@ -310,9 +312,9 @@ commands can reference `{config.metadata_file}`; keep both in sync.
 | `nextclade_dataset_name` | "sars-cov-2" | string; Nextclade dataset name (`sars-cov-2`) |
 | `nextclade_dataset_tag` | "2024-10-17--16-48-48Z" | string; Nextclade dataset tag (`2024-10-17--16-48-48Z`) |
 | `pango_database` | "test/fixtures/refs/pangolin_db" | path; Pangolin data directory; empty enables the opt-in `pangolin_updatedata` download |
-| `freyja_barcodes` | "test/fixtures/refs/freyja_barcodes.csv" | path; Freyja barcode CSV; empty enables the opt-in `freyja_update` download |
+| `freyja_barcodes` | "test/fixtures/refs/freyja_barcodes.csv" | path; Freyja barcode table (CSV in `usher_barcodes` schema: lineage index column + `REF+POS+ALT` mutation columns; shipped fixture is a minimal 3-lineage table; CSV mutation columns are cross-checked against variant rows); empty enables the opt-in `freyja_update` download |
 | `freyja_db_name` | "reference/freyja_db" | path; output directory for `freyja_update` downloads (`reference/freyja_db`) |
-| `freyja_lineages` | "test/fixtures/refs/freyja_lineages.json" | path; Freyja curated lineages JSON (must be JSON; CSV not accepted by `freyja boot`) |
+| `freyja_lineages` | "test/fixtures/refs/freyja_lineages.json" | path; Freyja curated lineages JSON list (must be JSON; CSV not accepted by `freyja --meta`; shipped fixture covers the three fixture lineages); empty enables the opt-in `freyja_update` download |
 | `freyja_repeats` | 100 | int; Freyja bootstrap repeats |
 | `freyja_depthcutoff` | 0 | int; Freyja depth cutoff (0 = default) |
 | `additional_annotation` | (empty) | path; optional extra GFF/GFF3/GTF (or `.gz`) added to the snpEff database; `.gtf` is built with `-gtf22` |
@@ -468,9 +470,15 @@ workdir, except FastQC/MultiQC under `out_dir`):
   calling, consensus, mosdepth, Picard metrics and Freyja.
 - **Consensus/lineages:** consensus FASTA and QUAST consensus report,
   Pangolin lineage calls, Nextclade clade/QC, Freyja deconvolution output.
-  `freyja_demix`/`freyja_boot` fail closed (nonzero, no header-only result)
-  when a sample has zero PASS variants, so an absent Freyja result means the
-  rule did not run or failed; it is not a silently dropped sample.
+  `freyja_demix`/`freyja_boot` fail closed (nonzero, outputs cleared, Freyja
+  not invoked) when a sample's iVar TSV has no usable variant rows (numeric
+  POS/ALT_FREQ), when a CSV barcode table's mutation columns overlap no
+  variant row, and when Freyja's output lacks real `lineages`/`abundances`
+  rows (demix) or quantile CSV rows (boot). Freyja ignores the iVar PASS
+  column and reads ALT_FREQ of every row (upstream has no zero-variant
+  filter); an all-`PASS=FALSE` TSV with usable rows therefore still runs. An
+  absent Freyja result means the rule did not run or failed; it is not a
+  silently dropped sample.
 - **Assembly:** per-assembler QUAST report, ABACAS/BLAST/plasmidID outputs,
   and Bandage graphs; contig length/identity thresholds are
   `min_contig_length` / `min_perc_contig_aligned`.
@@ -592,17 +600,27 @@ URLs only.
   `modules/local/snpeff/build/main.nf:21-58`). `additional_annotation`
   retains its own format dispatch and `genome`-named database under
   `reference/snpeff_db_additional`.
-- **Freyja fails closed and publishes upstream boot names (P2-5).**
+- **Freyja fail-closed guards and upstream boot names (P2-5, follow-up).**
   `freyja_demix`, `freyja_demix_updated`, `freyja_boot` and
-  `freyja_boot_updated` exit nonzero when a sample has zero PASS variants and
-  clear stale outputs; they never emit header-only success files. Upstream
-  runs Freyja on every mapped sample without a zero-variant drop filter and
-  Freyja itself fails on the empty mutation set, so failing closed is honest
-  rather than a silent drop (the earlier "upstream drops such samples" claim
-  was removed). `freyja_boot`/`_updated` use `--boxplot pdf` and publish
-  upstream names `{sample}_lineages.csv`, `{sample}_summarized.csv`,
+  `freyja_boot_updated` clear stale outputs and fail closed (nonzero) when the
+  variants TSV has no usable data row (numeric POS and ALT_FREQ). Real iVar
+  output marks non-significant rows `PASS=FALSE`; Freyja ignores the PASS
+  column and uses ALT_FREQ of every variant row, and upstream runs Freyja on
+  every mapped sample without a zero-variant filter, so an all-`PASS=FALSE`
+  TSV with usable rows runs normally (the earlier `PASS==TRUE` gate rejected
+  such samples and was removed). A header-only/non-numeric TSV or a CSV
+  barcode table whose mutation columns overlap no variant row makes real
+  Freyja return rc=0 with a spurious 100% lineage call; the rules fail closed
+  on both (the CSV overlap check applies to the CSV barcode path; the
+  downloaded feather path guards usable rows plus real output shapes). Demix
+  output must contain matching non-empty `lineages`/`abundances` rows; boot
+  CSVs must have the upstream empty-leading-cell header and numeric quantile
+  rows. `freyja_boot`/`_updated` use `--boxplot pdf` and publish upstream
+  names `{sample}_lineages.csv`, `{sample}_summarized.csv`,
   `{sample}_lineages.pdf`, `{sample}_summarized.pdf` under
-  `variants/freyja/bootstrap/`.
+  `variants/freyja/bootstrap/`. The fixture `freyja_barcodes.csv` uses the
+  real `usher_barcodes` schema (`REF+POS+ALT` mutation columns) verified
+  against Freyja 2.0.1.
 - **`consensus_caller=ivar` zero-variant routing (P3-2).** The Illumina
   zero-variant record gate (`SN ... > 0` from the bcftools stats of the
   bcftools consensus path) applies only when `consensus_caller != 'ivar'`;
@@ -911,7 +929,8 @@ stubs/fixtures (no rule is unreferenced/unexecuted).
   (custom non-fixture FASTA/GFF/BED staged and consumed with numeric sizes and
   primer FASTA assertions; barcode counts 50/100 skipped and 101 run),
   `scenario_illumina_plot_outputs` (Illumina mosdepth upstream names and plot
-  outputs, no sentinels), zero-PASS Freyja fail-closed cases and the
+  outputs, no sentinels), Freyja empty/non-numeric/no-barcode-overlap
+  fail-closed and all-`PASS=FALSE` run cases, and the
   `consensus_caller=ivar` zero-variant downstream routing case.
 - **Shell-level execution:** production shells are extracted from
   `main.oxoflow` and run under `bash` with deterministic boundary stubs and
@@ -943,8 +962,9 @@ stubs/fixtures (no rule is unreferenced/unexecuted).
   both ways for `kraken2`, `align_bowtie2`, `align_bowtie2_hostfiltered`,
   `assembly_fastq` and `assembly_kraken2_reads` (zero-record valid gzip
   fastp outputs skip; one-read outputs run). Existing scenarios cover Freyja
-  mapped/read gates and zero-PASS fail-closed behavior, Mosdepth/plot filters
-  and Illumina outputs, nanopore outputs and reference/assembly gates.
+  mapped/read gates and Freyja fail-closed/all-`PASS=FALSE` behavior,
+  Mosdepth/plot filters and Illumina outputs, nanopore outputs and
+  reference/assembly gates.
 - **Static gate truth table:** `test/test_branch_truth_table.py` evaluates all
   real `when` expressions (runtime atoms deferred) against an independent
   intended-gating model over 56 config scenarios; every gated rule is

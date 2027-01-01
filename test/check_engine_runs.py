@@ -395,12 +395,19 @@ def opt(name):
 if args and args[0] == "demix":
     out = opt("--output")
     os.makedirs(os.path.dirname(out), exist_ok=True)
-    open(out, "w").write("lineage\tabundance\nB.1\t1.0\n")
+    open(out, "w").write(
+        "\t%s\n"
+        "summarized\t[('B.1', 1.0)]\n"
+        "lineages\tB.1\n"
+        "abundances\t1.00000000\n"
+        "resid\t0.0\n"
+        "coverage\t100.0\n" % args[-2])
 elif args and args[0] == "boot":
     base = opt("--output_base")
     os.makedirs(os.path.dirname(base), exist_ok=True)
-    open(base + "_lineages.csv", "w").write("lineage,abundance\nB.1,1.0\n")
-    open(base + "_summarized.csv", "w").write("lineage,abundance\nB.1,1.0\n")
+    csv = ",B.1\n0.025,1.0\n0.5,1.0\n0.975,1.0\n"
+    open(base + "_lineages.csv", "w").write(csv)
+    open(base + "_summarized.csv", "w").write(csv)
     open(base + "_lineages.pdf", "w").write("%PDF-1.4\n%%EOF\n")
     open(base + "_summarized.pdf", "w").write("%PDF-1.4\n%%EOF\n")
 else:
@@ -948,21 +955,33 @@ def scenario_align_zero_mapped(tmp):
     print("PASS engine align_bowtie2 real tool failure still fails")
 
 
+FREYJA_IVAR_HEADER = (
+    "REGION\tPOS\tREF\tALT\tREF_DP\tREF_RV\tREF_QUAL\tALT_DP\tALT_RV\t"
+    "ALT_QUAL\tALT_FREQ\tTOTAL_DP\tPVAL\tPASS\tGFF_FEATURE\tREF_CODON\t"
+    "REF_AA\tALT_CODON\tALT_AA\tPOS_AA"
+)
+# Real iVar rows carry numeric POS/ALT_FREQ and a PASS flag; Freyja reads
+# ALT_FREQ of every row and ignores PASS. Mutation keys are REF+POS+ALT.
+FREYJA_PASS_ROW = (
+    "NC_045512.2\t5941\tG\tT\t27\t9\t34\t2\t1\t36\t0.0740741\t"
+    "29\t0.01\tTRUE\tNA\tNA\tNA\tNA\tNA\tNA"
+)
+FREYJA_FAIL_ROW = (
+    "NC_045512.2\t241\tC\tT\t27\t9\t34\t1\t0\t36\t0.0357143\t"
+    "28\t0.5\tFALSE\tNA\tNA\tNA\tNA\tNA\tNA"
+)
+
+
 def setup_freyja_case(run, platform, mapped=100, reads=20):
     run.write_stub("freyja", FREYJA_STUB, python=True)
-    # Real iVar/Freyja variants.tsv schema: PVAL is column 13, PASS column 14.
-    header = (
-        "REGION\tPOS\tREF\tALT\tREF_DP\tREF_RV\tREF_QUAL\tALT_DP\tALT_RV\t"
-        "ALT_QUAL\tALT_FREQ\tTOTAL_DP\tPVAL\tPASS\tGFF_FEATURE\tREF_CODON\t"
-        "REF_AA\tALT_CODON\tALT_AA\tPOS_AA"
-    )
-    passing = "\t".join(["x"] * 12 + ["0.01", "TRUE", "CDS", "AAA", "K", "ATA", "I", "5"])
-    failing = "\t".join(["x"] * 12 + ["0.99", "FALSE", "CDS", "AAA", "K", "ATA", "I", "5"])
     run.write("variants/freyja/variants/S1.variants.tsv",
-              header + "\n" + passing + "\n" + failing + "\n")
+              FREYJA_IVAR_HEADER + "\n" + FREYJA_PASS_ROW + "\n" + FREYJA_FAIL_ROW + "\n")
     run.write("variants/freyja/variants/S1.depth.tsv", "depth\n1\n")
-    run.write("reference/freyja_barcodes.csv", "lineage\nB.0\n")
-    run.write("reference/freyja_lineages.json", "{}\n")
+    run.write("reference/freyja_barcodes.csv",
+              ",G5941T,T326C\nB.1.1.7,1.0,0.0\n")
+    run.write("reference/freyja_lineages.json",
+              '[{"name": "B.1.1.7", "pango_descendants": ["B.1.1.7"], '
+              '"who_name": "Alpha"}]\n')
     run.write("reference/freyja_db/usher_barcodes.feather", "x")
     run.write("reference/freyja_db/curated_lineages.json", "{}\n")
     if platform == "nanopore":
@@ -1021,8 +1040,13 @@ def scenario_freyja_gates(tmp):
         if expected == "both":
             assert demix and boot and marker, (name, demix, boot, marker)
             assert "demix" in marker_text and "boot" in marker_text, marker_text
-            assert run.read("variants/freyja/bootstrap/S1_lineages.csv").startswith("lineage,abundance")
-            assert run.read("variants/freyja/bootstrap/S1_summarized.csv").startswith("lineage,abundance")
+            demix_body = run.read("variants/freyja/demix/S1.tsv")
+            assert "lineages\tB.1\n" in demix_body, demix_body
+            assert "abundances\t1.00000000\n" in demix_body, demix_body
+            for name_csv in ("S1_lineages.csv", "S1_summarized.csv"):
+                body = run.read("variants/freyja/bootstrap/" + name_csv)
+                assert body.startswith(",B.1\n"), body
+                assert "\n0.5,1.0\n" in body, body
             assert run.read("variants/freyja/bootstrap/S1_lineages.pdf").startswith("%PDF-")
             assert run.read("variants/freyja/bootstrap/S1_summarized.pdf").startswith("%PDF-")
         elif expected == "demix_only":
@@ -1032,34 +1056,78 @@ def scenario_freyja_gates(tmp):
             assert not demix and not boot and not marker, (name, demix, boot, marker)
         print(f"PASS engine Freyja {name}: {expected}")
 
-    # Zero PASS variants must fail closed (upstream Freyja dies on the empty
-    # mutation set; it never drops such samples or writes header-only files).
+    def freyja_args(updated):
+        if updated:
+            return ["--arg", "freyja_barcodes=", "--arg", "freyja_lineages=",
+                    "--arg", "freyja_db_name=reference/freyja_db"]
+        return ["--arg", "freyja_barcodes=reference/freyja_barcodes.csv",
+                "--arg", "freyja_lineages=reference/freyja_lineages.json"]
+
+    # Real iVar output can have PASS=FALSE on every row; Freyja ignores PASS
+    # and uses ALT_FREQ of every row, so an all-FALSE TSV must still run
+    # (regression for the live fixture failure under the old PASS==TRUE gate).
+    fail_g5941t = FREYJA_PASS_ROW.replace("\tTRUE\t", "\tFALSE\t", 1)
+    assert "\tFALSE\t" in fail_g5941t
     for updated in (False, True):
-        name = "illumina_zero_pass_updated" if updated else "illumina_zero_pass"
+        name = "illumina_all_false_pass_updated" if updated else "illumina_all_false_pass"
         run = MinimalRun(tmp / name)
         markers = setup_freyja_case(run, "illumina", mapped=100, reads=20)
         run.write("variants/freyja/variants/S1.variants.tsv",
-                  header_zero := (
-                      "REGION\tPOS\tREF\tALT\tREF_DP\tREF_RV\tREF_QUAL\tALT_DP\t"
-                      "ALT_RV\tALT_QUAL\tALT_FREQ\tTOTAL_DP\tPVAL\tPASS\tGFF_FEATURE\t"
-                      "REF_CODON\tREF_AA\tALT_CODON\tALT_AA\tPOS_AA\n"
-                  ) + "\t".join(["x"] * 12 + ["0.99", "FALSE", "CDS", "AAA", "K", "ATA", "I", "5"]) + "\n")
+                  FREYJA_IVAR_HEADER + "\n" + fail_g5941t + "\n" + FREYJA_FAIL_ROW + "\n")
         names = (["freyja_demix_updated", "freyja_boot_updated"] if updated
                  else ["freyja_demix", "freyja_boot"])
         wf = run.workflow(names, strip_depends=True)
-        args = ["--arg", "min_mapped_reads=1"]
-        if updated:
-            args += ["--arg", "freyja_barcodes=", "--arg", "freyja_lineages=",
-                     "--arg", "freyja_db_name=reference/freyja_db"]
-        else:
-            args += ["--arg", "freyja_barcodes=reference/freyja_barcodes.csv",
-                     "--arg", "freyja_lineages=reference/freyja_lineages.json"]
-        run_fail(run, wf, *args, samples="first:1")
-        assert not run.exists("variants/freyja/demix/S1.tsv"), name
-        assert not run.exists("variants/freyja/bootstrap/S1_lineages.csv"), name
-        assert not run.exists("variants/freyja/bootstrap/S1_summarized.csv"), name
-        assert not markers.joinpath("freyja").exists() or "demix" not in (markers / "freyja").read_text(), name
-        print(f"PASS engine Freyja {name}: zero PASS variants fail closed")
+        args = ["--arg", "min_mapped_reads=1"] + freyja_args(updated)
+        run_ok(run, wf, *args, samples="first:1")
+        assert run.exists("variants/freyja/demix/S1.tsv"), name
+        assert run.exists("variants/freyja/bootstrap/S1_lineages.csv"), name
+        marker_text = markers.joinpath("freyja").read_text()
+        assert "demix" in marker_text and "boot" in marker_text, marker_text
+        print(f"PASS engine Freyja {name}: all-FALSE PASS rows still run")
+
+    # Header-only or non-numeric TSV has no usable variant row; real Freyja
+    # returns rc=0 with a spurious lineage call, so the rules fail closed
+    # before invoking it (stale outputs cleared, no stub call).
+    for updated in (False, True):
+        for label, tsv in (
+            ("empty", FREYJA_IVAR_HEADER + "\n"),
+            ("nonnumeric", FREYJA_IVAR_HEADER + "\n" + "\t".join(["x"] * 20) + "\n"),
+        ):
+            name = f"illumina_{label}_updated" if updated else f"illumina_{label}"
+            run = MinimalRun(tmp / name)
+            markers = setup_freyja_case(run, "illumina", mapped=100, reads=20)
+            run.write("variants/freyja/variants/S1.variants.tsv", tsv)
+            run.write("variants/freyja/demix/S1.tsv", "STALE\n")
+            run.write("variants/freyja/bootstrap/S1_lineages.csv", "STALE\n")
+            names = (["freyja_demix_updated", "freyja_boot_updated"] if updated
+                     else ["freyja_demix", "freyja_boot"])
+            wf = run.workflow(names, strip_depends=True)
+            args = ["--arg", "min_mapped_reads=1"] + freyja_args(updated)
+            run_fail(run, wf, *args, samples="first:1")
+            assert not run.exists("variants/freyja/demix/S1.tsv"), name
+            assert not run.exists("variants/freyja/bootstrap/S1_lineages.csv"), name
+            assert not run.exists("variants/freyja/bootstrap/S1_summarized.csv"), name
+            assert not markers.joinpath("freyja").exists(), name
+            print(f"PASS engine Freyja {name}: no usable variant rows fail closed")
+
+    # CSV barcode table whose mutation columns overlap no variant row must
+    # fail closed before Freyja (real Freyja returns a spurious lineage call
+    # on an empty overlap).
+    run = MinimalRun(tmp / "illumina_no_barcode_overlap")
+    markers = setup_freyja_case(run, "illumina", mapped=100, reads=20)
+    run.write("variants/freyja/variants/S1.variants.tsv",
+              FREYJA_IVAR_HEADER + "\n" + FREYJA_FAIL_ROW + "\n")
+    run.write("reference/freyja_barcodes.csv",
+              ",A100G,C999T\nB.1.1.7,1.0,0.0\n")
+    wf = run.workflow(["freyja_demix", "freyja_boot"], strip_depends=True)
+    run_fail(run, wf, "--arg", "min_mapped_reads=1",
+             "--arg", "freyja_barcodes=reference/freyja_barcodes.csv",
+             "--arg", "freyja_lineages=reference/freyja_lineages.json",
+             samples="first:1")
+    assert not run.exists("variants/freyja/demix/S1.tsv")
+    assert not run.exists("variants/freyja/bootstrap/S1_lineages.csv")
+    assert not markers.joinpath("freyja").exists()
+    print("PASS engine Freyja illumina_no_barcode_overlap: no barcode overlap fails closed")
     print("PASS engine Freyja when gates (both platforms, updated and skip flags)")
 
 

@@ -191,7 +191,7 @@
       "reference genome FASTA and annotation GFF/GTF (config.fasta / config.gff, default fixtures under reference/fixtures/) — configured sources are validated and staged to reference/genome.fa and reference/genome.gff by stage_fasta/stage_gff; set fasta_ends_gz / gff_ends_gz to gunzip configured .gz sources instead",
       "primer scheme BED for the amplicon protocol (config.primer_bed, default fixture under reference/fixtures/; staged by stage_primer_bed; primer_bed_ends_gz for gzip input)",
       "Kraken2 host-removal database as a tar.gz or an extracted plain directory (config.kraken2_db); the fixture default is a stub",
-      "Pangolin data directory (config.pango_database) and Freyja barcodes/lineages files (config.freyja_barcodes / config.freyja_lineages; fixture defaults are placeholders)",
+      "Pangolin data directory (config.pango_database) and Freyja barcodes/lineages files (config.freyja_barcodes / config.freyja_lineages; fixture defaults are minimal real-schema tables for tests, not full databases)",
       "Nextclade dataset: downloaded automatically by default; set config.nextclade_dataset to a local dataset directory (copied into reference/nextclade_db) for offline/air-gapped runs",
       "paired-end Illumina FASTQs at <raw_dir>/<sample>_R1.fastq.gz and _R2.fastq.gz (config.raw_dir), or nanopore reads as <fastq_dir>/<barcode>/reads.fastq.gz (config.fastq_dir) with a sample->barcode TSV in metadata_file; ONT reads must be basecalled externally (guppy_basecaller is a commercial ONT GPU tool)",
       "compute: up to 12 CPUs / 72 GB per rule (resource pool queues rather than oversubscribes)",
