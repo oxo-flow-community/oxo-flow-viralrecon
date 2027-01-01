@@ -889,18 +889,29 @@ class RealRscriptPlotContractTests(unittest.TestCase):
         wd = self._rule_wd()
         for s in ("S1", "S2"):
             write_gz(wd.root,
-                     f"variants/bowtie2/mosdepth/genome/{s}.mosdepth.regions.bed.gz",
+                     f"variants/bowtie2/mosdepth/_work/genome/{s}.regions.bed.gz",
                      GENOME_BED_ROWS)
+            wd.write(
+                f"variants/bowtie2/mosdepth/_work/genome/{s}.mosdepth.summary.txt",
+                "chrom\tlength\tbases\tmean\tmin\tmax\n"
+                "chr1\t400\t400\t5\t0\t5\n")
             wd.write(f"variants/bowtie2/samtools_stats/{s}.sorted.bam.flagstat",
                      "5000 + 0 mapped (100.00% : N/A)\n")
         proc, _, outputs = wd.run_rule("plot_mosdepth_genome")
         self.assertEqual(proc.returncode, 0, proc.stderr[-3000:])
-        cov = wd.read(outputs[0])
+        outdir = "variants/bowtie2/mosdepth/genome"
+        self.assertEqual(outputs, [outdir])
+        cov = wd.read(outdir + "/all_samples.mosdepth.coverage.tsv")
         self.assertIn("chr1\t1\t200\t5\tS1", cov)
         self.assertIn("chr1\t201\t400\t7\tS2", cov)
         self.assertNotIn("S1.mosdepth", cov)
-        self.assertEqual(wd.read(outputs[1]), "sample\tnote\n")
-        self.assertFalse(wd.exists("variants/bowtie2/mosdepth/genome/NO_INPUTS.txt"))
+        for s in ("S1", "S2"):
+            self.assertTrue(wd.exists(f"{outdir}/{s}.mosdepth.coverage.tsv"))
+            self.assertTrue(wd.exists(f"{outdir}/{s}.mosdepth.coverage.pdf"))
+            self.assertTrue(wd.exists(f"{outdir}/{s}.mosdepth.summary.txt"))
+        self.assertFalse(wd.exists(outdir + "/all_samples.mosdepth.heatmap.tsv"))
+        self.assertFalse(wd.exists(outdir + "/all_samples.mosdepth.heatmap.pdf"))
+        self.assertFalse(wd.exists(outdir + "/NO_INPUTS.txt"))
 
     def test_real_rscript_shell_nanopore_amplicon_filters_samples(self):
         wd = self._rule_wd()
