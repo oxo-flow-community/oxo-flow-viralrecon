@@ -372,8 +372,8 @@
   },
   "test_method_notes": [
     "Production shells are extracted verbatim from main.oxoflow and executed under bash with deterministic boundary stubs and minimal fixtures; numeric outputs, failure injection, stale clearing and rerun behavior are asserted per rule.",
-    "test/check_engine_runs.py executes real oxo-flow with conda stripped and external tools stubbed over 20 scenario groups, including custom-reference staging, barcode gates, dedup/trim routing plans, Freyja zero-PASS failure and consensus_caller=ivar zero-variant downstream routing.",
-    "test/test_audit_p1_remediation.py adds 34 executed shell tests plus mutation self-tests for staging, routing/dedup, barcode/guppyplex thresholds, snpEff GFF3/GTF dispatch and naming, save_mpileup, and plain-directory Kraken2 DB handling.",
+    "test/check_engine_runs.py executes real oxo-flow with conda stripped and external tools stubbed over 20 scenario groups, including custom-reference staging, barcode gates, dedup/trim routing plans, Freyja empty/no-barcode-overlap fail-closed and all-PASS-FALSE run cases and consensus_caller=ivar zero-variant downstream routing.",
+    "test/test_audit_p1_remediation.py adds 35 executed shell tests plus mutation self-tests for staging, routing/dedup, barcode/guppyplex thresholds, snpEff GFF3/GTF dispatch and naming, save_mpileup, plain-directory Kraken2 DB handling, and Freyja fixture schema/guard checks.",
     "test/check_plans.sh asserts default and branch plans (custom/gzip references, skip_ivar_trim reachability, skip_markduplicates routing, save_mpileup, nanopore barcode filters).",
     "test/test_branch_truth_table.py evaluates all static when gates over 56 config scenarios with an independent intended-gating model; every gated rule is observed both true and false."
   ],
@@ -429,11 +429,11 @@
     "Default config/profile evaluation: illumina default + raw_nanopore fastq_dir is host profile choice; fastq_dir is inert on illumina and repo defaults match shipped Illumina fixtures; no repo default change and no host profile change.",
     "Audit P1-1: configured fasta/gff/primer_bed are staged (or gunzipped) to canonical reference paths; every consumer reads the staged canonical files; fixture defaults moved under reference/fixtures/.",
     "Audit P2-1/P2-2: pre-MarkDuplicates and analysis BAM routing rules keep downstream reachable under skip_ivar_trim=true and feed the MarkDuplicates BAM downstream when skip_markduplicates=false.",
-    "Audit P2-3/P2-4/P2-5: strict barcode count > min_barcode_reads gate before guppyplex and real guppyplex_qc table; snpEff GFF3/GTF dispatch with basename DB naming; Freyja zero-PASS rules fail closed and publish upstream boot names/PDFs.",
+    "Audit P2-3/P2-4/P2-5: strict barcode count > min_barcode_reads gate before guppyplex and real guppyplex_qc table; snpEff GFF3/GTF dispatch with basename DB naming; Freyja rules fail closed on empty/non-numeric variant rows and CSV barcode non-overlap (all-PASS-FALSE rows still run), validate real demix/boot output shapes, and publish upstream boot names/PDFs.",
     "Audit P3-1/P3-2/P3-3/P3-4/P3-5/P3-7/P3-8: Illumina mosdepth upstream names and per-sample coverage outputs without sentinel TSV/PDF; consensus_caller=ivar zero-variant downstream routing; resource alignment; save_mpileup rules for both callers; plain-directory Kraken2 DB; PycoQC HTML+JSON, Freyja boot and mosdepth output alignment; README env-pin/resource/output/unported-parameter fidelity tables.",
     "Audit P1-1: configured fasta/gff/primer_bed are staged (or gunzipped) to canonical reference paths; every consumer reads the staged canonical files; fixture defaults moved under reference/fixtures/.",
     "Audit P2-1/P2-2: pre-MarkDuplicates and analysis BAM routing rules keep downstream reachable under skip_ivar_trim=true and feed the MarkDuplicates BAM downstream when skip_markduplicates=false.",
-    "Audit P2-3/P2-4/P2-5: strict barcode count > min_barcode_reads gate before guppyplex and real guppyplex_qc table; snpEff GFF3/GTF dispatch with basename DB naming; Freyja zero-PASS rules fail closed and publish upstream boot names/PDFs.",
+    "Audit P2-3/P2-4/P2-5: strict barcode count > min_barcode_reads gate before guppyplex and real guppyplex_qc table; snpEff GFF3/GTF dispatch with basename DB naming; Freyja rules fail closed on empty/non-numeric variant rows and CSV barcode non-overlap (all-PASS-FALSE rows still run), validate real demix/boot output shapes, and publish upstream boot names/PDFs.",
     "Audit P3-1/P3-2/P3-3/P3-4/P3-5/P3-7/P3-8: Illumina mosdepth upstream names and per-sample coverage outputs without sentinel TSV/PDF; consensus_caller=ivar zero-variant downstream routing; resource alignment; save_mpileup rules for both callers; plain-directory Kraken2 DB; PycoQC HTML+JSON, Freyja boot and mosdepth output alignment; README env-pin/resource/output/unported-parameter fidelity tables."
   ],
   "rules": [

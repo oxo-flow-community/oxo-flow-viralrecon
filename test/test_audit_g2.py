@@ -24,15 +24,32 @@ if os.environ.get("STUB_FREYJA_FAIL") == "1":
     sys.exit(2)
 def opt(name):
     return args[args.index(name) + 1] if name in args else None
+malformed = os.environ.get("STUB_FREYJA_MALFORMED") == "1"
 if args and args[0] == "demix":
     out = opt("--output")
     os.makedirs(os.path.dirname(out), exist_ok=True)
-    open(out, "w").write("lineage\tabundance\nB.1\t1.0\n")
+    if malformed:
+        open(out, "w").write("lineage\tabundance\nB.1\t1.0\n")
+    else:
+        # Freyja 2.0.1 demix TSV: index header line + summarized/lineages/
+        # abundances/resid/coverage rows.
+        open(out, "w").write(
+            "\t%s\n"
+            "summarized\t[('B.1', 1.0)]\n"
+            "lineages\tB.1\n"
+            "abundances\t1.00000000\n"
+            "resid\t0.0\n"
+            "coverage\t100.0\n" % args[-2])
 elif args and args[0] == "boot":
     base = opt("--output_base")
     os.makedirs(os.path.dirname(base), exist_ok=True)
-    open(base + "_lineages.csv", "w").write("lineage,abundance\nB.1,1.0\n")
-    open(base + "_summarized.csv", "w").write("lineage,abundance\nB.1,1.0\n")
+    if malformed:
+        csv = "lineage,abundance\nB.1,1.0\n"
+    else:
+        # Freyja 2.0.1 boot CSVs: empty leading header cell + quantile rows.
+        csv = ",B.1\n0.025,1.0\n0.5,1.0\n0.975,1.0\n"
+    open(base + "_lineages.csv", "w").write(csv)
+    open(base + "_summarized.csv", "w").write(csv)
     pdf = "%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n"
     open(base + "_lineages.pdf", "w").write(pdf)
     open(base + "_summarized.pdf", "w").write(pdf)
@@ -210,21 +227,32 @@ class FreyjaAuditTests(G2Base):
         "ALT_QUAL\tALT_FREQ\tTOTAL_DP\tPVAL\tPASS\tGFF_FEATURE\tREF_CODON\t"
         "REF_AA\tALT_CODON\tALT_AA\tPOS_AA"
     )
+    # Real iVar rows carry numeric POS/ALT_FREQ and a PASS flag; Freyja reads
+    # ALT_FREQ of every row and ignores PASS. Mutation keys are REF+POS+ALT.
+    PASS_ROW = ("NC_045512.2\t5941\tG\tT\t27\t9\t34\t2\t1\t36\t0.0740741\t"
+                "29\t0.01\tTRUE\tNA\tNA\tNA\tNA\tNA\tNA")
+    FAIL_ROW = ("NC_045512.2\t241\tC\tT\t27\t9\t34\t1\t0\t36\t0.0357143\t"
+                "28\t0.5\tFALSE\tNA\tNA\tNA\tNA\tNA\tNA")
+    ALL_RULES = ("freyja_demix", "freyja_boot", "freyja_demix_updated",
+                 "freyja_boot_updated")
 
     def _setup(self, wd):
         self.markers = wd.root / "markers"
         self.markers.mkdir()
         wd.env["STUB_MARKER_DIR"] = str(self.markers)
-        row_pass = "\t".join(["x"] * 12 + ["0.01", "TRUE", "CDS", "AAA", "K", "ATA", "I", "5"])
-        row_fail = "\t".join(["x"] * 12 + ["0.99", "FALSE", "CDS", "AAA", "K", "ATA", "I", "5"])
         wd.write("variants/freyja/variants/S1.variants.tsv",
-                 self.HEADER + "\n" + row_pass + "\n" + row_fail + "\n")
+                 self.HEADER + "\n" + self.PASS_ROW + "\n" + self.FAIL_ROW + "\n")
         wd.write("variants/freyja/variants/S1.depth.tsv", "depth\n1\n")
+        wd.write("reference/freyja_barcodes.csv",
+                 ",G5941T,T326C\nB.1.1.7,1.0,0.0\n")
+        wd.write("reference/freyja_lineages.json",
+                 '[{"name": "B.1.1.7", "pango_descendants": ["B.1.1.7"], '
+                 '"who_name": "Alpha"}]\n')
         wd.write("reference/freyja_db/usher_barcodes.feather", "x")
         wd.write("reference/freyja_db/curated_lineages.json", "{}\n")
 
-    def test_pass_column_14_drives_all_four_rules(self):
-        for rule in ("freyja_demix", "freyja_boot", "freyja_demix_updated", "freyja_boot_updated"):
+    def test_usable_variant_rows_run_all_four_rules(self):
+        for rule in self.ALL_RULES:
             with self.subTest(rule=rule):
                 wd = self.new_wd(("freyja", FREYJA_STUB))
                 self._setup(wd)
@@ -234,9 +262,17 @@ class FreyjaAuditTests(G2Base):
                               (self.markers / "freyja").read_text())
                 for out in outputs:
                     self.assertTrue((wd.root / out).exists(), out)
-                self.assertGreater((wd.root / outputs[0]).stat().st_size, 0)
-                if "boot" in rule:
+                    self.assertGreater((wd.root / out).stat().st_size, 0)
+                if "demix" in rule:
+                    body = wd.read(outputs[0])
+                    self.assertIn("lineages\tB.1\n", body)
+                    self.assertIn("abundances\t1.00000000\n", body)
+                else:
                     self.assertEqual(len(outputs), 4)
+                    for csv in outputs[:2]:
+                        body = wd.read(csv)
+                        self.assertTrue(body.startswith(",B.1\n"), body)
+                        self.assertIn("\n0.5,1.0\n", body)
                     for pdf in outputs[2:]:
                         self.assertTrue(pdf.endswith(".pdf"), pdf)
                         self.assertTrue((wd.root / pdf).read_text().startswith("%PDF-"))
@@ -249,45 +285,123 @@ class FreyjaAuditTests(G2Base):
                 proc, _, outputs = wd.run_rule(rule)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 self.assertTrue(wd.exists(outputs[0]))
-                self.assertIn("lineage,abundance", wd.read(outputs[0]))
-                self.assertIn("lineage,abundance", wd.read(outputs[1]))
+                self.assertIn(",B.1", wd.read(outputs[0]))
+                self.assertIn(",B.1", wd.read(outputs[1]))
                 self.assertIn("--output_base", (self.markers / "freyja").read_text())
 
-    def test_mutation_old_pass_column_fails_closed_before_freyja(self):
-        for rule in ("freyja_demix", "freyja_boot", "freyja_demix_updated",
-                     "freyja_boot_updated"):
-            with self.subTest(rule=rule):
-                wd = self.new_wd(("freyja", FREYJA_STUB))
-                self._setup(wd)
-                shell, _, outputs, _ = wd.expand(rule)
-                mut = shell.replace('$14 == "TRUE"', '$13 == "TRUE"', 1)
-                self.assertNotEqual(mut, shell)
-                proc = run_custom_shell(wd, mut)
-                self.assertNotEqual(proc.returncode, 0,
-                                    "old column mutation accepted zero-PASS input")
-                self.assertFalse((self.markers / "freyja").exists(),
-                                 "old column mutation invoked Freyja")
-                for out in outputs:
-                    self.assertFalse(wd.exists(out), out)
-
-    def test_zero_pass_variants_fail_closed_all_four_rules(self):
-        for rule in ("freyja_demix", "freyja_boot", "freyja_demix_updated",
-                     "freyja_boot_updated"):
+    def test_all_false_pass_rows_are_processed(self):
+        # Live iVar output can have PASS=FALSE on every row; Freyja ignores
+        # PASS, so these samples must still run (regression for the bench
+        # failure where a PASS==TRUE gate rejected a real fixture).
+        fail_g5941t = self.PASS_ROW.replace("\tTRUE\t", "\tFALSE\t", 1)
+        self.assertIn("\tFALSE\t", fail_g5941t)
+        for rule in self.ALL_RULES:
             with self.subTest(rule=rule):
                 wd = self.new_wd(("freyja", FREYJA_STUB))
                 self._setup(wd)
                 wd.write("variants/freyja/variants/S1.variants.tsv",
-                         self.HEADER + "\n" +
-                         "\t".join(["x"] * 12 + ["0.99", "FALSE", "CDS", "AAA",
-                                                  "K", "ATA", "I", "5"]) + "\n")
-                shell, _, outputs, _ = wd.expand(rule)
+                         self.HEADER + "\n" + fail_g5941t + "\n" + self.FAIL_ROW + "\n")
+                proc, _, outputs = wd.run_rule(rule)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertIn("demix" if "demix" in rule else "boot",
+                              (self.markers / "freyja").read_text())
+                for out in outputs:
+                    self.assertTrue(wd.exists(out), out)
+
+    def test_zero_usable_rows_fail_closed_all_four_rules(self):
+        cases = {
+            "header_only": self.HEADER + "\n",
+            "nonnumeric_rows": (self.HEADER + "\n" +
+                                "\t".join(["x"] * 20) + "\n"),
+        }
+        for rule in self.ALL_RULES:
+            for label, tsv in cases.items():
+                with self.subTest(rule=rule, case=label):
+                    wd = self.new_wd(("freyja", FREYJA_STUB))
+                    self._setup(wd)
+                    wd.write("variants/freyja/variants/S1.variants.tsv", tsv)
+                    shell, _, outputs, _ = wd.expand(rule)
+                    for out in outputs:
+                        wd.write(out, "STALE\n")
+                    proc = run_custom_shell(wd, shell)
+                    self.assertNotEqual(proc.returncode, 0, (rule, label))
+                    self.assertFalse((self.markers / "freyja").exists(),
+                                     (rule, label))
+                    for out in outputs:
+                        self.assertFalse(wd.exists(out), (rule, label, out))
+
+    def test_no_barcode_overlap_fails_closed_csv_rules(self):
+        for rule in ("freyja_demix", "freyja_boot"):
+            with self.subTest(rule=rule):
+                wd = self.new_wd(("freyja", FREYJA_STUB))
+                self._setup(wd)
+                wd.write("reference/no_overlap_barcodes.csv",
+                         ",A100G,C999T\nB.1.1.7,1.0,0.0\n")
+                shell, _, outputs, _ = wd.expand(
+                    rule, config={"freyja_barcodes": "reference/no_overlap_barcodes.csv"})
                 for out in outputs:
                     wd.write(out, "STALE\n")
                 proc = run_custom_shell(wd, shell)
                 self.assertNotEqual(proc.returncode, 0, rule)
                 self.assertFalse((self.markers / "freyja").exists(), rule)
                 for out in outputs:
-                    self.assertFalse(wd.exists(out), out)
+                    self.assertFalse(wd.exists(out), (rule, out))
+
+    def test_malformed_demix_and_boot_outputs_fail_closed(self):
+        for rule in self.ALL_RULES:
+            with self.subTest(rule=rule):
+                wd = self.new_wd(("freyja", FREYJA_STUB))
+                self._setup(wd)
+                wd.env["STUB_FREYJA_MALFORMED"] = "1"
+                shell, _, outputs, _ = wd.expand(rule)
+                for out in outputs:
+                    wd.write(out, "STALE\n")
+                proc = run_custom_shell(wd, shell)
+                self.assertNotEqual(proc.returncode, 0, rule)
+                for out in outputs:
+                    self.assertFalse(wd.exists(out), (rule, out))
+
+    def test_mutation_data_row_and_overlap_guards_are_load_bearing(self):
+        for rule in self.ALL_RULES:
+            with self.subTest(rule=rule):
+                wd = self.new_wd(("freyja", FREYJA_STUB))
+                self._setup(wd)
+                wd.write("variants/freyja/variants/S1.variants.tsv",
+                         self.HEADER + "\n")
+                shell, _, outputs, _ = wd.expand(rule)
+                mut = shell.replace('if [ "$n_rows" -eq 0 ]; then',
+                                    'if false; then', 1)
+                self.assertNotEqual(mut, shell)
+                if "updated" not in rule:
+                    mut2 = mut.replace('if [ "$n_match" -eq 0 ]; then',
+                                       'if false; then', 1)
+                    self.assertNotEqual(mut2, mut)
+                    mut = mut2
+                proc = run_custom_shell(wd, mut)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertTrue(self.markers.joinpath("freyja").exists())
+                for out in outputs:
+                    self.assertTrue(wd.exists(out), (rule, out))
+
+    def test_mutation_output_shape_guards_are_load_bearing(self):
+        for rule in self.ALL_RULES:
+            with self.subTest(rule=rule):
+                wd = self.new_wd(("freyja", FREYJA_STUB))
+                self._setup(wd)
+                wd.env["STUB_FREYJA_MALFORMED"] = "1"
+                shell, _, outputs, _ = wd.expand(rule)
+                if "demix" in rule:
+                    anchor = "END { exit !(!bad && nl > 0 && nab == nl) }"
+                    replacement = "END { exit 0 }"
+                else:
+                    anchor = "END { exit !(!bad && rows > 0) }"
+                    replacement = "END { exit 0 }"
+                mut = shell.replace(anchor, replacement, 1)
+                self.assertNotEqual(mut, shell)
+                proc = run_custom_shell(wd, mut)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                for out in outputs:
+                    self.assertTrue(wd.exists(out), (rule, out))
 
     def test_mutation_old_boot_filename_fails(self):
         wd = self.new_wd(("freyja", FREYJA_STUB))

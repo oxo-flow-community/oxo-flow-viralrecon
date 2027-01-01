@@ -2479,9 +2479,12 @@ input = [
 output = ["variants/freyja/demix/{sample}.tsv"]
 description = "Deconvolute the sample lineage mixture with Freyja (upstream FREYJA_DEMIX)"
 # Upstream FREYJA_DEMIX runs on every mapped sample (bam_variant_demix_boot_freyja
-# has no zero-variant filter); Freyja fails on an empty PASS mutation set, so
-# a 0-PASS sample fails closed here instead of emitting a header-only
-# success file. Scratch output is published atomically only after validation.
+# has no zero-variant filter), and Freyja ignores the iVar PASS column (it
+# reads ALT_FREQ of every variant row). A header-only/malformed TSV, or a CSV
+# barcode table whose mutation columns overlap no variant, makes Freyja return
+# rc=0 with a spurious 100% lineage call, so those inputs fail closed here.
+# Scratch output is validated (real lineages/abundances rows) and published
+# atomically only after validation.
 when = "!config.skip_variants && !config.skip_freyja && config.freyja_barcodes != '' && config.freyja_lineages != '' && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads))"
 depends_on = ["filter_bam_samtools_nanopore"]
 shell = """
@@ -2490,11 +2493,24 @@ mkdir -p variants/freyja/demix
 rm -f -- "{output[0]}"
 [ -s "{input[0]}" ] || { echo "freyja_demix: missing/empty variants TSV {input[0]}" 1>&2; exit 1; }
 [ -s "{input[1]}" ] || { echo "freyja_demix: missing/empty depth TSV {input[1]}" 1>&2; exit 1; }
-n_pass=$(awk -F"\t" 'NR > 1 && $14 == "TRUE" {n++} END {print n+0}' "{input[0]}")
-if [ "$n_pass" -eq 0 ]; then
-    echo "freyja_demix: 0 PASSing variants for {sample} — upstream FREYJA_DEMIX fails on an empty mutation set (no upstream zero-variant drop); failing closed" 1>&2
+# Freyja reads ALT_FREQ of every variant row and ignores PASS; fail closed
+# when the TSV has no usable data row (numeric POS and ALT_FREQ).
+n_rows=$(awk -F"\t" '$2 ~ /^[0-9]+$/ && $11 ~ /^[0-9]*[.]?[0-9]+([eE][+-]?[0-9]+)?$/ {n++} END {print n+0}' "{input[0]}")
+if [ "$n_rows" -eq 0 ]; then
+    echo "freyja_demix: no usable variant rows (numeric POS/ALT_FREQ) for {sample} — Freyja ignores the iVar PASS column and upstream has no zero-variant filter; failing closed" 1>&2
     exit 1
 fi
+case "{input[2]}" in
+  *.csv)
+    # Require at least one variant mutation (REF+POS+ALT, e.g. G5941T) to be a
+    # barcode column; an empty overlap yields a spurious Freyja lineage call.
+    n_match=$(awk -F"\t" -v bc="{input[2]}" 'BEGIN { getline hdr < bc; n = split(hdr, cols, ","); for (i = 2; i <= n; i++) { gsub(/[[:space:]]/, "", cols[i]); if (cols[i] != "") keep[cols[i]] = 1 } } $2 ~ /^[0-9]+$/ && $11 ~ /^[0-9]*[.]?[0-9]+([eE][+-]?[0-9]+)?$/ { if (($3 $2 $4) in keep) m = 1 } END { print m+0 }' "{input[0]}")
+    if [ "$n_match" -eq 0 ]; then
+        echo "freyja_demix: no variant matches a barcode mutation for {sample} — empty barcode overlap would give a spurious Freyja lineage call; failing closed" 1>&2
+        exit 1
+    fi
+    ;;
+esac
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/freyja_demix_{sample}.XXXXXX")
 cleanup_scratch() { rm -rf -- "$tmp"; }
 trap cleanup_scratch EXIT
@@ -2509,7 +2525,14 @@ freyja \\
     "{input[0]}" \\
     "{input[1]}"
 [ -s "$tmp/{sample}.tsv" ] || { echo "freyja_demix: freyja demix produced no output for {sample}" 1>&2; exit 1; }
-awk -F'\t' 'NR == 1 && NF >= 2 {ok=1} END {exit !ok}' "$tmp/{sample}.tsv" || { echo "freyja_demix: malformed freyja demix output for {sample}" 1>&2; exit 1; }
+awk -F"\t" '
+    $1 == "lineages" { nl = ($2 == "" ? 0 : split($2, a, " ")) }
+    $1 == "abundances" {
+        nab = ($2 == "" ? 0 : split($2, b, " "))
+        for (i = 1; i <= nab; i++) if (b[i] !~ /^-?[0-9]*[.]?[0-9]+([eE][+-]?[0-9]+)?$/) bad = 1
+    }
+    END { exit !(!bad && nl > 0 && nab == nl) }
+' "$tmp/{sample}.tsv" || { echo "freyja_demix: malformed freyja demix output for {sample} (expected matching non-empty lineages/abundances rows)" 1>&2; exit 1; }
 mv -- "$tmp/{sample}.tsv" "{output[0]}"
 """
 
@@ -2539,9 +2562,12 @@ description = "Bootstrap the lineage assignment with Freyja (upstream FREYJA_BOO
 # Upstream FREYJA_BOOT (freyja 2.0.1) writes {sample}_lineages.csv,
 # {sample}_summarized.csv and, with --boxplot pdf, {sample}_lineages.pdf /
 # {sample}_summarized.pdf; all four are declared and published here
-# (upstream publishDir pattern *.{tsv,csv,pdf}). A 0-PASS sample fails closed
-# (upstream has no zero-variant drop and Freyja raises on the empty mutation
-# set). Outputs are written in private scratch, validated, then moved.
+# (upstream publishDir pattern *.{tsv,csv,pdf}). Freyja ignores the iVar PASS
+# column (it reads ALT_FREQ of every variant row) and upstream has no
+# zero-variant filter; a header-only/malformed TSV or a CSV barcode table
+# overlapping no variant yields rc=0 with a spurious lineage call, so those
+# inputs fail closed here. Outputs are written in private scratch, validated
+# (upstream quantile CSV shape and PDF header/EOF), then moved.
 when = "!config.skip_variants && !config.skip_freyja && !config.skip_freyja_boot && config.freyja_barcodes != '' && config.freyja_lineages != '' && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads))"
 depends_on = ["filter_bam_samtools_nanopore"]
 shell = """
@@ -2553,11 +2579,24 @@ rm -f -- "{output[0]}" "{output[1]}" "{output[2]}" "{output[3]}"
 rm -f -- "variants/freyja/bootstrap/{sample}_lineages.csv" "variants/freyja/bootstrap/{sample}_summarized.csv" "variants/freyja/bootstrap/{sample}.lineages.pdf" "variants/freyja/bootstrap/{sample}.summarized.pdf" "variants/freyja/bootstrap/{sample}.boot_lineages.csv" "variants/freyja/bootstrap/{sample}.boot_summarized.csv" "variants/freyja/bootstrap/{sample}.boot_lineages.pdf" "variants/freyja/bootstrap/{sample}.boot_summarized.pdf"
 [ -s "{input[0]}" ] || { echo "freyja_boot: missing/empty variants TSV {input[0]}" 1>&2; exit 1; }
 [ -s "{input[1]}" ] || { echo "freyja_boot: missing/empty depth TSV {input[1]}" 1>&2; exit 1; }
-n_pass=$(awk -F"\t" 'NR > 1 && $14 == "TRUE" {n++} END {print n+0}' "{input[0]}")
-if [ "$n_pass" -eq 0 ]; then
-    echo "freyja_boot: 0 PASSing variants for {sample} — upstream FREYJA_BOOT fails on an empty mutation set (no upstream zero-variant drop); failing closed" 1>&2
+# Freyja reads ALT_FREQ of every variant row and ignores PASS; fail closed
+# when the TSV has no usable data row (numeric POS and ALT_FREQ).
+n_rows=$(awk -F"\t" '$2 ~ /^[0-9]+$/ && $11 ~ /^[0-9]*[.]?[0-9]+([eE][+-]?[0-9]+)?$/ {n++} END {print n+0}' "{input[0]}")
+if [ "$n_rows" -eq 0 ]; then
+    echo "freyja_boot: no usable variant rows (numeric POS/ALT_FREQ) for {sample} — Freyja ignores the iVar PASS column and upstream has no zero-variant filter; failing closed" 1>&2
     exit 1
 fi
+case "{input[2]}" in
+  *.csv)
+    # Require at least one variant mutation (REF+POS+ALT, e.g. G5941T) to be a
+    # barcode column; an empty overlap yields a spurious Freyja lineage call.
+    n_match=$(awk -F"\t" -v bc="{input[2]}" 'BEGIN { getline hdr < bc; n = split(hdr, cols, ","); for (i = 2; i <= n; i++) { gsub(/[[:space:]]/, "", cols[i]); if (cols[i] != "") keep[cols[i]] = 1 } } $2 ~ /^[0-9]+$/ && $11 ~ /^[0-9]*[.]?[0-9]+([eE][+-]?[0-9]+)?$/ { if (($3 $2 $4) in keep) m = 1 } END { print m+0 }' "{input[0]}")
+    if [ "$n_match" -eq 0 ]; then
+        echo "freyja_boot: no variant matches a barcode mutation for {sample} — empty barcode overlap would give a spurious Freyja lineage call; failing closed" 1>&2
+        exit 1
+    fi
+    ;;
+esac
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/freyja_boot_{sample}.XXXXXX")
 cleanup_scratch() { rm -rf -- "$tmp"; }
 trap cleanup_scratch EXIT
@@ -2575,7 +2614,7 @@ freyja \\
     "{input[1]}"
 for csv in "$tmp/{sample}_lineages.csv" "$tmp/{sample}_summarized.csv"; do
     [ -s "$csv" ] || { echo "freyja_boot: freyja boot produced no $(basename "$csv") for {sample}" 1>&2; exit 1; }
-    awk -F, 'NR == 1 && NF >= 1 {ok=1} END {exit !ok}' "$csv" || { echo "freyja_boot: malformed $(basename "$csv") for {sample}" 1>&2; exit 1; }
+    awk -F, 'NR == 1 { ncol = NF; if ($1 != "" || NF < 2) bad = 1 } NR > 1 { if (NF != ncol || $1 !~ /^[0-9]*[.]?[0-9]+$/) bad = 1; for (i = 2; i <= NF; i++) if ($i !~ /^-?[0-9]*[.]?[0-9]+([eE][+-]?[0-9]+)?$/) bad = 1; rows++ } END { exit !(!bad && rows > 0) }' "$csv" || { echo "freyja_boot: malformed $(basename "$csv") for {sample} (expected quantile rows with numeric columns)" 1>&2; exit 1; }
 done
 for pdf in "$tmp/{sample}_lineages.pdf" "$tmp/{sample}_summarized.pdf"; do
     [ -s "$pdf" ] || { echo "freyja_boot: freyja boot produced no $(basename "$pdf") for {sample}" 1>&2; exit 1; }
@@ -2651,9 +2690,13 @@ input = [
 output = ["variants/freyja/demix/{sample}.tsv"]
 description = "Deconvolute the sample lineage mixture with the downloaded Freyja DB (upstream FREYJA_DEMIX after FREYJA_UPDATE)"
 # Upstream FREYJA_DEMIX runs on every mapped sample (bam_variant_demix_boot_freyja
-# has no zero-variant filter); Freyja fails on an empty PASS mutation set, so
-# a 0-PASS sample fails closed here instead of emitting a header-only
-# success file. Scratch output is published atomically only after validation.
+# has no zero-variant filter), and Freyja ignores the iVar PASS column (it
+# reads ALT_FREQ of every variant row). A header-only/malformed TSV makes
+# Freyja return rc=0 with a spurious 100% lineage call, so those inputs fail
+# closed here. The downloaded barcode table is a binary feather database (no
+# plain-text header to cross-check), so this path guards usable variant rows
+# plus real demix output rows; the CSV path additionally guards barcode
+# overlap. Scratch output is validated and published atomically.
 when = "!config.skip_variants && !config.skip_freyja && (config.freyja_barcodes == '' || config.freyja_lineages == '') && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads))"
 depends_on = ["freyja_update", "filter_bam_samtools_nanopore"]
 shell = """
@@ -2662,11 +2705,24 @@ mkdir -p variants/freyja/demix
 rm -f -- "{output[0]}"
 [ -s "{input[0]}" ] || { echo "freyja_demix_updated: missing/empty variants TSV {input[0]}" 1>&2; exit 1; }
 [ -s "{input[1]}" ] || { echo "freyja_demix_updated: missing/empty depth TSV {input[1]}" 1>&2; exit 1; }
-n_pass=$(awk -F"\t" 'NR > 1 && $14 == "TRUE" {n++} END {print n+0}' "{input[0]}")
-if [ "$n_pass" -eq 0 ]; then
-    echo "freyja_demix_updated: 0 PASSing variants for {sample} — upstream FREYJA_DEMIX fails on an empty mutation set (no upstream zero-variant drop); failing closed" 1>&2
+# Freyja reads ALT_FREQ of every variant row and ignores PASS; fail closed
+# when the TSV has no usable data row (numeric POS and ALT_FREQ).
+n_rows=$(awk -F"\t" '$2 ~ /^[0-9]+$/ && $11 ~ /^[0-9]*[.]?[0-9]+([eE][+-]?[0-9]+)?$/ {n++} END {print n+0}' "{input[0]}")
+if [ "$n_rows" -eq 0 ]; then
+    echo "freyja_demix_updated: no usable variant rows (numeric POS/ALT_FREQ) for {sample} — Freyja ignores the iVar PASS column and upstream has no zero-variant filter; failing closed" 1>&2
     exit 1
 fi
+case "{input[2]}" in
+  *.csv)
+    # Require at least one variant mutation (REF+POS+ALT, e.g. G5941T) to be a
+    # barcode column; an empty overlap yields a spurious Freyja lineage call.
+    n_match=$(awk -F"\t" -v bc="{input[2]}" 'BEGIN { getline hdr < bc; n = split(hdr, cols, ","); for (i = 2; i <= n; i++) { gsub(/[[:space:]]/, "", cols[i]); if (cols[i] != "") keep[cols[i]] = 1 } } $2 ~ /^[0-9]+$/ && $11 ~ /^[0-9]*[.]?[0-9]+([eE][+-]?[0-9]+)?$/ { if (($3 $2 $4) in keep) m = 1 } END { print m+0 }' "{input[0]}")
+    if [ "$n_match" -eq 0 ]; then
+        echo "freyja_demix_updated: no variant matches a barcode mutation for {sample} — empty barcode overlap would give a spurious Freyja lineage call; failing closed" 1>&2
+        exit 1
+    fi
+    ;;
+esac
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/freyja_demix_updated_{sample}.XXXXXX")
 cleanup_scratch() { rm -rf -- "$tmp"; }
 trap cleanup_scratch EXIT
@@ -2681,7 +2737,14 @@ freyja \\
     "{input[0]}" \\
     "{input[1]}"
 [ -s "$tmp/{sample}.tsv" ] || { echo "freyja_demix_updated: freyja demix produced no output for {sample}" 1>&2; exit 1; }
-awk -F'\t' 'NR == 1 && NF >= 2 {ok=1} END {exit !ok}' "$tmp/{sample}.tsv" || { echo "freyja_demix_updated: malformed freyja demix output for {sample}" 1>&2; exit 1; }
+awk -F"\t" '
+    $1 == "lineages" { nl = ($2 == "" ? 0 : split($2, a, " ")) }
+    $1 == "abundances" {
+        nab = ($2 == "" ? 0 : split($2, b, " "))
+        for (i = 1; i <= nab; i++) if (b[i] !~ /^-?[0-9]*[.]?[0-9]+([eE][+-]?[0-9]+)?$/) bad = 1
+    }
+    END { exit !(!bad && nl > 0 && nab == nl) }
+' "$tmp/{sample}.tsv" || { echo "freyja_demix_updated: malformed freyja demix output for {sample} (expected matching non-empty lineages/abundances rows)" 1>&2; exit 1; }
 mv -- "$tmp/{sample}.tsv" "{output[0]}"
 """
 
@@ -2711,9 +2774,14 @@ description = "Bootstrap the lineage assignment with the downloaded Freyja DB (u
 # Upstream FREYJA_BOOT (freyja 2.0.1) writes {sample}_lineages.csv,
 # {sample}_summarized.csv and, with --boxplot pdf, {sample}_lineages.pdf /
 # {sample}_summarized.pdf; all four are declared and published here
-# (upstream publishDir pattern *.{tsv,csv,pdf}). A 0-PASS sample fails closed
-# (upstream has no zero-variant drop and Freyja raises on the empty mutation
-# set). Outputs are written in private scratch, validated, then moved.
+# (upstream publishDir pattern *.{tsv,csv,pdf}). Freyja ignores the iVar PASS
+# column (it reads ALT_FREQ of every variant row) and upstream has no
+# zero-variant filter; a header-only/malformed TSV yields rc=0 with a spurious
+# lineage call, so it fails closed here. The downloaded barcode table is a
+# binary feather database (no plain-text header to cross-check), so this path
+# guards usable variant rows plus upstream quantile CSV shape and PDF
+# header/EOF; the CSV path additionally guards barcode overlap. Outputs are
+# written in private scratch, validated, then moved.
 when = "!config.skip_variants && !config.skip_freyja && !config.skip_freyja_boot && (config.freyja_barcodes == '' || config.freyja_lineages == '') && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads))"
 depends_on = ["freyja_update", "filter_bam_samtools_nanopore"]
 shell = """
@@ -2725,11 +2793,24 @@ rm -f -- "{output[0]}" "{output[1]}" "{output[2]}" "{output[3]}"
 rm -f -- "variants/freyja/bootstrap/{sample}_lineages.csv" "variants/freyja/bootstrap/{sample}_summarized.csv" "variants/freyja/bootstrap/{sample}.lineages.pdf" "variants/freyja/bootstrap/{sample}.summarized.pdf" "variants/freyja/bootstrap/{sample}.boot_lineages.csv" "variants/freyja/bootstrap/{sample}.boot_summarized.csv" "variants/freyja/bootstrap/{sample}.boot_lineages.pdf" "variants/freyja/bootstrap/{sample}.boot_summarized.pdf"
 [ -s "{input[0]}" ] || { echo "freyja_boot_updated: missing/empty variants TSV {input[0]}" 1>&2; exit 1; }
 [ -s "{input[1]}" ] || { echo "freyja_boot_updated: missing/empty depth TSV {input[1]}" 1>&2; exit 1; }
-n_pass=$(awk -F"\t" 'NR > 1 && $14 == "TRUE" {n++} END {print n+0}' "{input[0]}")
-if [ "$n_pass" -eq 0 ]; then
-    echo "freyja_boot_updated: 0 PASSing variants for {sample} — upstream FREYJA_BOOT fails on an empty mutation set (no upstream zero-variant drop); failing closed" 1>&2
+# Freyja reads ALT_FREQ of every variant row and ignores PASS; fail closed
+# when the TSV has no usable data row (numeric POS and ALT_FREQ).
+n_rows=$(awk -F"\t" '$2 ~ /^[0-9]+$/ && $11 ~ /^[0-9]*[.]?[0-9]+([eE][+-]?[0-9]+)?$/ {n++} END {print n+0}' "{input[0]}")
+if [ "$n_rows" -eq 0 ]; then
+    echo "freyja_boot_updated: no usable variant rows (numeric POS/ALT_FREQ) for {sample} — Freyja ignores the iVar PASS column and upstream has no zero-variant filter; failing closed" 1>&2
     exit 1
 fi
+case "{input[2]}" in
+  *.csv)
+    # Require at least one variant mutation (REF+POS+ALT, e.g. G5941T) to be a
+    # barcode column; an empty overlap yields a spurious Freyja lineage call.
+    n_match=$(awk -F"\t" -v bc="{input[2]}" 'BEGIN { getline hdr < bc; n = split(hdr, cols, ","); for (i = 2; i <= n; i++) { gsub(/[[:space:]]/, "", cols[i]); if (cols[i] != "") keep[cols[i]] = 1 } } $2 ~ /^[0-9]+$/ && $11 ~ /^[0-9]*[.]?[0-9]+([eE][+-]?[0-9]+)?$/ { if (($3 $2 $4) in keep) m = 1 } END { print m+0 }' "{input[0]}")
+    if [ "$n_match" -eq 0 ]; then
+        echo "freyja_boot_updated: no variant matches a barcode mutation for {sample} — empty barcode overlap would give a spurious Freyja lineage call; failing closed" 1>&2
+        exit 1
+    fi
+    ;;
+esac
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/freyja_boot_updated_{sample}.XXXXXX")
 cleanup_scratch() { rm -rf -- "$tmp"; }
 trap cleanup_scratch EXIT
@@ -2747,7 +2828,7 @@ freyja \\
     "{input[1]}"
 for csv in "$tmp/{sample}_lineages.csv" "$tmp/{sample}_summarized.csv"; do
     [ -s "$csv" ] || { echo "freyja_boot_updated: freyja boot produced no $(basename "$csv") for {sample}" 1>&2; exit 1; }
-    awk -F, 'NR == 1 && NF >= 1 {ok=1} END {exit !ok}' "$csv" || { echo "freyja_boot_updated: malformed $(basename "$csv") for {sample}" 1>&2; exit 1; }
+    awk -F, 'NR == 1 { ncol = NF; if ($1 != "" || NF < 2) bad = 1 } NR > 1 { if (NF != ncol || $1 !~ /^[0-9]*[.]?[0-9]+$/) bad = 1; for (i = 2; i <= NF; i++) if ($i !~ /^-?[0-9]*[.]?[0-9]+([eE][+-]?[0-9]+)?$/) bad = 1; rows++ } END { exit !(!bad && rows > 0) }' "$csv" || { echo "freyja_boot_updated: malformed $(basename "$csv") for {sample} (expected quantile rows with numeric columns)" 1>&2; exit 1; }
 done
 for pdf in "$tmp/{sample}_lineages.pdf" "$tmp/{sample}_summarized.pdf"; do
     [ -s "$pdf" ] || { echo "freyja_boot_updated: freyja boot produced no $(basename "$pdf") for {sample}" 1>&2; exit 1; }

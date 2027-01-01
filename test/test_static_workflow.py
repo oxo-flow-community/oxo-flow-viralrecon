@@ -319,12 +319,22 @@ class WorkflowStructureTests(unittest.TestCase):
             self.assertIn('[ -f "$flagstat" ] || continue', mq, name)
             self.assertNotIn('[ -n "{config.multiqc_title}" ] &&', mq, name)
 
-    def test_freyja_pass_column_and_boot_filenames(self):
+    def test_freyja_data_row_guard_and_boot_filenames(self):
         for name in ("freyja_demix", "freyja_boot", "freyja_demix_updated",
                      "freyja_boot_updated"):
             shell = RULES[name]["shell"]
-            self.assertIn('$14 == "TRUE"', shell, name)
+            self.assertIn("n_rows=", shell, name)
+            self.assertIn("$2 ~ /^[0-9]+$/", shell, name)
+            self.assertIn("$11 ~ /^[0-9]*[.]?[0-9]+([eE][+-]?[0-9]+)?$/", shell, name)
+            self.assertIn("no usable variant rows", shell, name)
+            # PASS is not the Freyja predicate (iVar emits PASS=FALSE rows and
+            # Freyja uses ALT_FREQ of every variant row).
+            self.assertNotIn('$14 == "TRUE"', shell, name)
             self.assertNotIn('$13 == "TRUE"', shell, name)
+            self.assertNotIn("n_pass", shell, name)
+            if "updated" not in name:
+                self.assertIn("n_match=", shell, name)
+                self.assertIn("no variant matches a barcode mutation", shell, name)
         for name in ("freyja_boot", "freyja_boot_updated"):
             shell = RULES[name]["shell"]
             outputs = RULES[name]["output"]

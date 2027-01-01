@@ -698,8 +698,46 @@ class StaticResourceAndOutputGuards(unittest.TestCase):
         shell = RULES["freyja_boot"]["shell"]
         self.assertIn("--boxplot pdf", shell)
         self.assertNotIn("upstream drops such samples", shell)
-        self.assertIn("n_pass", shell)
         self.assertIn("exit 1", shell)
+        for rule in ("freyja_demix", "freyja_boot",
+                     "freyja_demix_updated", "freyja_boot_updated"):
+            body = RULES[rule]["shell"]
+            self.assertIn("n_rows", body, rule)
+            self.assertIn("no usable variant rows", body, rule)
+            self.assertIn("exit 1", body, rule)
+            # PASS is not the Freyja input predicate: iVar emits PASS=FALSE for
+            # non-significant rows and Freyja uses ALT_FREQ of every row.
+            self.assertNotIn('$14 == "TRUE"', body, rule)
+            self.assertNotIn("n_pass", body, rule)
+            self.assertIn("ignores the iVar PASS column", body, rule)
+            if "updated" not in rule:
+                self.assertIn("n_match", body, rule)
+                self.assertIn("no variant matches a barcode mutation", body, rule)
+
+    def test_freyja_fixtures_use_real_usher_schema(self):
+        import csv
+        refs = Path(__file__).resolve().parent / "fixtures" / "refs"
+        with open(refs / "freyja_barcodes.csv", newline="") as fh:
+            rows = list(csv.reader(fh))
+        self.assertGreaterEqual(len(rows), 2)
+        header = rows[0]
+        self.assertEqual(header[0], "")
+        mutations = header[1:]
+        self.assertGreater(len(mutations), 0)
+        for mut in mutations:
+            self.assertRegex(mut, r"^[ACGT][0-9]+[ACGT]$")
+        for row in rows[1:]:
+            self.assertEqual(len(row), len(header))
+            self.assertNotEqual(row[0], "")
+            for value in row[1:]:
+                self.assertIn(float(value), (0.0, 1.0))
+        meta = json.loads((refs / "freyja_lineages.json").read_text())
+        self.assertIsInstance(meta, list)
+        known = {entry["name"] for entry in meta}
+        for entry in meta:
+            known.update(entry.get("pango_descendants", []))
+        for row in rows[1:]:
+            self.assertIn(row[0], known)
 
     def test_multiqc_inputs_exclude_nanopore_sentinel_artifacts(self):
         # Retained nanopore plot sentinels are clearly non-data markers; the
