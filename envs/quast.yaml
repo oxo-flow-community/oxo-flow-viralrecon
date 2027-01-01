@@ -1,5 +1,6 @@
-# Environment for QUAST (consensus and assembly branches) — pinned exactly to
-# the upstream nf-core/quast module.
+# Environment for QUAST (consensus and assembly branches) — based on the
+# upstream nf-core/quast module, with an added explicit python=3.10 pin
+# (upstream pins only quast=5.3.0; see README "Fidelity and deviations").
 #
 # python=3.10 is pinned explicitly: quast 5.3.0 imports distutils (removed in
 # Python 3.12), so its py312/py313 conda builds crash at startup

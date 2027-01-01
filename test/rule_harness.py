@@ -34,6 +34,15 @@ class RuleWorkdir:
         self.root.mkdir(parents=True, exist_ok=True)
         shutil.copytree(REPO / "scripts", self.root / "scripts")
         shutil.copytree(REPO / "reference", self.root / "reference")
+        # shipped reference fixtures live under reference/fixtures; seed the
+        # canonical work paths normally produced by the stage_fasta/gff/
+        # primer_bed rules so direct rule-shell tests start from a built
+        # reference tree.
+        for name in ("genome.fa", "genome.gff", "primers.bed"):
+            src = REPO / "reference" / "fixtures" / name
+            dst = self.root / "reference" / name
+            if src.is_file() and not dst.exists():
+                shutil.copy(src, dst)
         shutil.copytree(REPO / "test" / "fixtures", self.root / "test" / "fixtures")
         self.stub_dir = self.root / "stub_bin"
         self.stub_dir.mkdir(exist_ok=True)

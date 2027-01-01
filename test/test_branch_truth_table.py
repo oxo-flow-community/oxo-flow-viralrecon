@@ -61,6 +61,7 @@ DEFAULTS = {
     "skip_fastqc": False,
     "skip_fastp": False,
     "skip_ivar_trim": False,
+    "save_mpileup": False,
     "skip_markduplicates": True,
     "skip_picard_metrics": False,
     "skip_mosdepth": False,
@@ -80,6 +81,7 @@ DEFAULTS = {
     "kraken2_assembly_host_filter": True,
     "min_mapped_reads": 1000,
     "min_guppyplex_reads": 10,
+    "min_barcode_reads": 100,
 }
 
 
@@ -96,6 +98,9 @@ def expected_plan(c):
     sc = not c["skip_consensus"]
     out = {
         "prepare_genome": True,
+        "stage_fasta": not c["fasta_ends_gz"],
+        "stage_gff": not c["gff_ends_gz"],
+        "stage_primer_bed": not c["primer_bed_ends_gz"],
         "gunzip_fasta": c["fasta_ends_gz"],
         "gunzip_gff": c["gff_ends_gz"],
         "gunzip_primer_bed": c["primer_bed_ends_gz"],
@@ -124,6 +129,14 @@ def expected_plan(c):
         "ivar_trim": (sv and il and not c["skip_ivar_trim"] and amp),
         "bam_sort_index_trimmed": (
             sv and il and not c["skip_ivar_trim"] and amp),
+        "route_pre_markdup_trimmed": (
+            sv and il and not c["skip_ivar_trim"] and amp),
+        "route_pre_markdup_untrimmed": (
+            sv and il and (c["skip_ivar_trim"] or not amp)),
+        "route_analysis_markdup": (
+            sv and il and not c["skip_markduplicates"]),
+        "route_analysis_plain": (
+            sv and il and c["skip_markduplicates"]),
         "markduplicates": (
             sv and not c["skip_markduplicates"] and amp),
         "markduplicates_wgs": (
@@ -163,6 +176,12 @@ def expected_plan(c):
         "call_variants_bcftools": (
             sv and il and c["variant_caller"] == "bcftools" and amp),
         "call_variants_bcftools_wgs": sv and il and met,
+        "save_mpileup_ivar": (
+            sv and il and c["variant_caller"] == "ivar" and amp
+            and c.get("save_mpileup", False)),
+        "save_mpileup_bcftools": (
+            sv and il and c.get("save_mpileup", False)
+            and ((c["variant_caller"] == "bcftools" and amp) or met)),
         "ivar_to_vcf": (
             sv and il and c["variant_caller"] == "ivar" and amp),
         "sort_vcf": (
@@ -215,6 +234,8 @@ def expected_plan(c):
             il and amp and sa and not c["skip_cutadapt"]
             and not c["skip_fastqc"]),
         "barcode_qc_manifest": no,
+        "barcode_read_count": no,
+        "guppyplex_qc": no,
         "pycoqc": no and c["sequencing_summary"] != "" and not c["skip_pycoqc"],
         "artic_guppyplex": no,
         "kraken2_nanopore": no and not c["skip_kraken2"],
@@ -323,6 +344,11 @@ SCENARIOS = [
      {"skip_plasmidid": False, "assemblers": "minia"}),
     ("nanopore_sequencing_summary",
      {"platform": "nanopore", "sequencing_summary": "summary.txt"}),
+    ("save_mpileup_ivar_on", {"save_mpileup": True}),
+    ("save_mpileup_bcftools_on",
+     {"save_mpileup": True, "variant_caller": "bcftools"}),
+    ("save_mpileup_metagenomic_on",
+     {"save_mpileup": True, "protocol": "metagenomic"}),
 ]
 
 
@@ -411,7 +437,7 @@ class TruthTableBase(unittest.TestCase):
     def test_model_covers_every_rule_and_config_key(self):
         expected = expected_plan(dict(DEFAULTS))
         self.assertEqual(sorted(expected), sorted(RULES))
-        self.assertEqual(len(WORKFLOW["rules"]), 104)
+        self.assertEqual(len(WORKFLOW["rules"]), 115)
         referenced = set()
         for rule in WORKFLOW["rules"]:
             for key in re.findall(r"config\.(\w+)",

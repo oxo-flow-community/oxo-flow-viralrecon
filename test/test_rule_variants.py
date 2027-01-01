@@ -234,38 +234,37 @@ class CallVariantsIvarTests(RuleShellTestBase):
     def _setup(self):
         self.py_stub("samtools", SAMTOOLS_STUB)
         self.py_stub("ivar", IVAR_STUB)
-        self.write("variants/bowtie2/S1.ivar_trim.sorted.bam", "BAM")
+        self.write("variants/bowtie2/S1.analysis.sorted.bam", "BAM")
         self.write("reference/genome.fa", ">custom_contig\nACGTACGTAC\n")
         self.write("reference/genome.gff", "##gff-version 3\n")
         self.args_log = self.wd.root / "ivar_args.log"
         return {"STUB_ARGS_LOG": str(self.args_log)}
 
-    def test_save_mpileup_false_placeholder_and_tsv(self):
+    def test_save_mpileup_false_no_placeholder_and_tsv(self):
         env = self._setup()
         proc, _, outputs = self.assert_run_ok("call_variants_ivar", env_extra=env)
-        self.assertEqual(self.wd.read(outputs[1]), "")
+        self.assertEqual(len(outputs), 1)
         self.assertIn("REGION", self.wd.read(outputs[0]))
+        self.assertFalse(self.wd.exists("variants/ivar/S1.mpileup"))
         args = json.loads(self.args_log.read_text().splitlines()[-1])
         self.assertNotIn("|", args)
         self.assertNotIn("tee", args)
 
-    def test_save_mpileup_true_tees_real_stream(self):
+    def test_save_mpileup_ivar_rule_writes_real_stream(self):
         env = self._setup()
         proc, _, outputs = self.assert_run_ok(
-            "call_variants_ivar", config={"save_mpileup": True}, env_extra=env
+            "save_mpileup_ivar", config={"save_mpileup": True}, env_extra=env
         )
-        self.assertIn("custom\t100", self.wd.read(outputs[1]))
-        self.assertIn("REGION", self.wd.read(outputs[0]))
+        self.assertEqual(outputs, ["variants/ivar/S1.mpileup"])
+        self.assertIn("custom\t100", self.wd.read(outputs[0]))
 
     def test_failure_clears_stale_outputs(self):
         env = self._setup()
         env["STUB_SAMTOOLS_FAIL"] = "1"
         self.write("S1.tsv", "STALE_CWD_TSV")
         self.write("variants/ivar/S1.tsv", "STALE")
-        self.write("variants/ivar/S1.mpileup", "STALE")
         self.assert_run_fails("call_variants_ivar", env_extra=env)
         self.assert_no_path("variants/ivar/S1.tsv")
-        self.assert_no_path("variants/ivar/S1.mpileup")
 
 
 class BcftoolsVariantTests(RuleShellTestBase):
@@ -273,8 +272,8 @@ class BcftoolsVariantTests(RuleShellTestBase):
         self.py_stub("bcftools", BCFTOOLS_STUB)
         self.py_stub("tabix", TABIX_STUB)
         self.py_stub("bgzip", BGZIP_STUB)
-        self.write("variants/bowtie2/S1.ivar_trim.sorted.bam", "BAM")
-        self.write("variants/bowtie2/S1.sorted.bam", "BAM")
+        self.write("variants/bowtie2/S1.analysis.sorted.bam", "BAM")
+        self.write("variants/bowtie2/S1.analysis.sorted.bam.bai", "BAI")
         self.write("variants/ivar/S1.orig.vcf.gz", "ORIG")
         self.write("reference/genome.fa", ">custom_contig\nACGTACGTAC\n")
         self.args_log = self.wd.root / "bcf_args.log"
@@ -441,8 +440,8 @@ class ConsensusIvarTests(RuleShellTestBase):
     def _setup(self):
         self.py_stub("samtools", SAMTOOLS_STUB)
         self.py_stub("ivar", IVAR_STUB)
-        self.write("variants/bowtie2/S1.ivar_trim.sorted.bam", "BAM")
-        self.write("variants/bowtie2/S1.sorted.bam", "BAM")
+        self.write("variants/bowtie2/S1.analysis.sorted.bam", "BAM")
+        self.write("variants/bowtie2/S1.analysis.sorted.bam.bai", "BAI")
         self.write("reference/genome.fa", ">custom_contig\nACGTACGTAC\n")
         log = self.wd.root / "args.log"
         if log.exists():
@@ -489,8 +488,7 @@ class ConsensusIvarTests(RuleShellTestBase):
                 with self.subTest(rule=rule, case=case):
                     env, log = self._setup()
                     if case == "missing-bam":
-                        os.unlink(self.wd.root / "variants/bowtie2/S1.ivar_trim.sorted.bam")
-                        os.unlink(self.wd.root / "variants/bowtie2/S1.sorted.bam")
+                        os.unlink(self.wd.root / "variants/bowtie2/S1.analysis.sorted.bam")
                     elif case == "missing-ref":
                         os.unlink(self.wd.root / "reference/genome.fa")
                     else:

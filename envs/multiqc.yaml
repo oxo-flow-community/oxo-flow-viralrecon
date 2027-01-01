@@ -1,5 +1,7 @@
-# Environment for MULTIQC + multiqc_to_custom_csv.py — pinned exactly to the
-# upstream nf-core/multiqc module (pyyaml comes in as a multiqc dependency).
+# Environment for MULTIQC + multiqc_to_custom_csv.py — based on the upstream
+# nf-core/multiqc module, with documented runtime deviations (multiqc=1.21 vs
+# upstream 1.31: upstream viralrecon's multiqc_to_custom_csv.py reads aggregate
+# yaml names written by 1.21; see README "Fidelity and deviations").
 name: multiqc
 channels:
   - conda-forge

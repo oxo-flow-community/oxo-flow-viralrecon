@@ -1,5 +1,6 @@
-# Environment for PANGOLIN_RUN — pinned exactly to the upstream
-# nf-core/pangolin/run module.
+# Environment for PANGOLIN_RUN — based on the upstream nf-core/pangolin/run
+# module with an added explicit gofasta=1.2.3 pin (see README "Fidelity and
+# deviations").
 name: pangolin
 channels:
   - conda-forge

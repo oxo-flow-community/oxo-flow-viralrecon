@@ -1,6 +1,8 @@
 # Environment for SNPEFF_BUILD, SNPEFF_ANN (+bgzip/tabix) and
-# SNPSIFT_EXTRACTFIELDS — pinned exactly to the upstream local/snpeff and
-# local/snpsift modules; htslib from the upstream nf-core/tabix modules.
+# SNPSIFT_EXTRACTFIELDS — based on the upstream local/snpeff and local/snpsift
+# modules; htslib from the upstream nf-core/tabix modules, with documented
+# deviations (htslib 1.22 vs upstream 1.21, merged bcftools 1.22; see README
+# "Fidelity and deviations").
 name: snpeff
 channels:
   - conda-forge

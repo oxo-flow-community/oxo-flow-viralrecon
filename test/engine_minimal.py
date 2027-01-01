@@ -60,6 +60,11 @@ class MinimalRun:
         self.root.mkdir(parents=True, exist_ok=True)
         shutil.copytree(REPO / "scripts", self.root / "scripts")
         shutil.copytree(REPO / "reference", self.root / "reference")
+        for name in ("genome.fa", "genome.gff", "primers.bed"):
+            src = REPO / "reference" / "fixtures" / name
+            dst = self.root / "reference" / name
+            if src.is_file() and not dst.exists():
+                shutil.copy(src, dst)
         (self.root / "test/fixtures").mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / "test/fixtures/samplesheet_nanopore.tsv",
                     self.root / "test/fixtures/samplesheet_nanopore.tsv")

@@ -6,7 +6,7 @@
 [![upstream](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/oxo-flow-community/oxo-flow-community.github.io/status/badges/oxo-flow-viralrecon-upstream.json&cacheSeconds=300)](https://oxo-flow-community.github.io/status/)
 <!-- oxo-flow-badges:end -->
 
-> Official port of [`nf-core/viralrecon`](https://github.com/nf-core/viralrecon) @ `3.0.0` — same tool versions and equivalent analysis steps, invoked through oxo-flow. Part of the [oxo-flow-community catalog](https://oxo-flow-community.github.io/).
+> Official port of [`nf-core/viralrecon`](https://github.com/nf-core/viralrecon) @ `3.0.0` — the same analysis steps and command flags for the default path, invoked through oxo-flow, with tool-version, resource, output-layout and unported-parameter deviations enumerated under [Fidelity and deviations](#fidelity-and-deviations). Part of the [oxo-flow-community catalog](https://oxo-flow-community.github.io/).
 
 [![CI](https://github.com/oxo-flow-community/oxo-flow-viralrecon/actions/workflows/ci.yml/badge.svg)](https://github.com/oxo-flow-community/oxo-flow-viralrecon/actions/workflows/ci.yml)
 
@@ -58,18 +58,28 @@ cd oxo-flow-viralrecon
 ### 3. Requirements
 
 **(a) Reference data** — the workflow takes every reference as a local file;
-the files shipped in `reference/` and `test/fixtures/` are test fixtures, so
-replace them with real data before running:
+the files shipped in `reference/fixtures/` and `test/fixtures/` are test
+fixtures, so replace them with real data before running. The configured
+reference sources are the only reference inputs: `stage_fasta`, `stage_gff`
+and `stage_primer_bed` validate them and copy them to the canonical work
+paths (`reference/genome.fa`, `reference/genome.gff`,
+`reference/primers.bed`) consumed by every downstream rule; when the
+corresponding `*_ends_gz` flag is `true`, `gunzip_fasta`, `gunzip_gff` and
+`gunzip_primer_bed` decompress the configured `.gz` source to the same
+canonical paths instead. Passing `--arg fasta=... --arg gff=...
+--arg primer_bed=...` (or editing `[config]`) therefore changes every
+consumer; a custom reference never silently falls back to the shipped
+fixture.
 
-- reference genome FASTA (`config.fasta`, default `reference/genome.fa`) and
-  annotation GFF/GTF (`config.gff`, default `reference/genome.gff`) —
-  uncompressed, or set `fasta_ends_gz` / `gff_ends_gz` to `true` to run the
-  gunzip steps first
-- primer scheme BED (`config.primer_bed`, default `reference/primers.bed`) for
-  the amplicon protocol
-- Kraken2 host-removal database as a tar.gz (`config.kraken2_db`, default
-  `reference/kraken2_db.tar.gz`; the fixture is a stub — use a real database
-  for real data)
+- reference genome FASTA (`config.fasta`, default
+  `reference/fixtures/genome.fa`) and annotation GFF/GTF (`config.gff`,
+  default `reference/fixtures/genome.gff`) — uncompressed, or set
+  `fasta_ends_gz` / `gff_ends_gz` to `true` to gunzip the configured source
+- primer scheme BED (`config.primer_bed`, default
+  `reference/fixtures/primers.bed`) for the amplicon protocol
+- Kraken2 host-removal database as a tar.gz, or an already extracted plain
+  directory (`config.kraken2_db`, default `reference/kraken2_db.tar.gz`; the
+  fixture is a stub — use a real database for real data)
 - Pangolin data directory (`config.pango_database`) and Freyja barcodes /
   lineages files (`config.freyja_barcodes` / `config.freyja_lineages`; the
   fixture paths are placeholders for real runs)
@@ -85,14 +95,19 @@ replace them with real data before running:
   (`config.fastq_dir`) with sample→barcode mappings in the metadata table
   (see "Run on your own data")
 
-**(b) Compute** — resource labels map 1:1 to the upstream `withLabel` profiles
+**(b) Compute** — the unmerged rules use the upstream `withLabel` profiles
 (`process_single` 1c/6 GB, `process_low` 2c/12 GB, `process_medium` 6c/36 GB,
-`process_high` 12c/72 GB); the heaviest rules need up to **12 CPUs / 72 GB per
-rule**. The oxo-flow resource pool queues work rather than oversubscribing.
+`process_high` 12c/72 GB); merged rules combine several upstream processes
+into one rule request, and the resource consolidations/deviations are listed
+in the fidelity table below. The heaviest rules need up to **12 CPUs / 72 GB
+per rule**. The oxo-flow resource pool queues work rather than oversubscribing.
 
-**(c) Tool delivery / environments** — conda environments with pinned versions
-(`envs/*.yaml`, conda-forge + bioconda channels, exact channel-qualified pins
-mirroring the upstream module environment files). **Conda or mamba is
+**(c) Tool delivery / environments** — conda environments with pinned
+versions (`envs/*.yaml`, conda-forge + bioconda channels, channel-qualified
+exact pins). Pin closures and a few unavoidable runtime-version deviations
+from the upstream module environment files (for example MultiQC 1.21 and
+R 4.3.3) are listed in the fidelity table below; the main bioinformatics
+tools otherwise follow the upstream 3.0.0 module pins. **Conda or mamba is
 required**; no containers are used. `oxo-flow run` creates each
 content-addressed conda environment (`<name>-<hash8>`, hash of the YAML
 content) on first use and reuses it; no manual activation is required. Inspect
@@ -164,10 +179,15 @@ oxo-flow run -j 8 main.oxoflow --samples @samples.tsv \
     --arg nextclade_dataset=/data/nextclade_dataset
 ```
 
+The examples pass real reference/database paths and are staged into the
+canonical work paths, so every reference consumer uses the files above. A
+no-argument run (`oxo-flow run main.oxoflow --samples first:1`) still runs the
+shipped fixtures from `reference/fixtures/`.
+
 The examples keep the default `out_dir` (`results/`); pass `--arg out_dir=<dir>`
 to relocate the outputs of only the 5 rules that honor it (`fastqc_raw`,
-`fastqc_trim`, `fastqc_primers`, `multiqc`, `multiqc_nanopore`). The other 99
-rules ignore `out_dir`: 98 declare workflow-relative outputs under the engine
+`fastqc_trim`, `fastqc_primers`, `multiqc`, `multiqc_nanopore`). The other 110
+rules ignore `out_dir`: 109 declare workflow-relative outputs under the engine
 workdir (`fastp/`, `kraken2/`, `variants/`, `assembly/`, `reference/`,
 `fastq/`, `qc/`, `pycoqc/`, `nanoplot/`), and `freyja_update` writes under
 `freyja_db_name` (default `reference/freyja_db`).
@@ -175,9 +195,11 @@ workdir (`fastp/`, `kraken2/`, `variants/`, `assembly/`, `reference/`,
 Notes:
 
 - For gzip-compressed references add `--arg fasta_ends_gz=true` (and/or
-  `gff_ends_gz=true`, `primer_bed_ends_gz=true`); the gunzip steps write the
-  canonical `reference/genome.fa`, `reference/genome.gff` and
-  `reference/primers.bed` paths consumed downstream.
+  `gff_ends_gz=true`, `primer_bed_ends_gz=true`); the gunzip steps decompress
+  the configured `.gz` source to the canonical `reference/genome.fa`,
+  `reference/genome.gff` and `reference/primers.bed` paths consumed
+  downstream. Uncompressed configured references are copied there by
+  `stage_fasta`, `stage_gff` and `stage_primer_bed`.
 - Leaving `kraken2_db` empty enables the opt-in `kraken2_build` download;
   leaving `freyja_barcodes`/`freyja_lineages` empty enables `freyja_update`;
   leaving `pango_database` empty enables `pangolin_updatedata`.
@@ -257,7 +279,7 @@ commands can reference `{config.metadata_file}`; keep both in sync.
 | key | default | allowed / units / notes |
 |---|---|---|
 | `raw_dir` | "test/fixtures/raw" | directory; paired-end Illumina reads `<raw_dir>/<sample>_R1.fastq.gz` / `_R2.fastq.gz` |
-| `out_dir` | "results" | directory; output prefix for only the 5 rules that honor it (`fastqc_raw`, `fastqc_trim`, `fastqc_primers`, `multiqc`, `multiqc_nanopore`). The other 99 rules ignore it: 98 declare workflow-relative outputs under the engine workdir (`fastp/`, `kraken2/`, `variants/`, `assembly/`, `reference/`, ...) and `freyja_update` writes under `freyja_db_name` (default `reference/freyja_db`) |
+| `out_dir` | "results" | directory; output prefix for only the 5 rules that honor it (`fastqc_raw`, `fastqc_trim`, `fastqc_primers`, `multiqc`, `multiqc_nanopore`). The other 110 rules ignore it: 109 declare workflow-relative outputs under the engine workdir (`fastp/`, `kraken2/`, `variants/`, `assembly/`, `reference/`, ...) and `freyja_update` writes under `freyja_db_name` (default `reference/freyja_db`) |
 | `platform` | "illumina" | `illumina` (default) or `nanopore` |
 | `protocol` | "amplicon" | `amplicon` (default) or `metagenomic` (shotgun; derives `variant_caller=bcftools` automatically) |
 | `fastq_dir` | "test/fixtures/raw_nanopore" | directory; nanopore input root containing `<barcode>/reads.fastq.gz` (e.g. `barcode1/reads.fastq.gz`) |
@@ -265,8 +287,8 @@ commands can reference `{config.metadata_file}`; keep both in sync.
 | `metadata_file` | "test/fixtures/samplesheet_nanopore.tsv" | path; sample-to-barcode TSV (`sample<TAB>barcode`) for nanopore; mirrored from `[workflow] metadata_file` so shells can read it — update BOTH when changing the mapping |
 | `multiqc_title` | (empty) | string; passed to MultiQC `--title` when non-empty |
 | `primer_set_version` | 400 | int; ARTIC primer-set version; 1200 -> guppyplex 250-1500 bp, otherwise 400-700 bp |
-| `min_barcode_reads` | 100 | int; minimum reads per barcode directory (barcode-QC manifest failure threshold) |
-| `min_guppyplex_reads` | 10 | int; strict `>` gate on guppyplex reads (artic_minion and downstream nanopore consumers) |
+| `min_barcode_reads` | 100 | int; strict `>` gate on barcode directory read count before `artic_guppyplex` (low-read barcodes are excluded from guppyplex); barcode-QC manifest flags `< min_barcode_reads` |
+| `min_guppyplex_reads` | 10 | int; strict `>` gate on guppyplex output read count (artic_minion and downstream nanopore consumers); `guppyplex_qc` reports samples with `< min_guppyplex_reads` guppyplex reads |
 | `skip_pycoqc` | false | bool; skip PycoQC (nanopore) |
 | `skip_nanoplot` | false | bool; skip NanoPlot (nanopore) |
 | `artic_minion_model` | (empty) | string; artic minion `--model` (empty = default model) |
@@ -276,13 +298,13 @@ commands can reference `{config.metadata_file}`; keep both in sync.
 
 | key | default | allowed / units / notes |
 |---|---|---|
-| `fasta` | "reference/genome.fa" | path; reference genome FASTA (uncompressed unless `fasta_ends_gz=true`) |
-| `gff` | "reference/genome.gff" | path; annotation GFF/GTF (uncompressed unless `gff_ends_gz=true`) |
-| `primer_bed` | "reference/primers.bed" | path; amplicon primer-scheme BED (uncompressed unless `primer_bed_ends_gz=true`) |
-| `fasta_ends_gz` | false | bool; gunzip the FASTA first (output at `reference/genome.fa`) |
-| `gff_ends_gz` | false | bool; gunzip the GFF first (output at `reference/genome.gff`) |
-| `primer_bed_ends_gz` | false | bool; gunzip the primer BED first (output at `reference/primers.bed`) |
-| `kraken2_db` | "reference/kraken2_db.tar.gz" | path; Kraken2 database tar.gz used for host removal; empty leaves the DB to the opt-in `kraken2_build` download |
+| `fasta` | "reference/fixtures/genome.fa" | path; reference genome FASTA; staged/copied to `reference/genome.fa` by `stage_fasta` (or gunzipped by `gunzip_fasta` when `fasta_ends_gz=true`) and consumed from there |
+| `gff` | "reference/fixtures/genome.gff" | path; annotation GFF/GTF; staged to `reference/genome.gff` by `stage_gff` (or `gunzip_gff`); `build_snpeff_db` dispatches `.gtf`→`-gtf22`/`genes.gtf` and other extensions→`-gff3`/`genes.<ext>` with DB name from the FASTA basename |
+| `primer_bed` | "reference/fixtures/primers.bed" | path; amplicon primer-scheme BED; staged to `reference/primers.bed` by `stage_primer_bed` (or `gunzip_primer_bed`) |
+| `fasta_ends_gz` | false | bool; `gunzip_fasta` decompresses the configured FASTA to `reference/genome.fa` instead of `stage_fasta` |
+| `gff_ends_gz` | false | bool; `gunzip_gff` decompresses the configured GFF/GTF to `reference/genome.gff` instead of `stage_gff` |
+| `primer_bed_ends_gz` | false | bool; `gunzip_primer_bed` decompresses the configured primer BED to `reference/primers.bed` instead of `stage_primer_bed` |
+| `kraken2_db` | "reference/kraken2_db.tar.gz" | path; Kraken2 database tar.gz (extracted by `untar_kraken2_db`) or a plain directory (symlinked as `reference/kraken2_db`) used for host removal; empty leaves the DB to the opt-in `kraken2_build` download |
 | `kraken2_db_name` | "human" | string; library name downloaded by `kraken2_build` when `kraken2_db` is empty (`human`) |
 | `nextclade_dataset` | (empty) | path; pre-staged local Nextclade dataset directory copied into `reference/nextclade_db` (offline/air-gapped); empty downloads the pinned dataset (`nextclade dataset get`) |
 | `nextclade_dataset_name` | "sars-cov-2" | string; Nextclade dataset name (`sars-cov-2`) |
@@ -306,15 +328,15 @@ commands can reference `{config.metadata_file}`; keep both in sync.
 | `kraken2_assembly_host_filter` | true | bool; true (default) routes Kraken2-unclassified reads to assembly (`assembly_kraken2_reads`); false uses `assembly_fastq` |
 | `ivar_trim_noprimer` | false | bool; iVar `trim -e` (no primer-pair checking) |
 | `ivar_trim_offset` | (empty) | int; optional iVar `-x` primer offset (empty = unset) |
-| `save_mpileup` | false | bool; keep mpileup output (tee) |
+| `save_mpileup` | false | bool; when true emit the caller mpileup: `variants/ivar/{sample}.mpileup` for iVar (`save_mpileup_ivar`) or `variants/bcftools/{sample}.orig.mpileup.gz` for bcftools/metagenomic (`save_mpileup_bcftools`, produced by a second mpileup pass rather than a tee); when false neither file is created |
 | `save_unaligned` | false | bool; upstream publish-only flag; not ported as gates (documented no-op) |
 | `save_trimmed_fail` | false | bool; keep fastp failed-read outputs |
-| `filter_duplicates` | false | bool; enable duplicate filtering on the variant caller output |
+| `filter_duplicates` | false | bool; when `skip_markduplicates=false`, passed to Picard MarkDuplicates as `REMOVE_DUPLICATES`; the MarkDuplicates BAM then feeds all downstream variant/consensus/mosdepth/metrics/Freyja rules via `route_analysis_markdup` |
 | `skip_variants` | false | bool; skip variant calling |
 | `skip_picard_metrics` | false | bool |
-| `skip_markduplicates` | true | bool; default true |
+| `skip_markduplicates` | true | bool; default true; when false, `markduplicates`/`markduplicates_wgs` run and `route_analysis_markdup` feeds the MarkDuplicates BAM/BAI to all downstream analysis consumers (upstream `workflows/viralrecon.nf:403-411`); when true, `route_analysis_plain` forwards the pre-MarkDuplicates BAM |
 | `skip_mosdepth` | false | bool |
-| `skip_ivar_trim` | false | bool |
+| `skip_ivar_trim` | false | bool; when true `ivar_trim`/`bam_sort_index_trimmed` are skipped and `route_pre_markdup_untrimmed` feeds the untrimmed sorted BAM to `route_analysis_plain`/MarkDuplicates and every downstream rule (upstream `workflows/viralrecon.nf:385-400`) |
 | `skip_freyja` | false | bool |
 | `skip_freyja_boot` | false | bool |
 | `skip_consensus` | false | bool |
@@ -355,15 +377,20 @@ commands can reference `{config.metadata_file}`; keep both in sync.
 
 ## Outputs and QC
 
-Where outputs land depends on the rule. Only 5 of the 104 rules honor
+Where outputs land depends on the rule. Only 5 of the 115 rules honor
 `out_dir` (default `results/`): `fastqc_raw`, `fastqc_trim`,
-`fastqc_primers`, `multiqc` and `multiqc_nanopore`. The other 99 rules do not:
-98 declare workflow-relative outputs under the engine workdir (`fastp/`,
+`fastqc_primers`, `multiqc` and `multiqc_nanopore`. The other 110 rules do not:
+109 declare workflow-relative outputs under the engine workdir (`fastp/`,
 `fastq/`, `kraken2/`, `variants/`, `assembly/`, `reference/`, `qc/`,
 `pycoqc/`, `nanoplot/`), and `freyja_update` writes under `freyja_db_name`
-(default `reference/freyja_db`). This mirrors the upstream publishDir layout,
-but `--arg out_dir=<dir>` only relocates the FastQC and MultiQC outputs; the
-workdir-relative paths below are unaffected.
+(default `reference/freyja_db`). The layout follows the upstream 3.0.0
+`publishDir` names for the audited default-path outputs (including Illumina
+mosdepth, Freyja boot and PycoQC), but it is not a byte-for-byte mirror of
+every upstream `publishDir`: renamed and omitted upstream outputs, and the
+remaining nanopore path differences, are enumerated in
+[Fidelity and deviations](#fidelity-and-deviations). `--arg out_dir=<dir>`
+only relocates the FastQC and MultiQC outputs; the workdir-relative paths
+below are unaffected.
 
 Under `out_dir` (default `results/`):
 
@@ -379,16 +406,27 @@ results/                                  (or your out_dir value)
 Relative to the engine workdir (not `out_dir`):
 
 ```
-reference/                                genome/indexes/databases, primers, nextclade_db,
-                                          kraken2_db, snpeff_db, freyja_db (default)
+reference/                                staged canonical genome.fa/genome.gff/primers.bed,
+                                          genome indexes, genome.sizes, primers.fa,
+                                          nextclade_db, kraken2_db, snpeff_db,
+                                          snpeff.config, freyja_db (default)
 fastp/                                    fastp JSON/HTML/log per sample
 fastq/                                    nanopore per-sample FASTQs (guppyplex / variants routing)
 kraken2/                                  Kraken2 reports + host-filtered reads
-variants/bowtie2/                         BAMs, logs, picard_metrics, mosdepth/{genome,amplicon}
+variants/bowtie2/                         sorted / pre_markdup / markduplicates / analysis BAMs
+                                          and BAIs, logs, picard_metrics/,
+                                          samtools_stats/, mosdepth/_work/{genome,amplicon}/,
+                                          mosdepth/{genome,amplicon}/ (published coverage dirs)
 variants/freyja/{variants,demix,bootstrap}/
-variants/ivar/                            variant TSV/VCF, snpeff/, bcftools_stats/
+                                          demix {sample}.tsv; bootstrap {sample}_lineages.csv,
+                                          {sample}_summarized.csv, {sample}_lineages.pdf,
+                                          {sample}_summarized.pdf
+variants/ivar/                            variant TSV/VCF, {sample}.mpileup when save_mpileup,
+                                          snpeff/, bcftools_stats/
 variants/ivar/consensus/bcftools/         filtered VCF, consensus FASTA, quast.consensus,
                                           pangolin/, nextclade/, base_qc/
+variants/bcftools/                        {sample}.orig.mpileup.gz when save_mpileup
+variants/bcftools_stats/                  bcftools stats (bcftools/metagenomic/nanopore)
 variants/ivar/variants_long_table.csv
 assembly/reads/                           canonical assembly input reads (fastp or Kraken2 route)
 assembly/cutadapt/                        primer-trimmed reads, adapters.sub.fa, logs
@@ -398,10 +436,22 @@ assembly/unicycler/                       scaffolds/gfa (gzipped), bandage/, bla
                                           quast.unicycler/, abacas/, plasmidid/
 assembly/minia/                           contigs/unitigs/h5, blastn/, quast.minia/,
                                           abacas/, plasmidid/
-qc/                                       nanopore barcode/guppyplex fail TSVs
-pycoqc/                                   PycoQC JSON (when sequencing_summary is set)
-nanoplot/{sample}/                        NanoPlot per-sample outputs
+qc/                                       nanopore barcode/guppyplex fail TSVs;
+                                          qc/barcode_reads/{sample}.count.txt
+pycoqc/                                   pycoqc.html and pycoqc.json (when sequencing_summary is set)
+nanoplot/{sample}/                        NanoStats.txt (only declared NanoPlot output; see deviations)
 ```
+
+The Illumina mosdepth rules write upstream-named per-sample files
+(`{sample}.mosdepth.summary.txt`, `{sample}.mosdepth.global.dist.txt`,
+`{sample}.per-base.bed.gz`, `{sample}.regions.bed.gz`) into the internal
+`variants/bowtie2/mosdepth/_work/{genome,amplicon}/` step directory;
+`plot_mosdepth_genome` / `plot_mosdepth_amplicon` publish the upstream
+`*.coverage.{tsv,pdf}`, `all_samples.mosdepth.coverage.tsv` and (when the R
+script can produce one) `all_samples.mosdepth.heatmap.{tsv,pdf}` files into
+`variants/bowtie2/mosdepth/{genome,amplicon}/` and copy the summaries beside
+them. When no selected sample passes its gates the output directory is
+created empty (no sentinel TSV/PDF).
 
 **QC checklist before interpreting results** (paths are relative to the engine
 workdir, except FastQC/MultiQC under `out_dir`):
@@ -413,9 +463,14 @@ workdir, except FastQC/MultiQC under `out_dir`):
   (`variants/bowtie2/samtools_stats/`), mosdepth coverage
   (`variants/bowtie2/mosdepth/{genome,amplicon}/`), iVar/bcftools stats,
   `variants_long_table.csv` (check ALT_FREQ/DP/PASS), and snpEff annotations.
+  When `skip_markduplicates=false`, the `*.analysis.sorted.bam` copy routed
+  from `markduplicates`/`markduplicates_wgs` is the BAM used by variant
+  calling, consensus, mosdepth, Picard metrics and Freyja.
 - **Consensus/lineages:** consensus FASTA and QUAST consensus report,
-  Pangolin lineage calls, Nextclade clade/QC, Freyja deconvolution output; an
-  empty lineage report usually means the sample was dropped by a QC gate.
+  Pangolin lineage calls, Nextclade clade/QC, Freyja deconvolution output.
+  `freyja_demix`/`freyja_boot` fail closed (nonzero, no header-only result)
+  when a sample has zero PASS variants, so an absent Freyja result means the
+  rule did not run or failed; it is not a silently dropped sample.
 - **Assembly:** per-assembler QUAST report, ABACAS/BLAST/plasmidID outputs,
   and Bandage graphs; contig length/identity thresholds are
   `min_contig_length` / `min_perc_contig_aligned`.
@@ -434,9 +489,21 @@ Fixture files: `test/fixtures/samplesheet_nanopore.tsv` and
 `test/fixtures/raw_nanopore/barcode{1,2}/reads.fastq.gz` (200 reads per
 barcode, clearing `min_barcode_reads = 100`).
 
-Ported rules include `barcode_qc_manifest`, `pycoqc` (gated on
-`sequencing_summary`), `artic_guppyplex` (primer-set-length window),
-`kraken2_nanopore` with `nanopore_variants_reads_raw` /
+Before guppyplex, `barcode_read_count` counts records in each selected
+barcode directory into `qc/barcode_reads/{sample}.count.txt`; `artic_guppyplex`
+declares `depends_on = ["barcode_read_count"]` (the engine does not infer an
+edge from `regex_extract()`) and runs only when that count is strictly
+greater than `min_barcode_reads` (`regex_extract(...) > config.min_barcode_reads`),
+matching upstream `workflows/viralrecon.nf:839-851`; low-read barcodes are
+reported by `barcode_qc_manifest` and never enter guppyplex. `guppyplex_qc`
+then computes `qc/fail_guppyplex_count_samples_mqc.tsv` from the actual
+per-sample guppyplex output read counts (`fastq/{sample}.fastq.gz`) below
+`min_guppyplex_reads`, instead of emitting a placeholder table.
+
+Ported rules include `barcode_qc_manifest`, `barcode_read_count`, `pycoqc`
+(gated on `sequencing_summary`, publishing both `pycoqc/pycoqc.html` and
+`pycoqc/pycoqc.json`), `artic_guppyplex` (primer-set-length window),
+`guppyplex_qc`, `kraken2_nanopore` with `nanopore_variants_reads_raw` /
 `nanopore_variants_reads_kraken2` routing, `nanoplot`, `artic_minion` (gated
 on `min_guppyplex_reads`), `vcfuniq_nanopore`, `bcftools_stats_nanopore`,
 `filter_bam_samtools_nanopore`, `mosdepth_genome_nanopore` /
@@ -445,12 +512,234 @@ on `min_guppyplex_reads`), `vcfuniq_nanopore`, `bcftools_stats_nanopore`,
 Nextclade/Freyja rules, and a dedicated `multiqc_nanopore` pass.
 `variant_caller='bcftools'` (and the metagenomic protocol) use the bcftools
 caller chain, while `consensus_caller='ivar'` selects the iVar consensus
-branch.
+branch. Nanopore outputs under `variants/artic_minion/`, `variants/mosdepth/`
+and `variants/bcftools_stats/` (and their documented sentinels) differ from
+upstream `publishDir` paths and are listed in
+[Fidelity and deviations](#fidelity-and-deviations).
 
-## Porting notes and documented deviations
+## Fidelity and deviations
 
-The port follows nf-core/viralrecon 3.0.0 command flags and pinned tool
-versions for the default path; user-visible differences are summarized here:
+This port targets nf-core/viralrecon `3.0.0`
+(`395079f1d24dce731ac22e03d7a5e71f110103fc`) for the default
+Illumina/amplicon path and ports the other branches as `when`-gated rules.
+Commands and flags follow the upstream module scripts for the default path,
+with local fail-closed fixes listed below; it is not a byte-for-byte copy of
+upstream. Tool-pin, resource, output and input-mode differences are tabulated
+here. All 115 rule shells use strict `set -euo pipefail`; 107 of 115 use
+per-run `mktemp -d` scratch with an `EXIT` trap (the remaining 8 do not use a
+per-run scratch directory), and in-place compression uses overwrite-safe
+`gzip -f`/`pigz -f`. Reference index/annotation/database, gated-read, assembly,
+and assembly-QC rules clear stale outputs, stage into per-run scratch, and
+validate tool outputs fail-closed before publishing. No host-private mirrors,
+credentials or tokens are referenced; network helpers use public upstream
+URLs only.
+
+### Reference, routing and caller fidelity
+
+- **Configured references are staged and honored everywhere (P1-1).**
+  `config.fasta`, `config.gff` and `config.primer_bed` default to
+  `reference/fixtures/{genome.fa,genome.gff,primers.bed}` (test fixtures).
+  `stage_fasta`, `stage_gff` and `stage_primer_bed` validate the configured
+  source and copy it to canonical `reference/genome.fa`,
+  `reference/genome.gff` and `reference/primers.bed`, which every consumer
+  reads; when `fasta_ends_gz`/`gff_ends_gz`/`primer_bed_ends_gz` is true,
+  `gunzip_fasta`/`gunzip_gff`/`gunzip_primer_bed` decompress the configured
+  `.gz` source to the same canonical paths. No downstream rule reads a literal
+  fixture path, so `--arg fasta=... --arg gff=... --arg primer_bed=...`
+  changes every consumer; upstream
+  `subworkflows/local/prepare_genome_illumina/main.nf:39-75,104-125` chains
+  the supplied `fasta`/`gff`/`primer_bed` files directly.
+- **`skip_ivar_trim=true` routes all downstream rules (P2-1).**
+  `route_pre_markdup_trimmed` passes the iVar-trimmed sorted BAM into
+  `{sample}.pre_markdup.sorted.bam`, while `route_pre_markdup_untrimmed`
+  passes the plain sorted BAM when `skip_ivar_trim=true` (or non-amplicon).
+  `route_analysis_plain` / `route_analysis_markdup` expose
+  `{sample}.analysis.sorted.bam` to all 14 downstream variant, consensus,
+  mosdepth, metrics and Freyja rules. Skipping trim therefore reroutes the
+  full chain to untrimmed reads instead of making it unreachable, matching
+  upstream `workflows/viralrecon.nf:385-400`.
+- **Duplicate filtering feeds downstream analysis (P2-2).**
+  `skip_markduplicates=false` enables `markduplicates` (amplicon) or
+  `markduplicates_wgs` (metagenomic); `filter_duplicates=true` passes
+  `REMOVE_DUPLICATES=true` to that Picard MarkDuplicates rule (it does not
+  modify a separate variant-caller output). The marked BAM/BAI is routed by
+  `route_analysis_markdup` into every downstream analysis consumer; with
+  `skip_markduplicates=true`, `route_analysis_plain` forwards the
+  pre-MarkDuplicates BAM. This matches upstream
+  `workflows/viralrecon.nf:403-411` and `conf/modules_illumina.config:283-300`.
+  MarkDuplicates runs after iVar primer trimming on the amplicon path and on
+  the sorted BAM otherwise; no UMI-aware deduplication flow is ported beyond
+  this MarkDuplicates branch.
+- **Nanopore `min_barcode_reads` gate before guppyplex (P2-3).**
+  `barcode_read_count` produces `qc/barcode_reads/{sample}.count.txt`;
+  `artic_guppyplex` declares `depends_on = ["barcode_read_count"]` so the
+  producer is ordered before the runtime gate on a clean tree, and runs only
+  when the count is strictly `> min_barcode_reads` (upstream
+  `workflows/viralrecon.nf:839-851`). `guppyplex_qc` derives
+  `qc/fail_guppyplex_count_samples_mqc.tsv` from guppyplex output counts
+  `< min_guppyplex_reads`; `artic_minion` and downstream consumers keep the
+  strict `reads_count(...) > min_guppyplex_reads` gate
+  (`workflows/viralrecon.nf:880-906,923`). Barcode-count failures are `<
+  min_barcode_reads`; unassigned-barcode reporting stays `>=
+  min_barcode_reads`.
+- **snpEff DB build supports GFF3 and GTF with basename naming (P2-4).**
+  `build_snpeff_db` derives the database name from the `config.fasta`
+  basename, links `snpeff_db/genomes/<db>.fa` and
+  `snpeff_db/<db>/genes.<ext>`, writes `<db>.genome : <db>` to
+  `reference/snpeff.config`, uses `-gtf22`/`genes.gtf` for `.gtf`/`.GTF`
+  inputs and `-gff3`/`genes.<ext>` otherwise, and `snpeff_ann` reads the DB
+  name from that config (upstream
+  `modules/local/snpeff/build/main.nf:21-58`). `additional_annotation`
+  retains its own format dispatch and `genome`-named database under
+  `reference/snpeff_db_additional`.
+- **Freyja fails closed and publishes upstream boot names (P2-5).**
+  `freyja_demix`, `freyja_demix_updated`, `freyja_boot` and
+  `freyja_boot_updated` exit nonzero when a sample has zero PASS variants and
+  clear stale outputs; they never emit header-only success files. Upstream
+  runs Freyja on every mapped sample without a zero-variant drop filter and
+  Freyja itself fails on the empty mutation set, so failing closed is honest
+  rather than a silent drop (the earlier "upstream drops such samples" claim
+  was removed). `freyja_boot`/`_updated` use `--boxplot pdf` and publish
+  upstream names `{sample}_lineages.csv`, `{sample}_summarized.csv`,
+  `{sample}_lineages.pdf`, `{sample}_summarized.pdf` under
+  `variants/freyja/bootstrap/`.
+- **`consensus_caller=ivar` zero-variant routing (P3-2).** The Illumina
+  zero-variant record gate (`SN ... > 0` from the bcftools stats of the
+  bcftools consensus path) applies only when `consensus_caller != 'ivar'`;
+  under `consensus_caller=ivar`, `pangolin`, `pangolin_run_updated`,
+  `nextclade` and `plot_base_density` run on all mapped samples whose
+  consensus was produced, matching upstream `workflows/viralrecon.nf:531-542`
+  and `subworkflows/local/consensus_ivar/main.nf:27-39`.
+- **`save_mpileup` for both callers (P3-4).** When `save_mpileup=true`,
+  `save_mpileup_ivar` writes `variants/ivar/{sample}.mpileup` for iVar
+  amplicon runs and `save_mpileup_bcftools` writes
+  `variants/bcftools/{sample}.orig.mpileup.gz` for bcftools amplicon and
+  metagenomic runs. When false, no mpileup output is declared or written (no
+  zero-byte placeholder). `call_variants_ivar` streams mpileup through iVar
+  without a tee; the bcftools rule produces its `.orig.mpileup.gz` in a
+  separate second mpileup pass rather than teeing the first, and upstream's
+  `*.mpileup` publish pattern does not match its own `.mpileup.gz` module
+  output. These are intentional, tested deviations.
+- **Plain-directory Kraken2 databases (P3-5).** `untar_kraken2_db` accepts a
+  `.tar.gz` archive (upstream single-prefix strip semantics) or an already
+  extracted plain directory, which is validated for the expected database
+  layout and symlinked as `reference/kraken2_db`; any other path fails fast
+  with an explicit message. Upstream treats non-`.tar.gz` paths as
+  directories (`prepare_genome_illumina/main.nf:83-99`).
+
+### Environment pin deviations
+
+All env specs use channel-qualified exact pins. Most tool closures follow the
+upstream 3.0.0 module `environment.yml` pins, but the following deliberate
+runtime deviations and merged closures exist (this is the fidelity table
+referenced by `envs/*.yaml` comments):
+
+| Environment spec | Port pins (relevant deviations) | Upstream 3.0.0 module pin(s) | Reason |
+|---|---|---|---|
+| `envs/multiqc.yaml` | `multiqc=1.21`, `pyyaml=6.0.2`, `rich=12.6.0` | `multiqc=1.31` (`modules/nf-core/multiqc`) | upstream `multiqc_to_custom_csv.py` reads aggregate yaml names written by 1.21, not 1.31 per-plot yamls; explicit pyyaml/rich pins fix live import/attribute failures |
+| `envs/r.yaml` | `r-base=4.3.3`, `r-tidyverse=2.0.0`, `bioconductor-biostrings=2.70.1`, `bioconductor-complexheatmap=2.18.0` | `r-base=4.2.0`, `r-tidyverse=1.3.2`, `biostrings=2.66.0`, `complexheatmap=2.14` (`local/plot_mosdepth_regions`) | R 4.2 build chain repeatedly failed package-mirror downloads; ComplexHeatmap 2.14 is r42-only and pins R < 4.3 |
+| `envs/consensus.yaml` | `python=3.10`, `samtools=1.22.1`, `htslib=1.22.1`, `bedtools=2.31.1`, `bcftools=1.22`, `sed=4.9` (merged consensus chain) | `make_bed_mask`: `python=3.9.5`, `samtools=1.14`; `bedtools=2.31.1`; `bcftools=1.22`; rename step `sed=4.9` | Python 3.9.5 zlib constraint conflicts with samtools 1.22.1; Python is only the make_bed_mask helper; merged closure |
+| `envs/quast.yaml` | `quast=5.3.0`, `python=3.10` | `quast=5.3.0` | explicit Python 3.10: quast imports `distutils`, and its py312/py313 builds fail at startup |
+| `envs/snpeff.yaml` | `snpeff=5.0`, `snpsift=4.3.1t`, `htslib=1.22`, `bcftools=1.22` | local `snpeff=5.0`, `snpsift=4.3.1t`; tabix `htslib=1.21`; stats stage separate `bcftools` | htslib bumped for bcftools 1.22's `>=1.22` constraint; bcftools merged into the env for the stats stage |
+| `envs/pangolin.yaml` | `pangolin=4.3.1`, `gofasta=1.2.3`, `pangolin-data=1.32`, `snakemake=7.32.4` | `pangolin` module pins plus added explicit `gofasta=1.2.3` | pangolin <= 4.4 calls `gofasta ... -t`, removed in gofasta 2.0.0 (`-T`), so the explicit 1.2.3 pin avoids resolution to 2.x |
+| `envs/coreutils.yaml` | `coreutils=9.5`, `grep=3.11`, `gzip=1.13`, `lbzip2=2.5`, `sed=4.8`, `tar=1.34` | nf-core coreutils modules pin `sed=4.8`; the sed-only local modules pin `sed=4.9` | merged utilities env uses sed 4.8 |
+| `envs/bcftools.yaml` | `bcftools=1.22`, `htslib=1.22.1` | `bcftools=1.22` with tabix module `htslib=1.21` | consolidated bcftools closure |
+| `envs/variants_long_table.yaml` | `python=3.13.2`, `matplotlib=3.10.1`, `pandas=2.2.3`, `scipy=1.15.2`, `bcftools=1.22`, `htslib=1.22.1`, `snpeff=5.0`, `snpsift=4.3.1t` (+ `r-sys`, `regex`) | separate upstream `local/make_variants_long_table`, bcftools query, snpEff and SnpSift envs | merged closure for the long-table and additional-annotation rules; component versions follow their module envs |
+
+Other merged rules similarly combine several upstream process environments into
+one content-addressed conda env (for example `assemblers`, assembly-QC,
+samtools and iVar mpileup chains); their main tool versions follow the
+upstream module pins listed in the spec comments.
+
+### Resource label fidelity
+
+Unmerged default-path rules use the upstream `withLabel` profiles
+(`process_single` 1c/6 GB/4 h, `process_low` 2c/12 GB/4 h,
+`process_medium` 6c/36 GB/8 h, `process_high` 12c/72 GB/16 h). The audited
+resource alignments and remaining consolidations are:
+
+| Rule(s) | Upstream label / request | Port request | Status |
+|---|---|---|---|
+| `pycoqc` | `process_medium` (6c/36G/8h) | 6c/36G/8h | aligned |
+| `artic_guppyplex` | `process_high` (12c/72G/16h) | 12c/72G/16h | aligned |
+| `kraken2_nanopore` | `process_high` (12c/72G/16h) | 12c/72G/16h | aligned |
+| `freyja_boot`, `freyja_boot_updated` | `process_high` (12c/72G/16h) | 12c/72G/16h | aligned |
+| `freyja_demix`, `freyja_demix_updated` | `process_low` (2c/12G/4h) | 2c/12G/4h | aligned |
+| `plot_mosdepth_genome`, `plot_mosdepth_amplicon` | `process_medium` (6c/36G/8h) | 6c/36G/8h | aligned |
+| `filter_bam_samtools_nanopore` | consolidated `SAMTOOLS_VIEW`/`SAMTOOLS_INDEX` `process_low` (2c/12G/4h) + `BAM_STATS_SAMTOOLS` `process_single` (1c/6G/4h) | 6c/36G/8h | deliberate consolidation: one rule runs view/index/stats; aggregate request exceeds each subtask |
+| other merged rules | multiple upstream process labels | one combined request (typically the maximum component label) | structural consolidation; not a 1:1 `withLabel` mapping |
+
+### Unported upstream parameters and input modes
+
+The port has 76 `[config]` keys (upstream 3.0.0 `nextflow_schema.json` has 104
+params); the following upstream non-housekeeping parameters and input modes
+are intentionally not ported:
+
+| Upstream feature | Upstream reference | Port behavior |
+|---|---|---|
+| `primer_fasta` (custom primer FASTA) | `subworkflows/local/prepare_genome_illumina/main.nf:131-141` | not ported; primer FASTA is derived from the configured BED |
+| `bowtie2_index` (prebuilt index) | `subworkflows/local/prepare_genome_illumina/main.nf:147-176` | not ported; `build_bowtie2_index` builds from the configured FASTA |
+| `blast_db` (prebuilt BLAST database) | `subworkflows/local/prepare_genome_illumina/main.nf:191-214` | not ported; `make_blast_db` builds from the staged assembly/reference inputs |
+| `artic_scheme`, `primer_set` | upstream nanopore/ARTIC parameters | not ported as separate toggles; `primer_set_version` selects the guppyplex length window and `primer_bed` supplies the BED |
+| `save_reference` | upstream publish-only flag | documented no-op (reference files stay under `reference/`) |
+| `skip_multiqc` | upstream MultiQC skip flag | not ported as a gate; MultiQC runs on its platform branch |
+| `save_unaligned` | upstream bowtie2 `--un-gz`/`--un-conc-gz` publish flag | documented no-op; `save_unaligned` and `save_reference` are not ported as gates |
+| flat unsheeted nanopore FASTQ directory | `workflows/viralrecon.nf:734-746` | not ported; nanopore requires `<fastq_dir>/<barcode>/reads.fastq.gz` plus metadata sample→barcode rows |
+| single-end Illumina rows | `assets/schema_input.json` (`fastq_2` optional); `modules/nf-core/spades/main.nf` `meta.single_end` | not ported; Illumina requires paired `<sample>_R1/_R2.fastq.gz` |
+| multi-run `CAT_FASTQ` concatenation | upstream `cat_fastq` per-run channel | not ported; one R1/R2 pair per sample is expected |
+| optional GFF (`ch_gff = Channel.empty()`) | `subworkflows/local/prepare_genome_illumina/main.nf:55-67` | `config.gff` is required for the default build (`build_snpeff_db` requires a readable GFF/GTF); GFF/GTF support is implemented as above |
+| commercial ONT basecalling (`guppy_basecaller`/`guppy_barcoder`) | upstream GUPPYBASECALLER | structural exclusion: reads must be basecalled before the workflow |
+
+### Published-output, path and sentinel deviations
+
+The Illumina mosdepth rules, Freyja boot names/PDFs, PycoQC HTML+JSON and
+`save_mpileup` outputs were aligned to upstream naming as noted above.
+Remaining differences are listed honestly here (no undeclared temporary files
+are left behind: scratch is per-run and cleaned on exit):
+
+| Rule/output | Upstream 3.0.0 | Port | Status |
+|---|---|---|---|
+| `pycoqc` | publishes `*.html` + `*.json` | `pycoqc/pycoqc.html` + `pycoqc/pycoqc.json` (flags `--summary_file`/`--html_outfile`/`--json_outfile`) | aligned |
+| `nanoplot` | publishes HTML/PNG/NanoStats/log outputs under `nanoplot/{sample}` | declares/publishes only `nanoplot/{sample}/NanoStats.txt`; other upstream outputs are produced in scratch and discarded | omitted |
+| `picard_metrics`, `picard_metrics_wgs` | 5 metrics + 5 PDFs under `variants/bowtie2/picard_metrics/pdf` | 5 metrics files under `variants/bowtie2/picard_metrics/`; PDFs not published | omitted |
+| `assemble_spades` | optional `scaffolds.fa.gz`, `contigs.fa.gz`, `transcripts.fa.gz`, `gene_clusters.fa.gz`, `assembly.gfa.gz`, `warnings.log`, `spades.log` | 4 declared outputs (`scaffolds.fa.gz`, `contigs.fa.gz`, `assembly.gfa.gz`, `spades.log`); optional transcripts/gene-clusters/warnings omitted; placeholder scaffolds/contigs/gfa may stand in where upstream drops an empty assembly | partial/omitted |
+| `artic_minion` | publishes `*.{sorted.bam,sorted.bam.bai,fail.vcf,merged.vcf,primers.vcf,gz,tbi,consensus.fasta}` under `artic_minion/` | 7 declared files: sorted/primertrimmed BAM+BAI, `pass.vcf.gz`+`.tbi` under `variants/artic_minion/`, consensus renamed to `variants/ivar/consensus/bcftools/{sample}.consensus.fa` to feed shared QUAST/Pangolin/Nextclade rules; merged/primers VCFs omitted | renamed/omitted |
+| nanopore VCF/BAM/mosdepth | upstream `artic_minion/` paths and `artic_minion/mosdepth/{genome,amplicon}` | BAM/VCF/stats under `variants/artic_minion/` or `variants/bcftools_stats/`; mosdepth under `variants/mosdepth/` with `{sample}.reference.*` / `{sample}.amplicon.*` names | documented path deviation |
+| `freyja_update` | publishes under `variants/freyja/` | writes `usher_barcodes.feather`, `lineages.yml`, `curated_lineages.json` under `freyja_db_name` (default `reference/freyja_db`) and discards upstream extra files | documented path deviation |
+| `freyja_boot`/`_updated` | `{sample}_lineages.csv`, `{sample}_summarized.csv`, boxplot PDFs | same underscore names plus `_lineages.pdf`, `_summarized.pdf`; `--boxplot pdf` | aligned |
+| Illumina `mosdepth`/`plot_mosdepth` | `${meta.id}` prefix; summary published; plot publishes per-sample + all_samples coverage TSV/PDF and heatmap when R produces one | upstream names under internal `variants/bowtie2/mosdepth/_work/{genome,amplicon}`; plot publishes `variants/bowtie2/mosdepth/{genome,amplicon}` with per-sample coverage TSV/PDF, `all_samples.mosdepth.coverage.tsv`, heatmap only when R writes one; empty dir when no samples | aligned names/added internal `_work` directory |
+| `multiqc_nanopore` | emits `fail_mapped_samples_nanopore_mqc.tsv` and has no `custom_data` entry for it in upstream config | emits `fail_mapped_reads_mqc.tsv` and `fail_mapped_samples_mqc.tsv`; `scripts/multiqc_config_nanopore.yml` has no custom_data entry for them either (documented; `fail_mapped_reads_mqc.tsv`/`fail_mapped_samples_mqc.tsv` files follow the Illumina names) | deviation |
+
+Sentinel/placeholder behavior for upstream-dropped empty channels is kept
+only where a declared file is required for DAG/contract stability and is
+documented/tested:
+
+- **Removed during this remediation:** Illumina `plot_mosdepth_*` sentinel
+  `sample\tnote` TSV/comment-only `%PDF-1.4` PDFs and `NO_INPUTS.txt` (empty
+  output directory instead); `barcode_qc_manifest`'s placeholder
+  `fail_guppyplex_count` header (now computed by `guppyplex_qc`);
+  `call_variants_ivar`'s zero-byte `.mpileup` placeholder (only
+  `save_mpileup_ivar` declares/writes it when enabled); Freyja header-only
+  success files (fail closed instead).
+- **Nanopore plot rules:** when no selected input passes its gates,
+  `plot_mosdepth_genome_nanopore` writes `NO_INPUTS.txt` in its output
+  directory, and the heatmap/matrix contract files are clearly marked
+  non-data sentinels (`sample\tnote` TSV, comment-only `%PDF-1.4` PDF, or a
+  header-only `sample` amplicon MultiQC TSV); MultiQC reads only its explicit
+  named inputs (never `NO_INPUTS.txt`, `*.heatmap.tsv` or `*.heatmap.pdf`),
+  and tests assert these sentinel contents, selection/gate filtering, and
+  that MultiQC's explicit input patterns never select `NO_INPUTS.txt` or the
+  heatmap sentinel files.
+- **Other retained placeholders:** `quast_consensus` zero-input writes
+  header-only `Assembly` `report.tsv`/`quast.consensus.tsv`;
+  `variants_long_table`, `variants_long_table_bcftools` and
+  `additional_annotation` write a header-only `SAMPLE` CSV only when a
+  verified zero-row query leaves no data; `assemble_spades` may write
+  placeholder scaffolds/contigs/assembly when upstream would drop the empty
+  assembly. Downstream consumers treat header-only tables as having no data
+  rows, and static/executed tests cover these zero-input branches.
+
+### Local correctness and portability fixes
 
 - network downloads — by default `get_nextclade_dataset` downloads the
   pinned Nextclade dataset (`nextclade dataset get`); leave `nextclade_dataset`
@@ -475,17 +764,11 @@ versions for the default path; user-visible differences are summarized here:
   the Freyja demix/boot and platform-conditional gates balanced. Shell awk
   probes use portable `[(]` instead (never `\x28`). Zero-variant samples are
   gated on the per-sample iVar bcftools-stats record count (`> 0`) on the
-  Illumina branch; the nanopore branch uses its reads/mapped gates instead.
-  Dead inner `(config.platform == 'nanopore' || ...)` alternatives were
-  removed from `consensus_filter`, `consensus_filter_bcftools`,
-  `consensus_call` and `consensus_call_wgs`, whose outer
-  `platform != 'nanopore'` made them unreachable.
-- **Nanopore gates** — `min_guppyplex_reads` gates `artic_minion` and all
-  downstream nanopore consumers; `barcode_qc_manifest` writes fail TSVs
-  (including a placeholder `fail_guppyplex_count` header); `kraken2_nanopore`
-  emits `nanopore_variants_reads_raw`/`_kraken2` routed FASTQs. ONT base
-  calling (`guppy_basecaller`/`guppy_barcoder`, commercial GPU tools) is the
-  structural exclusion — reads must be basecalled before the workflow.
+  Illumina branch unless `consensus_caller=ivar` (see above); the nanopore
+  branch uses its reads/mapped gates instead. Dead inner `(config.platform ==
+  'nanopore' || ...)` alternatives were removed from `consensus_filter`,
+  `consensus_filter_bcftools`, `consensus_call` and `consensus_call_wgs`,
+  whose outer `platform != 'nanopore'` made them unreachable.
 - **Assemblers** — `assemblers` is a canonical comma-separated lowercase list
   (no spaces) of `spades`, `unicycler`, `minia`; any combination runs in one
   go (each assembler branch is gated with explicit equality disjunctions).
@@ -506,8 +789,7 @@ versions for the default path; user-visible differences are summarized here:
   `consensus_caller='ivar'` runs the iVar consensus branch. Consensus outputs
   are canonicalised at `variants/ivar/consensus/bcftools/{sample}.consensus.fa`
   so QUAST/Pangolin/Nextclade/base-density/MultiQC rules are shared across
-  callers. MarkDuplicates writes standalone marked BAMs (`markduplicates`,
-  `markduplicates_wgs`) without replacing the pipeline's canonical BAM.
+  callers.
 - **3' adapters / primer handling** — `threeprime_adapters=true` uses cutadapt
   `-a/-A` instead of `-g/-G`; `skip_noninternal_primers=true` passes
   `reference/primers.fa` through unchanged.
@@ -515,58 +797,45 @@ versions for the default path; user-visible differences are summarized here:
   ported as gates: `save_unaligned` is a documented no-op (intermediates are
   kept as declared outputs) and reference files remain under `reference/`
   (FastQC/MultiQC outputs follow `out_dir`).
-- **Other deviations** — `min_contig_length`/`min_perc_contig_aligned` are
-  applied directly as filters; condensed conda envs merge several upstream
-  processes; QUAST/ABACAS/Bandage inputs use config-gated file availability;
-  placeholder artifacts (`: > {sample}.scaffolds.fa`) stand in where upstream
-  would drop an empty assembly; fail-mapped reporting
-  (`fail_mapped_reads_mqc.tsv` / `fail_mapped_samples_mqc.tsv`) is emitted by
-  the MultiQC rule. All 104 rule shells use strict `set -euo pipefail`; 88 of
-  104 use per-run `mktemp -d` scratch with an `EXIT` trap (the remaining 16 do
-  not use a per-run scratch directory), and in-place compression uses
-  overwrite-safe `gzip -f`/`pigz -f`. Reference index/annotation/database,
-  gated-read, assembly, and assembly-QC rules clear stale outputs, stage into
-  per-run scratch, and validate tool outputs fail-closed before publishing.
-  The gated phase-3 shells also correct upstream CLI/contract mismatches:
-  pycoQC uses `--json_outfile`, NanoPlot uses `--fastq`/`--outdir`/`--threads`,
-  unassigned barcodes are reported at `>= min_barcode_reads`, `cat_fastq`
-  requires each FASTQ's line count to be divisible by 4 (a line-count block
-  check, not full `@`/`+` record-structure validation) while accepting a
-  valid zero-record gzip, `fastp` accepts its legitimate 0-byte outputs when
-  no reads are written (validating gzip whenever non-empty), `snpeff_ann`
-  accepts the upstream HTML-fragment summary (no `<html>` wrapper), and
-  absolute input paths such as `--arg raw_dir=/data/project/reads` are
-  preserved rather than prefixed with the working directory. That absolute
-  path sweep covers the 24 phase-3 rules, and all 18 assembly/QC/plot/Nextclade
-  rules now resolve or space-safely expand their placeholder paths explicitly;
-  every declared output is guarded against input deletion and cleared before
-  any input content is read. No rule prefixes placeholder paths with `$wd/` or
-  `$PWD/` (a static guard forbids bare, quoted, and braced forms such as
-  `$wd/{...}`, `"$wd"/{...}`, and `${wd}/{...}`), and those 18 rules also
-  stage scratch under `${TMPDIR:-/tmp}` via per-rule `mktemp -d` + `EXIT`
-  traps. `freyja_update` publishes only its three declared database outputs,
-  discarding upstream extra files with the per-run scratch directory.
-- **Gated-rule hardening and portability fixes** — the 12 phase-1 gated
-  rules (`consensus_call`, `consensus_call_wgs`, `consensus_filter`,
-  `consensus_filter_bcftools`, `consensus_ivar`, `consensus_ivar_wgs`,
-  `snpeff_ann`, `snpsift_extract`, `pangolin`, `pangolin_run_updated`,
-  `nextclade`, `plot_base_density`) use strict `set -euo pipefail`, a
-  resolved-path `assert_not_input` guard for every output before any clear,
-  guarded `rm -f --` stale-output clearing, per-rule private `mktemp -d`
-  scratch under `${TMPDIR:-/tmp}` with an `EXIT` trap, fail-closed input
-  (`-s`, `gzip -t`, FASTA header, database dir) and output validation, and
-  `mv --` publish. `barcode_qc_manifest`'s `fastq_dir` pattern is
-  `barcode*/*.fastq.gz` so engines that require at least one directory
-  match accept the nested barcode layout. `untar_kraken2_db` is POSIX
-  portable: it omits GNU-only `tar -a` (both GNU and BSD tar auto-detect
-  compression on read) and counts top-level archive prefixes with
-  `sed`/`awk` instead of GNU `grep -o -P`, preserving upstream
-  `--strip-components 1` semantics for single-prefix tarballs.
+- **Gated phase-3 shells and portability** — pycoQC uses
+  `--summary_file`/`--html_outfile`/`--json_outfile`, NanoPlot uses
+  `--fastq`/`--outdir`/`--threads`, unassigned barcodes are reported at
+  `>= min_barcode_reads`, `cat_fastq` requires each FASTQ's line count to be
+  divisible by 4 (a line-count block check, not full `@`/`+` record-structure
+  validation) while accepting a valid zero-record gzip, `fastp` accepts its
+  legitimate 0-byte outputs when no reads are written (validating gzip
+  whenever non-empty), `snpeff_ann` accepts the upstream HTML-fragment summary
+  (no `<html>` wrapper), and absolute input paths such as
+  `--arg raw_dir=/data/project/reads` are preserved rather than prefixed with
+  the working directory. That absolute path sweep covers the 24 phase-3
+  rules, and all 18 assembly/QC/plot/Nextclade rules resolve or space-safely
+  expand their placeholder paths explicitly; every declared output is guarded
+  against input deletion and cleared before any input content is read. No
+  rule prefixes placeholder paths with `$wd/` or `$PWD/` (a static guard
+  forbids bare, quoted, and braced forms such as `$wd/{...}`, `"$wd"/{...}`,
+  and `${wd}/{...}`). `freyja_update` publishes only its three declared
+  database outputs, discarding upstream extra files with the per-run scratch
+  directory.
+- **Gated-rule hardening** — the 12 phase-1 gated rules (`consensus_call`,
+  `consensus_call_wgs`, `consensus_filter`, `consensus_filter_bcftools`,
+  `consensus_ivar`, `consensus_ivar_wgs`, `snpeff_ann`, `snpsift_extract`,
+  `pangolin`, `pangolin_run_updated`, `nextclade`, `plot_base_density`) use
+  strict `set -euo pipefail`, a resolved-path `assert_not_input` guard for
+  every output before any clear, guarded `rm -f --` stale-output clearing,
+  per-rule private `mktemp -d` scratch under `${TMPDIR:-/tmp}` with an `EXIT`
+  trap, fail-closed input (`-s`, `gzip -t`, FASTA header, database dir) and
+  output validation, and `mv --` publish. `barcode_qc_manifest`'s `fastq_dir`
+  pattern is `barcode*/*.fastq.gz` so engines that require at least one
+  directory match accept the nested barcode layout. `untar_kraken2_db` is
+  POSIX portable: it omits GNU-only `tar -a` (both GNU and BSD tar auto-detect
+  compression on read) and counts top-level archive prefixes with `sed`/`awk`
+  instead of GNU `grep -o -P`, preserving upstream `--strip-components 1`
+  semantics for single-prefix tarballs.
 
 ## Branch coverage and live-run scope
 
 `test/branch_coverage_inventory.json` is the machine-readable inventory of
-all 104 rules: exact `when` expressions, config/runtime gate atoms,
+all 115 rules: exact `when` expressions, config/runtime gate atoms,
 live-default classification, executed-test modules, engine scenarios and
 hardened-rule evidence. `test/test_branch_coverage_inventory.py` parses
 `main.oxoflow` and fails when any rule, gate, config default, default-plan
@@ -576,17 +845,27 @@ stubs/fixtures (no rule is unreferenced/unexecuted).
 
 ### What the default live run executes
 
-- The host live run at base commit `11ee5ee8` (2 samples, defaults below)
-  reported `66 succeeded, 14 skipped, 0 failed` with exit code 0. The 48
-  rules planned by default comprise 41 distinct executed rules (66
-  successful invocations including per-sample instances) and 7 runtime-skipped
-  rules (2 samples each = the 14 skipped attempts, all `condition evaluated
-  to false`). The other 56 rules are statically gated off by the default
-  config (nanopore-only, metagenomic-only, alternate callers/consensus/
-  assemblers, database update/build branches, opt-in flags such as
-  MarkDuplicates, plasmidID, host-filtered alignment, pycoQC, additional
-  annotation, gunzip); each is enabled in a truth-table config scenario and
-  would need a matching profile and staged inputs to run live.
+- Under shipped defaults the current 115-rule plan (`oxo-flow dry-run
+  main.oxoflow --samples first:1`) is `Plan: would run: 53 | skip: 62 |
+  completed: 0 (DAG size: 115)`. Those 53 planned rules comprise 46 distinct
+  executed rules (two samples each unless a rule is per-sample/aggregate) and
+  the same 7 runtime-skipped rules (2 samples each = 14 skipped attempts, all
+  `condition evaluated to false`). The other 62 rules are statically gated
+  off by the default config (nanopore-only, metagenomic-only, alternate
+  callers/consensus/assemblers, database update/build branches, opt-in flags
+  such as MarkDuplicates, plasmidID, host-filtered alignment, pycoQC,
+  additional annotation, gunzip, and the routing/staging rules whose alternate
+  branch is off); each is enabled in a truth-table config scenario and would
+  need a matching profile and staged inputs to run live.
+- **Historical host observation:** the last recorded full host live run was
+  at base commit `11ee5ee8` (before this audit remediation, 104-rule head):
+  48 planned rules = 41 distinct executed (66 successful invocations
+  including per-sample instances) + 7 runtime-skipped (14 skipped attempts),
+  56 statically gated, 0 failed, exit code 0. The current 115-rule head has
+  been verified by engine `validate`/`lint`/dry-run plans, executed engine
+  scenario groups and the full offline shell-test suite; **no new host live
+  run has been performed for this head**, and no new host live-green claim is
+  made here.
 - The 7 runtime-skipped rules are `consensus_call`, `consensus_filter`,
   `nextclade`, `pangolin`, `plot_base_density`, `snpeff_ann` and
   `snpsift_extract`. Each carries the Illumina runtime atom
@@ -597,23 +876,43 @@ stubs/fixtures (no rule is unreferenced/unexecuted).
   samples = 14 skipped attempts). To execute them live, supply a
   variant-bearing fixture/dataset whose bcftools-stats output reports
   `SN 0 number of records: N` with `N > 0` while mapped reads remain above
-  `min_mapped_reads` (for the nanopore branch, reads above
-  `min_guppyplex_reads` plus staged Nextclade/Pangolin reference
-  directories; the host profile's staged Nextclade/Pangolin reference data
-  are unused on Illumina because these rules are runtime-gated off).
-- **Default config/profile check:** the host live config snapshot is
-  `platform=illumina`, `protocol=amplicon`, skip flags false and
+  `min_mapped_reads` (or select `consensus_caller=ivar`, where the zero-variant
+  gate no longer blocks Pangolin/Nextclade/base-density; for the nanopore
+  branch, reads above `min_guppyplex_reads` plus staged Nextclade/Pangolin
+  reference directories are also required; the host profile's staged
+  Nextclade/Pangolin reference data are unused on Illumina because these
+  rules are runtime-gated off).
+- **Default config/profile check:** the historical host live config snapshot
+  is `platform=illumina`, `protocol=amplicon`, skip flags false and
   `fastq_dir=test/fixtures/raw_nanopore`. This is a host profile choice, not
   a repo default defect: `fastq_dir` is read only on the nanopore branch
-  (`barcode_qc_manifest` and nanopore FASTQ globs), while the Illumina
-  default consumes `raw_dir=test/fixtures/raw` and matches the shipped
-  Illumina fixtures. Upstream leaves platform/protocol/fastq_dir unset; the
-  port's documented `illumina`/`amplicon` defaults are intentional. The host
-  profile's `fastq_dir` override is inert on Illumina; repo defaults and host
-  profile arguments were not changed.
+  (`barcode_qc_manifest`, `barcode_read_count`, `guppyplex_qc` and nanopore
+  FASTQ globs), while the Illumina default consumes `raw_dir=test/fixtures/raw`
+  and matches the shipped Illumina fixtures. Upstream leaves
+  platform/protocol/fastq_dir unset; the port's documented
+  `illumina`/`amplicon` defaults are intentional. The host profile's
+  `fastq_dir` override is inert on Illumina; repo defaults and host profile
+  arguments were not changed.
 
 ### Gated branches exercised by executed stub/fixture tests
 
+- **Audit-remediation branch tests:** `test/test_audit_p1_remediation.py`
+  executes the production shells for custom-reference staging (GFF and GTF
+  with non-fixture names, fail-closed inputs, stale clearing, mutation back
+  to the fixture path), both pre-MarkDuplicates/analysis BAM routing branches
+  (trimmed/untrimmed and MarkDuplicates/plain, with mutation tests reverting
+  consumer inputs), the nanopore barcode count reader and `guppyplex_qc`
+  threshold table (exact counts, below/at/above `min_barcode_reads` and
+  `min_guppyplex_reads`, mutation of the comparator), `build_snpeff_db` GFF3
+  vs GTF dispatch and custom basename DB name (stub rejects a wrong format
+  flag; mutation test), `save_mpileup_ivar`/`save_mpileup_bcftools` true/false
+  paths and failure clearing, and plain-directory Kraken2 DB validation.
+  `test/check_engine_runs.py` adds `scenario_audit_p1_staging_and_barcode_gate`
+  (custom non-fixture FASTA/GFF/BED staged and consumed with numeric sizes and
+  primer FASTA assertions; barcode counts 50/100 skipped and 101 run),
+  `scenario_illumina_plot_outputs` (Illumina mosdepth upstream names and plot
+  outputs, no sentinels), zero-PASS Freyja fail-closed cases and the
+  `consensus_caller=ivar` zero-variant downstream routing case.
 - **Shell-level execution:** production shells are extracted from
   `main.oxoflow` and run under `bash` with deterministic boundary stubs and
   minimal fixtures. Phase 1 adds executed coverage for all 12 hardened gated
@@ -635,19 +934,20 @@ stubs/fixtures (no rule is unreferenced/unexecuted).
   mutation that deletes the input when the guard is neutered.
 - **Engine-level runtime gates:** `test/check_engine_runs.py` runs real
   `oxo-flow` with conda environments stripped and external tools replaced by
-  stubs. `scenario_gated_variant_consensus_family` exercises variant-record
-  `> 0` true/false (including zero-variant skips for all rules with that
-  atom), mapped-read `> min_mapped_reads` equality/true/false, and nanopore
-  `reads_count > min_guppyplex_reads` true/false. The new
+  stubs (20 scenario groups). `scenario_gated_variant_consensus_family`
+  exercises variant-record `> 0` true/false (including zero-variant skips for
+  all rules with that atom and the `consensus_caller=ivar` bypass), mapped-read
+  `> min_mapped_reads` equality/true/false, and nanopore
+  `reads_count > min_guppyplex_reads` true/false. The
   `scenario_fastp_empty_reads_gate` exercises `reads_count('fastp/...') > 0`
   both ways for `kraken2`, `align_bowtie2`, `align_bowtie2_hostfiltered`,
   `assembly_fastq` and `assembly_kraken2_reads` (zero-record valid gzip
   fastp outputs skip; one-read outputs run). Existing scenarios cover Freyja
-  mapped/read gates, Mosdepth/plot filters, nanopore outputs and reference/
-  assembly gates.
+  mapped/read gates and zero-PASS fail-closed behavior, Mosdepth/plot filters
+  and Illumina outputs, nanopore outputs and reference/assembly gates.
 - **Static gate truth table:** `test/test_branch_truth_table.py` evaluates all
   real `when` expressions (runtime atoms deferred) against an independent
-  intended-gating model over 53 config scenarios; every gated rule is
+  intended-gating model over 56 config scenarios; every gated rule is
   required to be observed both true and false. It also runs an engine
   dry-run spot-check on a combined multi-gate config and an engine
   gate-removal mutation test; `scenario_gated_variant_consensus_family`
@@ -681,19 +981,25 @@ a venv). It runs:
   matrix (`skip_fastp`, Kraken2 host-filter toggles, `skip_kraken2`,
   `threeprime_adapters`, `skip_noninternal_primers`, `additional_annotation`,
   Pangolin/Nextclade/Freyja skip flags, nanopore platform and alternative
-  assemblers).
+  assemblers), including custom/non-fixture reference staging, gzip source
+  references, `skip_ivar_trim` reachability, MarkDuplicates routing
+  (`skip_markduplicates=false`), `save_mpileup` for both callers and nanopore
+  barcode-gate plans in `test/check_plans.sh`.
 - Offline executed rule-shell tests (`test/test_rule_*.py`, `test_harness.py`
   and the regression modules) that extract the real shells from
   `main.oxoflow`, stub external tools, and assert outputs, numeric long-table
   values, failure injection, stale-output cleanup and rerun behaviour
   (including stale per-sample files in variant/Pangolin directories).
+  `test/test_audit_p1_remediation.py` covers the audit-remediation branches
+  and mutations described above.
 - Real-engine minimal execution tests (`test/check_engine_runs.py`) over
-  selected production rules with boundary stubs, including the gated
-  variant/consensus/annotation/plot family and empty-fastp reads gate, plus
+  selected production rules with boundary stubs, including the 20 scenario
+  groups for gated variant/consensus/annotation/plot/freyja families,
+  empty-fastp reads gate and the audit staging/barcode/plot scenarios, plus
   numeric script tests (`test/test_scripts.py`) and static/env-pin checks.
 - Branch-coverage inventory drift tests
   (`test/test_branch_coverage_inventory.py` against
-  `test/branch_coverage_inventory.json`) and the 53-scenario static gate
+  `test/branch_coverage_inventory.json`) and the 56-scenario static gate
   truth table plus engine spot-checks/mutations
   (`test/test_branch_truth_table.py`); gated-rule hardening and
   input-inside-output guard mutations are in
