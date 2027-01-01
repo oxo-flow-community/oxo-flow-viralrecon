@@ -106,6 +106,17 @@ class StageReferenceRulesTests(AuditHelpers, RuleShellTestBase):
     def test_reference_wiring_guard_and_mutation(self):
         # No consumer may read the shipped fixture directly; canonical paths
         # must have a producer (stage_* or gunzip_*).
+        def assert_no_fixture_inputs(rules):
+            for name, rule in rules.items():
+                inputs = rule.get("input", [])
+                if isinstance(inputs, dict):
+                    inputs = [inputs.get("path", "")]
+                for item in inputs:
+                    path = item.get("path", "") if isinstance(item, dict) else item
+                    if "reference/fixtures/" in str(path):
+                        raise AssertionError(
+                            f"{name} reads shipped fixture path directly: {path}")
+
         produced = set()
         for name, rule in RULES.items():
             if name.startswith(("stage_", "gunzip_")):
@@ -113,23 +124,14 @@ class StageReferenceRulesTests(AuditHelpers, RuleShellTestBase):
         self.assertIn("reference/genome.fa", produced)
         self.assertIn("reference/genome.gff", produced)
         self.assertIn("reference/primers.bed", produced)
-        for name, rule in RULES.items():
-            inputs = rule.get("input", [])
-            if isinstance(inputs, dict):
-                inputs = [inputs.get("path", "")]
-            for item in inputs:
-                path = item.get("path", "") if isinstance(item, dict) else item
-                self.assertNotIn(
-                    "reference/fixtures/", str(path),
-                    f"{name} reads shipped fixture path directly: {path}")
+        assert_no_fixture_inputs(RULES)
         # Mutation: sending a consumer back to the fixture path must fail the
         # guard.
         mutated = {k: dict(v) for k, v in RULES.items()}
         mutated["prepare_genome"] = dict(mutated["prepare_genome"])
         mutated["prepare_genome"]["input"] = ["reference/fixtures/genome.fa"]
         with self.assertRaises(AssertionError):
-            for item in mutated["prepare_genome"]["input"]:
-                self.assertNotIn("reference/fixtures/", str(item))
+            assert_no_fixture_inputs(mutated)
         # Default config still points at the shipped fixture sources.
         self.assertEqual(RULES["stage_fasta"]["input"], ["{config.fasta}"])
 
@@ -233,14 +235,24 @@ class MarkdupRoutingRulesTests(AuditHelpers, RuleShellTestBase):
                       " ".join(RULES["markduplicates_wgs"]["input"]))
 
     def test_routing_wiring_mutations_detected(self):
-        def check_consumers(consumers, rules):
-            for name in consumers:
+        def assert_routing_wiring(rules):
+            for name in self.CONSUMERS:
                 inputs = " ".join(
                     i.get("path", "") if isinstance(i, dict) else i
                     for i in rules[name].get("input", []))
                 if "ivar_trim.sorted.bam" in inputs:
                     raise AssertionError(f"{name} reverted to trimmed BAM")
+                if "analysis.sorted.bam" not in inputs:
+                    raise AssertionError(f"{name} does not consume analysis BAM")
+            for name in ("markduplicates", "markduplicates_wgs"):
+                inputs = " ".join(
+                    i.get("path", "") if isinstance(i, dict) else i
+                    for i in rules[name].get("input", []))
+                if "pre_markdup.sorted.bam" not in inputs:
+                    raise AssertionError(
+                        f"{name} does not consume pre_markdup sorted BAM")
 
+        assert_routing_wiring(RULES)
         # Revert P2-1 consumer input and verify the guard fails.
         mutated = {k: dict(v) for k, v in RULES.items()}
         mutated["call_variants_ivar"] = dict(mutated["call_variants_ivar"])
@@ -248,13 +260,15 @@ class MarkdupRoutingRulesTests(AuditHelpers, RuleShellTestBase):
             "variants/bowtie2/{sample}.ivar_trim.sorted.bam",
             "reference/genome.fa", "reference/genome.gff"]
         with self.assertRaises(AssertionError):
-            check_consumers(self.CONSUMERS, mutated)
+            assert_routing_wiring(mutated)
         # Revert P2-2 MarkDuplicates input and verify the wiring guard fails.
-        bad_markdup = dict(RULES["markduplicates"])
-        bad_markdup["input"] = ["variants/bowtie2/{sample}.ivar_trim.sorted.bam",
-                                "reference/genome.fa"]
-        self.assertNotIn("pre_markdup.sorted.bam",
-                         " ".join(bad_markdup["input"]))
+        bad_markdup = {k: dict(v) for k, v in RULES.items()}
+        bad_markdup["markduplicates"] = dict(bad_markdup["markduplicates"])
+        bad_markdup["markduplicates"]["input"] = [
+            "variants/bowtie2/{sample}.ivar_trim.sorted.bam",
+            "reference/genome.fa"]
+        with self.assertRaises(AssertionError):
+            assert_routing_wiring(bad_markdup)
 
 
 class BarcodeThresholdRulesTests(AuditHelpers, RuleShellTestBase):
@@ -338,6 +352,11 @@ class BarcodeThresholdRulesTests(AuditHelpers, RuleShellTestBase):
                       when)
         self.assertIn("> config.min_barcode_reads", when)
         self.assertIn("config.platform == 'nanopore'", when)
+        # The engine does not infer an edge from regex_extract(); the producer
+        # must be an explicit dependency or the gate can evaluate before the
+        # count file exists on a clean tree.
+        self.assertIn("barcode_read_count",
+                      RULES["artic_guppyplex"].get("depends_on", []))
         self.assertEqual(RULES["guppyplex_qc"]["output"],
                          ["qc/fail_guppyplex_count_samples_mqc.tsv"])
         self.assertNotIn("fail_guppyplex_count_samples_mqc.tsv",

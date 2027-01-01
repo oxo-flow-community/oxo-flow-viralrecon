@@ -490,9 +490,10 @@ Fixture files: `test/fixtures/samplesheet_nanopore.tsv` and
 barcode, clearing `min_barcode_reads = 100`).
 
 Before guppyplex, `barcode_read_count` counts records in each selected
-barcode directory into `qc/barcode_reads/{sample}.count.txt`, and
-`artic_guppyplex` runs only when that count is strictly greater than
-`min_barcode_reads` (`regex_extract(...) > config.min_barcode_reads`),
+barcode directory into `qc/barcode_reads/{sample}.count.txt`; `artic_guppyplex`
+declares `depends_on = ["barcode_read_count"]` (the engine does not infer an
+edge from `regex_extract()`) and runs only when that count is strictly
+greater than `min_barcode_reads` (`regex_extract(...) > config.min_barcode_reads`),
 matching upstream `workflows/viralrecon.nf:839-851`; low-read barcodes are
 reported by `barcode_qc_manifest` and never enter guppyplex. `guppyplex_qc`
 then computes `qc/fail_guppyplex_count_samples_mqc.tsv` from the actual
@@ -571,8 +572,10 @@ URLs only.
   this MarkDuplicates branch.
 - **Nanopore `min_barcode_reads` gate before guppyplex (P2-3).**
   `barcode_read_count` produces `qc/barcode_reads/{sample}.count.txt`;
-  `artic_guppyplex` runs only when the count is strictly `> min_barcode_reads`
-  (upstream `workflows/viralrecon.nf:839-851`). `guppyplex_qc` derives
+  `artic_guppyplex` declares `depends_on = ["barcode_read_count"]` so the
+  producer is ordered before the runtime gate on a clean tree, and runs only
+  when the count is strictly `> min_barcode_reads` (upstream
+  `workflows/viralrecon.nf:839-851`). `guppyplex_qc` derives
   `qc/fail_guppyplex_count_samples_mqc.tsv` from guppyplex output counts
   `< min_guppyplex_reads`; `artic_minion` and downstream consumers keep the
   strict `reads_count(...) > min_guppyplex_reads` gate

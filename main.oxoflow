@@ -6754,6 +6754,10 @@ description = "Concatenate per-barcode reads with artic guppyplex (upstream ARTI
 # read count > params.min_barcode_reads BEFORE ARTIC_GUPPLYPLEX (strict >;
 # a barcode exactly at the threshold is excluded upstream).
 when = "config.platform == 'nanopore' && regex_extract('qc/barcode_reads/{sample}.count.txt', '^(\\d+)\\s*$', 1) > config.min_barcode_reads"
+# The runtime gate reads the count file produced by barcode_read_count; the
+# engine does not infer a DAG edge from regex_extract(), so declare it
+# explicitly or guppyplex can evaluate its gate before the count exists.
+depends_on = ["barcode_read_count"]
 shell = """
 set -euo pipefail
 mkdir -p fastq

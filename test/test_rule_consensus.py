@@ -215,7 +215,7 @@ class ConsensusCallTests(ConsensusBase):
         self.py_stub("bedtools", CONSENSUS_BEDTOOLS_STUB)
         self.py_stub("bcftools", CONSENSUS_BCFTOOLS_STUB)
         self.write("variants/bowtie2/S1.analysis.sorted.bam", "BAM")
-        self.write("variants/bowtie2/S1.analysis.sorted.bam", "BAM")
+        self.write("variants/bowtie2/S1.analysis.sorted.bam.bai", "BAI")
         self.write("reference/genome.fa", ">custom_contig\nACGTACGTAC\n")
         self.wd.root.joinpath("variants/ivar/consensus/bcftools").mkdir(parents=True, exist_ok=True)
         vcf = self.wd.root / "variants/ivar/consensus/bcftools/S1.filtered.vcf.gz"

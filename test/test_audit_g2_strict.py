@@ -162,8 +162,8 @@ class BamPicardStrictTests(StrictAuditBase):
                 self.assert_absent(wd, outputs)
 
     def test_markduplicates_success_and_failure(self):
-        for rule, inp in (("markduplicates", "variants/bowtie2/S1.ivar_trim.sorted.bam"),
-                          ("markduplicates_wgs", "variants/bowtie2/S1.sorted.bam")):
+        for rule, inp in (("markduplicates", "variants/bowtie2/S1.pre_markdup.sorted.bam"),
+                          ("markduplicates_wgs", "variants/bowtie2/S1.pre_markdup.sorted.bam")):
             with self.subTest(rule=rule):
                 wd = self.new_wd(("picard", PICARD_STUB), ("samtools", SAMTOOLS_STUB))
                 wd.write(inp, "@HD\tVN:1.6\n")
@@ -180,8 +180,8 @@ class BamPicardStrictTests(StrictAuditBase):
                 self.assert_absent(wd, outputs)
 
     def test_picard_metrics_success_and_failure(self):
-        for rule, inp in (("picard_metrics", "variants/bowtie2/S1.ivar_trim.sorted.bam"),
-                          ("picard_metrics_wgs", "variants/bowtie2/S1.sorted.bam")):
+        for rule, inp in (("picard_metrics", "variants/bowtie2/S1.analysis.sorted.bam"),
+                          ("picard_metrics_wgs", "variants/bowtie2/S1.analysis.sorted.bam")):
             with self.subTest(rule=rule):
                 wd = self.new_wd(("picard", PICARD_STUB))
                 wd.write(inp, "@HD\tVN:1.6\n")

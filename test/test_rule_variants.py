@@ -186,7 +186,7 @@ sys.stdout.buffer.write(gzip.compress(data))
 class IvarTrimTests(RuleShellTestBase):
     def _setup(self):
         self.py_stub("ivar", IVAR_STUB)
-        self.write("variants/bowtie2/S1.analysis.sorted.bam", "BAM")
+        self.write("variants/bowtie2/S1.sorted.bam", "BAM")
         self.write("reference/primers.bed", self.wd.read("reference/primers.bed"))
         self.args_log = self.wd.root / "ivar_args.log"
         return {"STUB_ARGS_LOG": str(self.args_log)}
@@ -273,7 +273,7 @@ class BcftoolsVariantTests(RuleShellTestBase):
         self.py_stub("tabix", TABIX_STUB)
         self.py_stub("bgzip", BGZIP_STUB)
         self.write("variants/bowtie2/S1.analysis.sorted.bam", "BAM")
-        self.write("variants/bowtie2/S1.analysis.sorted.bam", "BAM")
+        self.write("variants/bowtie2/S1.analysis.sorted.bam.bai", "BAI")
         self.write("variants/ivar/S1.orig.vcf.gz", "ORIG")
         self.write("reference/genome.fa", ">custom_contig\nACGTACGTAC\n")
         self.args_log = self.wd.root / "bcf_args.log"
@@ -441,7 +441,7 @@ class ConsensusIvarTests(RuleShellTestBase):
         self.py_stub("samtools", SAMTOOLS_STUB)
         self.py_stub("ivar", IVAR_STUB)
         self.write("variants/bowtie2/S1.analysis.sorted.bam", "BAM")
-        self.write("variants/bowtie2/S1.analysis.sorted.bam", "BAM")
+        self.write("variants/bowtie2/S1.analysis.sorted.bam.bai", "BAI")
         self.write("reference/genome.fa", ">custom_contig\nACGTACGTAC\n")
         log = self.wd.root / "args.log"
         if log.exists():

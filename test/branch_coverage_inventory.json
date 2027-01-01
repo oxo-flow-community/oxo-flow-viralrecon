@@ -3,7 +3,7 @@
   "source": {
     "workflow": "main.oxoflow",
     "rule_count": 115,
-    "dependencies": 55,
+    "dependencies": 56,
     "generated_from_rule_file": true
   },
   "summary": {
@@ -3009,7 +3009,9 @@
           "test_audit_p1_remediation.py",
           "test_rule_nanopore.py"
         ],
-        "engine_scenarios": [],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_audit_p1_staging_and_barcode_gate"
+        ],
         "hardened": false
       }
     },
@@ -3029,7 +3031,9 @@
         "shell_test_modules": [
           "test_audit_p1_remediation.py"
         ],
-        "engine_scenarios": [],
+        "engine_scenarios": [
+          "test/check_engine_runs.py:scenario_audit_p1_staging_and_barcode_gate"
+        ],
         "hardened": false
       }
     },

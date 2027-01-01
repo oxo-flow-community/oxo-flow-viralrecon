@@ -2963,32 +2963,83 @@ def scenario_audit_p1_staging_and_barcode_gate(tmp):
     assert run.read("reference/primers.fa") == ">p1\nACGT\n"
     print("PASS engine P1-1 configured references staged and consumed downstream")
 
-    run = MinimalRun(tmp / "barcode_gate")
+    def assert_barcode_case(run, log, reads, expect_guppyplex):
+        assert run.read("qc/barcode_reads/S1.count.txt") == f"{reads}\n"
+        qc = run.path("qc/fail_guppyplex_count_samples_mqc.tsv")
+        assert qc.is_file() and qc.stat().st_size > 0, "guppyplex_qc missing output"
+        qc_text = qc.read_text()
+        if expect_guppyplex:
+            assert run.exists("fastq/S1.fastq.gz"), f"{reads}: guppyplex FASTQ missing"
+            with gzip.open(run.path("fastq/S1.fastq.gz"), "rt") as fh:
+                assert fh.read().startswith("@r1\nACGT")
+            assert log.exists() and "guppyplex" in log.read_text(), \
+                f"{reads}: artic guppyplex not invoked"
+            assert "S1\t1" in qc_text, \
+                f"{reads}: guppyplex_qc did not report stub guppyplex count: {qc_text!r}"
+        else:
+            assert not run.exists("fastq/S1.fastq.gz"), \
+                f"{reads}: guppyplex ran below/at threshold"
+            assert not log.exists(), \
+                f"{reads}: artic invoked below/at threshold: {log.read_text()}"
+            assert qc_text == "Sample\tRead count\n", qc_text
+
+    def run_barcode_case(name, reads, jobs, extra_args, expect_guppyplex):
+        # Producer and consumer start together on a fresh tree: the engine
+        # must order barcode_read_count before artic_guppyplex via the
+        # declared depends_on edge (regex_extract does not create one).
+        run = MinimalRun(tmp / name)
+        log = run.root / "artic.log"
+        run.env["STUB_ARGS_LOG"] = str(log)
+        run.write_stub("artic", ARTIC_GUPPYPLEX_ENGINE_STUB, python=True)
+        run.write_stub("pigz", PIGZ_ENGINE_STUB, python=True)
+        fastq_gz(run.path("test/fixtures/raw_nanopore/barcode1/a.fastq.gz"), reads)
+        wf = run.workflow(
+            ["barcode_read_count", "artic_guppyplex", "guppyplex_qc"],
+            strip_depends=False)
+        run_ok(run, wf, "--arg", "platform=nanopore", *extra_args,
+               samples="first:1", jobs=str(jobs))
+        assert_barcode_case(run, log, reads, expect_guppyplex)
+        return run, wf, log
+
+    for jobs in (1, 2):
+        for reads, expect in ((99, False), (100, False), (101, True)):
+            run_barcode_case(f"barcode_gate_j{jobs}_{reads}",
+                             reads, jobs,
+                             ("--arg", "min_barcode_reads=100"), expect)
+    # Default min_barcode_reads=100 threshold: strict > (99/100 skip, 101 run).
+    for reads, expect in ((99, False), (100, False), (101, True)):
+        run_barcode_case(f"barcode_gate_default_{reads}",
+                         reads, 2, (), expect)
+
+    # Mutation: removing the declared depends_on edge must reproduce the
+    # clean-tree silent skip and therefore fail assert_barcode_case.
+    run = MinimalRun(tmp / "barcode_gate_mutation")
     log = run.root / "artic.log"
     run.env["STUB_ARGS_LOG"] = str(log)
     run.write_stub("artic", ARTIC_GUPPYPLEX_ENGINE_STUB, python=True)
     run.write_stub("pigz", PIGZ_ENGINE_STUB, python=True)
-    fastq_gz(run.path("test/fixtures/raw_nanopore/barcode1/a.fastq.gz"), 50)
-    run_ok(run, run.workflow(["barcode_read_count"]),
-           "--arg", "platform=nanopore", samples="first:1")
-    assert run.read("qc/barcode_reads/S1.count.txt") == "50\n"
-    wf_gp = run.workflow(["artic_guppyplex"])
-    # Below threshold (50 < 100) and equal threshold (100 <= 100) skip.
-    for count, label in ((50, "below"), (100, "equal")):
-        run.write("qc/barcode_reads/S1.count.txt", f"{count}\n")
-        run_ok(run, wf_gp, "--arg", "platform=nanopore",
-               "--arg", "min_barcode_reads=100", samples="first:1")
-        assert not run.exists("fastq/S1.fastq.gz"), label
-        assert not log.exists(), (label, log.read_text())
-    # Above threshold (101 > 100) runs guppyplex.
-    run.write("qc/barcode_reads/S1.count.txt", "101\n")
-    run_ok(run, wf_gp, "--arg", "platform=nanopore",
-           "--arg", "min_barcode_reads=100", samples="first:1")
-    assert run.exists("fastq/S1.fastq.gz")
-    assert "guppyplex" in log.read_text()
-    with gzip.open(run.path("fastq/S1.fastq.gz"), "rt") as fh:
-        assert fh.read().startswith("@r1\nACGT")
-    print("PASS engine P2-3 barcode count > min_barcode_reads gate (50/100 skip, 101 run)")
+    fastq_gz(run.path("test/fixtures/raw_nanopore/barcode1/a.fastq.gz"), 101)
+    wf = run.workflow(
+        ["barcode_read_count", "artic_guppyplex", "guppyplex_qc"],
+        strip_depends=False, filename="mutated_barcode_gate.oxoflow")
+    text = wf.read_text()
+    needle = 'depends_on = ["barcode_read_count"]\n'
+    assert needle in text, "barcode depends_on mutation anchor missing"
+    wf.write_text(text.replace(needle, "", 1))
+    run_ok(run, wf, "--arg", "platform=nanopore",
+           "--arg", "min_barcode_reads=100", samples="first:1", jobs="2")
+    assert run.read("qc/barcode_reads/S1.count.txt") == "101\n"
+    assert not run.exists("fastq/S1.fastq.gz")
+    assert not log.exists()
+    try:
+        assert_barcode_case(run, log, 101, True)
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError(
+            "removing barcode_read_count dependency was not detected")
+    print("PASS engine P2-3 clean-tree barcode gate ordering "
+          "(99/100 skip, 101 run, jobs 1/2, default threshold, mutation)")
 
 
 def main():
