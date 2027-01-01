@@ -11,20 +11,28 @@
 #   variants long table -> MultiQC.
 #
 # Fidelity notes:
-# - Commands mirror the upstream nf-core module scripts byte-for-byte under
-#   default params (upstream `params.*` are reproduced as [config] keys with
-#   identical defaults; process `ext.args` are baked into the shell). Local
-#   correctness fixes over upstream 3.0.0 (strict fail-closed shells, per-run
-#   scratch, read routing, ivar conversion fixes, additional-annotation
-#   paths/formats, nanopore branch fixes) are listed in README "Documented
-#   deviations".
-# - Upstream `withLabel` resource profiles (cpus/memory/time) are baked into
-#   [rules.resources]; envs/*.yaml carry the exact conda pins from the
-#   upstream module environment.yml files.
+# - Commands and flags follow the upstream nf-core module scripts for the
+#   default path (upstream `params.*` are reproduced as [config] keys with
+#   matching defaults; process `ext.args` are baked into the shell). This is
+#   not a byte-for-byte copy: local correctness fixes over upstream 3.0.0
+#   (strict fail-closed shells, per-run scratch, reference staging/routing,
+#   ivar conversion fixes, additional-annotation paths/formats, nanopore
+#   branch fixes) and every resource, env-pin, output and unported-parameter
+#   difference are enumerated in README "Fidelity and deviations".
+# - Resource requests use the upstream `withLabel` profiles for unmerged
+#   rules and documented consolidations for merged rules (for example
+#   `filter_bam_samtools_nanopore` requests 6c/36G/8h for the combined
+#   view/index/stats steps); see README "Fidelity and deviations" for the
+#   resource table.
+# - Envs/*.yaml use channel-qualified exact pins based on the upstream module
+#   environment.yml files, with documented runtime deviations and merged
+#   closures (e.g. MultiQC 1.21, R 4.3.3, consensus Python 3.10/samtools
+#   1.22.1, snpEff htslib 1.22, Pangolin gofasta 1.2.3) listed in README
+#   "Fidelity and deviations".
 # - Merges: processes that run back-to-back inside one upstream subworkflow
 #   (e.g. SAMTOOLS_SORT+SAMTOOLS_INDEX+BAM_STATS_SAMTOOLS) become one rule
-#   whose command runs them sequentially. Every merge is listed in the
-#   README fidelity table.
+#   whose command runs them sequentially. Every merge/resource consolidation
+#   is described in README "Fidelity and deviations".
 # - The default path uses amplicon protocol + iVar variant calling + SPAdes
 #   assembly. The non-default branches are ported as when-gated rules that
 #   mirror the upstream params they toggle (all OFF by default exactly like
@@ -101,12 +109,17 @@ metadata_file = "test/fixtures/samplesheet_nanopore.tsv"
 
 [config]
 # --- Reference files (upstream --fasta / --gff / --primer_bed) ---
-# The port expects uncompressed files at these paths. Set the *_ends_gz keys
-# to true to run the upstream GUNZIP_* steps first (outputs land at the same
-# fixed reference/ paths).
-fasta = "reference/genome.fa"
-gff = "reference/genome.gff"
-primer_bed = "reference/primers.bed"
+# These paths are the ONLY reference sources: stage_fasta/stage_gff/
+# stage_primer_bed (uncompressed) or gunzip_fasta/gunzip_gff/
+# gunzip_primer_bed (when *_ends_gz=true) copy the configured file to the
+# canonical working copies reference/genome.fa, reference/genome.gff and
+# reference/primers.bed consumed by the rest of the workflow. The shipped
+# fixture reference lives under reference/fixtures/ so staging never
+# overwrites the source fixture (upstream prepare_genome_illumina uses the
+# supplied path directly, GUNZIP only when it ends in .gz).
+fasta = "reference/fixtures/genome.fa"
+gff = "reference/fixtures/genome.gff"
+primer_bed = "reference/fixtures/primers.bed"
 fasta_ends_gz = false
 gff_ends_gz = false
 primer_bed_ends_gz = false
@@ -182,15 +195,19 @@ consensus_caller = "bcftools"
 min_mapped_reads = 1000
 ivar_trim_noprimer = false
 ivar_trim_offset = ""
-# upstream params.save_mpileup — when true, call_variants_ivar tees the
-# samtools mpileup stream to variants/ivar/{sample}.mpileup (off by
-# default, exactly like upstream; the port emits an empty placeholder when
-# false so the declared output stays present)
+# upstream params.save_mpileup — when true, save_mpileup_ivar writes the
+# samtools mpileup stream to variants/ivar/{sample}.mpileup and
+# save_mpileup_bcftools writes the bgzipped stream to
+# variants/bcftools/{sample}.orig.mpileup.gz (off by default; no mpileup
+# rule/output is declared or written when false). save_mpileup_bcftools uses
+# a second mpileup pass because oxo-flow has no optional per-output tee; see
+# README "Fidelity and deviations".
 save_mpileup = false
 # upstream params.save_unaligned — documented deviation (NOT gated): upstream
 # passes --un-gz/--un-conc-gz to bowtie2 to publish unmapped FASTQs under
 # variants/bowtie2/unmapped/ when true; the port does not emit that optional
-# output (kept as a config-parity no-op; see README deviation 10). This is
+# output (kept as a config-parity no-op; see README "Fidelity and
+# deviations"). This is
 # unrelated to Kraken2's unclassified reads, which are controlled by the
 # kraken2_*_host_filter flags above and always emitted by the kraken2 rules.
 save_unaligned = false
@@ -250,7 +267,10 @@ skip_cutadapt = false
 skip_noninternal_primers = false
 skip_plasmidid = true
 # upstream params.filter_duplicates (default false) — passed to
-# PICARD_MARKDUPLICATES as REMOVE_DUPLICATES=true when set
+# PICARD_MARKDUPLICATES as REMOVE_DUPLICATES=true when set. When
+# skip_markduplicates=false the marked/filtered BAM is routed as the
+# canonical analysis BAM consumed by variant calling, consensus, mosdepth,
+# Picard metrics and Freyja (upstream workflows/viralrecon.nf:403-411).
 filter_duplicates = false
 # --- Additional annotation (upstream params.additional_annotation; empty =
 #     off. A GFF/GTF to annotate the variants with in addition to the main
@@ -271,10 +291,11 @@ fastq_dir = "test/fixtures/raw_nanopore"
 # pycoQC; empty = no pycoQC (mirrors upstream's null default)
 sequencing_summary = ""
 min_barcode_reads = 100
-# upstream --min_guppyplex_reads: artic_minion is gated on the guppyplex
-# reads_count > min_guppyplex_reads (upstream channel filter); the
-# fail_guppyplex_count TSV in barcode_qc_manifest remains placeholder-header
-# because guppyplex yields are not pre-known before guppyplex runs.
+# upstream --min_guppyplex_reads: artic_minion and downstream nanopore
+# consumers are gated on the guppyplex reads_count > min_guppyplex_reads
+# (upstream channel filter); guppyplex_qc writes the real
+# fail_guppyplex_count_samples_mqc.tsv rows from guppyplex output counts
+# (upstream workflows/viralrecon.nf lines 880-906).
 min_guppyplex_reads = 10
 # upstream params.artic_minion_model / artic_minion_model_dir — when model
 # is empty, artic minion falls back to --model-dir $(which artic)/models
@@ -309,15 +330,127 @@ samples = ["S1", "S2"]
 # ---------------------------------------------------------------------------
 
 [[rules]]
+name = "stage_fasta"
+input = ["{config.fasta}"]
+output = ["reference/genome.fa"]
+description = "Stage the configured reference FASTA at the canonical reference path (upstream PREPARE_GENOME_ILLUMINA fasta channel when not gzipped)"
+# Upstream prepare_genome_illumina uses the supplied fasta path directly and
+# only runs GUNZIP when it ends in .gz (prepare_genome_illumina/main.nf:39-75).
+# This port keeps one canonical path for the downstream graph, so the
+# configured source is validated and copied here instead of every rule
+# hard-wiring the shipped fixture.
+when = "!config.fasta_ends_gz"
+shell = """
+set -euo pipefail
+rm -f -- "{output[0]}"
+[ -f "{input[0]}" ] || { echo "stage_fasta: reference FASTA not found: {input[0]}" 1>&2; exit 1; }
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/stage_fasta.XXXXXX")
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
+cp -- "{input[0]}" "$tmp/genome.fa"
+[ -s "$tmp/genome.fa" ] || { echo "stage_fasta: reference FASTA is empty: {input[0]}" 1>&2; exit 1; }
+first=$(awk 'NF {print; exit}' "$tmp/genome.fa")
+case "$first" in
+    '>'*) ;;
+    *) echo "stage_fasta: not a FASTA file (first non-empty line lacks '>'): {input[0]}" 1>&2; exit 1 ;;
+esac
+mkdir -p -- "$(dirname -- "{output[0]}")"
+mv -- "$tmp/genome.fa" "{output[0]}"
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/coreutils.yaml"
+
+[[rules]]
+name = "stage_gff"
+input = ["{config.gff}"]
+output = ["reference/genome.gff"]
+description = "Stage the configured annotation GFF/GTF at the canonical reference path (upstream PREPARE_GENOME_ILLUMINA gff channel when not gzipped)"
+when = "!config.gff_ends_gz"
+shell = """
+set -euo pipefail
+rm -f -- "{output[0]}"
+[ -f "{input[0]}" ] || { echo "stage_gff: annotation not found: {input[0]}" 1>&2; exit 1; }
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/stage_gff.XXXXXX")
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
+cp -- "{input[0]}" "$tmp/genome.gff"
+[ -s "$tmp/genome.gff" ] || { echo "stage_gff: annotation is empty: {input[0]}" 1>&2; exit 1; }
+awk -F'\\t' 'BEGIN { ok=0 } /^#/ { next } NF >= 8 { ok=1; exit } END { exit !ok }' "$tmp/genome.gff" || {
+    echo "stage_gff: not a GFF3/GTF file (no 8-column feature line): {input[0]}" 1>&2
+    exit 1
+}
+mkdir -p -- "$(dirname -- "{output[0]}")"
+mv -- "$tmp/genome.gff" "{output[0]}"
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/coreutils.yaml"
+
+[[rules]]
+name = "stage_primer_bed"
+input = ["{config.primer_bed}"]
+output = ["reference/primers.bed"]
+description = "Stage the configured primer-scheme BED at the canonical reference path (upstream PREPARE_GENOME_ILLUMINA primer_bed channel when not gzipped)"
+when = "!config.primer_bed_ends_gz"
+shell = """
+set -euo pipefail
+rm -f -- "{output[0]}"
+[ -f "{input[0]}" ] || { echo "stage_primer_bed: primer BED not found: {input[0]}" 1>&2; exit 1; }
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/stage_primer_bed.XXXXXX")
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
+cp -- "{input[0]}" "$tmp/primers.bed"
+[ -s "$tmp/primers.bed" ] || { echo "stage_primer_bed: primer BED is empty: {input[0]}" 1>&2; exit 1; }
+awk -F'\\t' 'BEGIN { ok=0 } /^#/ || /^track/ || /^browser/ { next } NF >= 3 && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ && ($3 + 0) >= ($2 + 0) { ok=1; exit } END { exit !ok }' "$tmp/primers.bed" || {
+    echo "stage_primer_bed: not a valid BED file (no 3-column numeric interval line): {input[0]}" 1>&2
+    exit 1
+}
+mkdir -p -- "$(dirname -- "{output[0]}")"
+mv -- "$tmp/primers.bed" "{output[0]}"
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/coreutils.yaml"
+
+[[rules]]
 name = "gunzip_fasta"
 input = ["{config.fasta}"]
 output = ["reference/genome.fa"]
-description = "Uncompress the reference FASTA (upstream GUNZIP_FASTA)"
+description = "Uncompress the configured reference FASTA (upstream GUNZIP_FASTA)"
 when = "config.fasta_ends_gz"
 shell = """
 set -euo pipefail
-rm -f "{output[0]}"
-gzip -cd {input[0]} > {output[0]}
+rm -f -- "{output[0]}"
+[ -f "{input[0]}" ] || { echo "gunzip_fasta: compressed FASTA not found: {input[0]}" 1>&2; exit 1; }
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gunzip_fasta.XXXXXX")
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
+gzip -t "{input[0]}" || { echo "gunzip_fasta: not a valid gzip file: {input[0]}" 1>&2; exit 1; }
+gzip -cd "{input[0]}" > "$tmp/genome.fa" || { echo "gunzip_fasta: decompression failed: {input[0]}" 1>&2; exit 1; }
+[ -s "$tmp/genome.fa" ] || { echo "gunzip_fasta: decompressed FASTA is empty: {input[0]}" 1>&2; exit 1; }
+first=$(awk 'NF {print; exit}' "$tmp/genome.fa")
+case "$first" in
+    '>'*) ;;
+    *) echo "gunzip_fasta: decompressed file is not FASTA: {input[0]}" 1>&2; exit 1 ;;
+esac
+mkdir -p -- "$(dirname -- "{output[0]}")"
+mv -- "$tmp/genome.fa" "{output[0]}"
 """
 
 [rules.resources]
@@ -332,12 +465,24 @@ conda = "envs/coreutils.yaml"
 name = "gunzip_gff"
 input = ["{config.gff}"]
 output = ["reference/genome.gff"]
-description = "Uncompress the GFF annotation (upstream GUNZIP_GFF)"
+description = "Uncompress the configured annotation GFF/GTF (upstream GUNZIP_GFF)"
 when = "config.gff_ends_gz"
 shell = """
 set -euo pipefail
-rm -f "{output[0]}"
-gzip -cd {input[0]} > {output[0]}
+rm -f -- "{output[0]}"
+[ -f "{input[0]}" ] || { echo "gunzip_gff: compressed annotation not found: {input[0]}" 1>&2; exit 1; }
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gunzip_gff.XXXXXX")
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
+gzip -t "{input[0]}" || { echo "gunzip_gff: not a valid gzip file: {input[0]}" 1>&2; exit 1; }
+gzip -cd "{input[0]}" > "$tmp/genome.gff" || { echo "gunzip_gff: decompression failed: {input[0]}" 1>&2; exit 1; }
+[ -s "$tmp/genome.gff" ] || { echo "gunzip_gff: decompressed annotation is empty: {input[0]}" 1>&2; exit 1; }
+awk -F'\\t' 'BEGIN { ok=0 } /^#/ { next } NF >= 8 { ok=1; exit } END { exit !ok }' "$tmp/genome.gff" || {
+    echo "gunzip_gff: decompressed file is not GFF3/GTF: {input[0]}" 1>&2
+    exit 1
+}
+mkdir -p -- "$(dirname -- "{output[0]}")"
+mv -- "$tmp/genome.gff" "{output[0]}"
 """
 
 [rules.resources]
@@ -352,12 +497,24 @@ conda = "envs/coreutils.yaml"
 name = "gunzip_primer_bed"
 input = ["{config.primer_bed}"]
 output = ["reference/primers.bed"]
-description = "Uncompress the primer BED file (upstream GUNZIP_PRIMER_BED)"
+description = "Uncompress the configured primer BED (upstream GUNZIP_PRIMER_BED)"
 when = "config.primer_bed_ends_gz"
 shell = """
 set -euo pipefail
-rm -f "{output[0]}"
-gzip -cd {input[0]} > {output[0]}
+rm -f -- "{output[0]}"
+[ -f "{input[0]}" ] || { echo "gunzip_primer_bed: compressed primer BED not found: {input[0]}" 1>&2; exit 1; }
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gunzip_primer_bed.XXXXXX")
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
+gzip -t "{input[0]}" || { echo "gunzip_primer_bed: not a valid gzip file: {input[0]}" 1>&2; exit 1; }
+gzip -cd "{input[0]}" > "$tmp/primers.bed" || { echo "gunzip_primer_bed: decompression failed: {input[0]}" 1>&2; exit 1; }
+[ -s "$tmp/primers.bed" ] || { echo "gunzip_primer_bed: decompressed primer BED is empty: {input[0]}" 1>&2; exit 1; }
+awk -F'\\t' 'BEGIN { ok=0 } /^#/ || /^track/ || /^browser/ { next } NF >= 3 && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ && ($3 + 0) >= ($2 + 0) { ok=1; exit } END { exit !ok }' "$tmp/primers.bed" || {
+    echo "gunzip_primer_bed: decompressed file is not BED: {input[0]}" 1>&2
+    exit 1
+}
+mkdir -p -- "$(dirname -- "{output[0]}")"
+mv -- "$tmp/primers.bed" "{output[0]}"
 """
 
 [rules.resources]
@@ -421,6 +578,18 @@ case "$in_rel" in
         ;;
 esac
 rm -rf -- "$out"
+if [ -d "$in" ]; then
+    # upstream prepare_genome_illumina treats a non-.tar.gz kraken2_db path
+    # as a ready directory and passes it straight through; expose the
+    # configured directory at the canonical output path (symlink, so large
+    # databases are not copied) and validate the expected layout.
+    abs_in=$(cd "$in" && pwd -P)
+    ln -s "$abs_in" "$out"
+    [ -d "$out" ] || { echo "untar_kraken2_db: cannot link kraken2_db directory $in" >&2; exit 1; }
+    echo "untar_kraken2_db: using plain kraken2_db directory $in" >&2
+    exit 0
+fi
+[ -f "$in" ] || { echo "untar_kraken2_db: kraken2_db $in is neither a directory nor a tar archive" >&2; exit 1; }
 mkdir -p -- "$out"
 # --no-same-owner = upstream UNTAR ext.args2 (applied to all PREPARE_GENOME
 # UNTAR_* processes); matters when extracting as root from a non-root tarball.
@@ -676,6 +845,12 @@ name = "build_snpeff_db"
 input = ["reference/genome.fa", "reference/genome.gff"]
 output = ["reference/snpeff_db", "reference/snpeff.config"]
 description = "Build the snpEff database from the reference (upstream SNPEFF_BUILD)"
+# upstream modules/local/snpeff/build/main.nf:21-58 derives the DB name from
+# fasta.baseName and dispatches the annotation format: .gtf -> -gtf22 with
+# genes.gtf, anything else -> -gff3 with genes.<extension>. The canonical
+# staged inputs stay reference/genome.fa / reference/genome.gff, so the
+# configured source paths are inspected to mirror that naming (default
+# reference/fixtures/genome.fa + genome.gff -> DB name "genome").
 when = "!config.skip_variants && !config.skip_snpeff"
 shell = """
 set -euo pipefail
@@ -684,6 +859,36 @@ rm -rf -- "{output[0]}" "{output[1]}"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/build_snpeff_db.XXXXXX")
 cleanup_scratch() { rm -rf -- "$tmp"; }
 trap cleanup_scratch EXIT
+# Derive the upstream fasta.baseName / gff.getExtension() from the
+# configured sources (see when comment above).
+cfg_fasta="{config.fasta}"
+cfg_gff="{config.gff}"
+fasta_name="${cfg_fasta##*/}"
+case "$fasta_name" in
+    *.gz|*.GZ) fasta_name="${fasta_name%.*}" ;;
+esac
+db_name="${fasta_name%.*}"
+if [ -z "$db_name" ] || [ "$db_name" = "$fasta_name" ]; then
+    echo "build_snpeff_db: cannot derive a snpEff DB name from fasta path: $cfg_fasta" 1>&2
+    exit 1
+fi
+gff_name="${cfg_gff##*/}"
+case "$gff_name" in
+    *.gz|*.GZ) gff_name="${gff_name%.*}" ;;
+esac
+gff_ext="${gff_name##*.}"
+if [ "$gff_ext" = "$gff_name" ] || [ -z "$gff_ext" ]; then
+    gff_ext="gff"
+fi
+case "$gff_ext" in
+    gtf|GTF)
+        gff_ext="gtf"
+        build_flag="-gtf22"
+        ;;
+    *)
+        build_flag="-gff3"
+        ;;
+esac
 # Stage a self-consistent layout in tmp: the relative links resolve while
 # snpEff builds and after the publish move into reference/.
 genome_src="{input[0]}"
@@ -693,31 +898,31 @@ case "$gff_src" in /*) ;; *) gff_src="$root/$gff_src" ;; esac
 ln -sf "$genome_src" "$tmp/genome.fa"
 ln -sf "$gff_src" "$tmp/genome.gff"
 db="$tmp/snpeff_db"
-mkdir -p "$db/genomes" "$db/genome" "$tmp/work"
-ln -sf ../../genome.fa "$db/genomes/genome.fa"
-ln -sf ../../genome.gff "$db/genome/genes.gff"
-printf 'genome.genome : genome\\n' > "$tmp/snpeff.config"
+mkdir -p "$db/genomes" "$db/$db_name" "$tmp/work"
+ln -sf ../../genome.fa "$db/genomes/$db_name.fa"
+ln -sf ../../genome.gff "$db/$db_name/genes.$gff_ext"
+printf '%s.genome : %s\\n' "$db_name" "$db_name" > "$tmp/snpeff.config"
 # run from a scratch work dir so -config/-dataDir resolve exactly like the
 # upstream SNPEFF_BUILD (absolute paths, no path doubling)
 cd "$tmp/work"
-snpEff \\
-    -Xmx{effective_memory_mb}m \\
-    build \\
-    -config "$tmp/snpeff.config" \\
-    -dataDir "$db" \\
-    -gff3 \\
-    -v \\
-    genome
+snpEff \
+    -Xmx{effective_memory_mb}m \
+    build \
+    -config "$tmp/snpeff.config" \
+    -dataDir "$db" \
+    "$build_flag" \
+    -v \
+    "$db_name"
 cd "$root"
-[ -s "$db/genome/snpEffectPredictor.bin" ] || { echo "build_snpeff_db: snpEff build produced no snpEffectPredictor.bin" 1>&2; exit 1; }
-[ -e "$db/genome/genes.gff" ] || { echo "build_snpeff_db: annotation link missing after build" 1>&2; exit 1; }
-[ -e "$db/genomes/genome.fa" ] || { echo "build_snpeff_db: genome link missing after build" 1>&2; exit 1; }
+[ -s "$db/$db_name/snpEffectPredictor.bin" ] || { echo "build_snpeff_db: snpEff build produced no snpEffectPredictor.bin for DB $db_name ($build_flag)" 1>&2; exit 1; }
+[ -e "$db/$db_name/genes.$gff_ext" ] || { echo "build_snpeff_db: annotation link missing after build" 1>&2; exit 1; }
+[ -e "$db/genomes/$db_name.fa" ] || { echo "build_snpeff_db: genome link missing after build" 1>&2; exit 1; }
 mkdir -p "$root/reference"
 mv -- "$tmp/snpeff.config" "{output[1]}"
 mv -- "$db" "{output[0]}"
-[ -s "{output[0]}/genome/snpEffectPredictor.bin" ] || { echo "build_snpeff_db: published snpEffectPredictor.bin missing/empty" 1>&2; exit 1; }
-[ -e "{output[0]}/genome/genes.gff" ] || { echo "build_snpeff_db: published annotation link broken" 1>&2; exit 1; }
-[ -e "{output[0]}/genomes/genome.fa" ] || { echo "build_snpeff_db: published genome link broken" 1>&2; exit 1; }
+[ -s "{output[0]}/$db_name/snpEffectPredictor.bin" ] || { echo "build_snpeff_db: published snpEffectPredictor.bin missing/empty" 1>&2; exit 1; }
+[ -e "{output[0]}/$db_name/genes.$gff_ext" ] || { echo "build_snpeff_db: published annotation link broken" 1>&2; exit 1; }
+[ -e "{output[0]}/genomes/$db_name.fa" ] || { echo "build_snpeff_db: published genome link broken" 1>&2; exit 1; }
 """
 
 [rules.resources]
@@ -1401,8 +1606,156 @@ time_limit = "8h"
 conda = "envs/samtools.yaml"
 
 [[rules]]
+name = "route_pre_markdup_trimmed"
+input = [
+    "variants/bowtie2/{sample}.ivar_trim.sorted.bam",
+    "variants/bowtie2/{sample}.ivar_trim.sorted.bam.bai",
+]
+output = [
+    "variants/bowtie2/{sample}.pre_markdup.sorted.bam",
+    "variants/bowtie2/{sample}.pre_markdup.sorted.bam.bai",
+]
+description = "Route the primer-trimmed sorted BAM to the pre-MarkDuplicates canonical path (upstream workflows/viralrecon.nf:385-400: ch_bam = BAM_TRIM_PRIMERS_IVAR.out.bam when trimming runs)"
+when = "!config.skip_variants && config.platform != 'nanopore' && !config.skip_ivar_trim && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
+shell = """
+set -euo pipefail
+mkdir -p variants/bowtie2
+rm -f -- "{output[0]}" "{output[1]}"
+[ -s "{input[0]}" ] || { echo "route_pre_markdup_trimmed: missing/empty input BAM {input[0]}" 1>&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "route_pre_markdup_trimmed: missing/empty input BAI {input[1]}" 1>&2; exit 1; }
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/route_pre_markdup_trimmed_{sample}.XXXXXX")
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
+ln "{input[0]}" "$tmp/bam" 2>/dev/null || cp -- "{input[0]}" "$tmp/bam"
+ln "{input[1]}" "$tmp/bai" 2>/dev/null || cp -- "{input[1]}" "$tmp/bai"
+[ -s "$tmp/bam" ] || { echo "route_pre_markdup_trimmed: staged BAM missing/empty" 1>&2; exit 1; }
+[ -s "$tmp/bai" ] || { echo "route_pre_markdup_trimmed: staged BAI missing/empty" 1>&2; exit 1; }
+mv -- "$tmp/bam" "{output[0]}"
+mv -- "$tmp/bai" "{output[1]}"
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/coreutils.yaml"
+
+[[rules]]
+name = "route_pre_markdup_untrimmed"
+input = [
+    "variants/bowtie2/{sample}.sorted.bam",
+    "variants/bowtie2/{sample}.sorted.bam.bai",
+]
+output = [
+    "variants/bowtie2/{sample}.pre_markdup.sorted.bam",
+    "variants/bowtie2/{sample}.pre_markdup.sorted.bam.bai",
+]
+description = "Route the sorted BAM directly to the pre-MarkDuplicates canonical path when primer trimming is skipped or not amplicon (upstream workflows/viralrecon.nf:385-400 leaves ch_bam as sorted.bam)"
+when = "!config.skip_variants && config.platform != 'nanopore' && (config.skip_ivar_trim || config.protocol != 'amplicon') && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
+shell = """
+set -euo pipefail
+mkdir -p variants/bowtie2
+rm -f -- "{output[0]}" "{output[1]}"
+[ -s "{input[0]}" ] || { echo "route_pre_markdup_untrimmed: missing/empty input BAM {input[0]}" 1>&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "route_pre_markdup_untrimmed: missing/empty input BAI {input[1]}" 1>&2; exit 1; }
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/route_pre_markdup_untrimmed_{sample}.XXXXXX")
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
+ln "{input[0]}" "$tmp/bam" 2>/dev/null || cp -- "{input[0]}" "$tmp/bam"
+ln "{input[1]}" "$tmp/bai" 2>/dev/null || cp -- "{input[1]}" "$tmp/bai"
+[ -s "$tmp/bam" ] || { echo "route_pre_markdup_untrimmed: staged BAM missing/empty" 1>&2; exit 1; }
+[ -s "$tmp/bai" ] || { echo "route_pre_markdup_untrimmed: staged BAI missing/empty" 1>&2; exit 1; }
+mv -- "$tmp/bam" "{output[0]}"
+mv -- "$tmp/bai" "{output[1]}"
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/coreutils.yaml"
+
+[[rules]]
+name = "route_analysis_markdup"
+input = [
+    "variants/bowtie2/{sample}.markduplicates.sorted.bam",
+    "variants/bowtie2/{sample}.markduplicates.sorted.bam.bai",
+]
+output = [
+    "variants/bowtie2/{sample}.analysis.sorted.bam",
+    "variants/bowtie2/{sample}.analysis.sorted.bam.bai",
+]
+description = "Route the MarkDuplicates BAM to the canonical analysis BAM consumed by variant calling, consensus, mosdepth, Picard metrics and Freyja (upstream workflows/viralrecon.nf:403-411: ch_bam = BAM_MARKDUPLICATES_PICARD.out.bam)"
+when = "!config.skip_variants && config.platform != 'nanopore' && !config.skip_markduplicates && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
+shell = """
+set -euo pipefail
+mkdir -p variants/bowtie2
+rm -f -- "{output[0]}" "{output[1]}"
+[ -s "{input[0]}" ] || { echo "route_analysis_markdup: missing/empty MarkDuplicates BAM {input[0]}" 1>&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "route_analysis_markdup: missing/empty MarkDuplicates BAI {input[1]}" 1>&2; exit 1; }
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/route_analysis_markdup_{sample}.XXXXXX")
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
+ln "{input[0]}" "$tmp/bam" 2>/dev/null || cp -- "{input[0]}" "$tmp/bam"
+ln "{input[1]}" "$tmp/bai" 2>/dev/null || cp -- "{input[1]}" "$tmp/bai"
+[ -s "$tmp/bam" ] || { echo "route_analysis_markdup: staged BAM missing/empty" 1>&2; exit 1; }
+[ -s "$tmp/bai" ] || { echo "route_analysis_markdup: staged BAI missing/empty" 1>&2; exit 1; }
+mv -- "$tmp/bam" "{output[0]}"
+mv -- "$tmp/bai" "{output[1]}"
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/coreutils.yaml"
+
+[[rules]]
+name = "route_analysis_plain"
+input = [
+    "variants/bowtie2/{sample}.pre_markdup.sorted.bam",
+    "variants/bowtie2/{sample}.pre_markdup.sorted.bam.bai",
+]
+output = [
+    "variants/bowtie2/{sample}.analysis.sorted.bam",
+    "variants/bowtie2/{sample}.analysis.sorted.bam.bai",
+]
+description = "Route the pre-MarkDuplicates BAM to the canonical analysis BAM when skip_markduplicates=true (upstream workflows/viralrecon.nf:403-411 skips BAM_MARKDUPLICATES_PICARD and keeps ch_bam)"
+when = "!config.skip_variants && config.platform != 'nanopore' && config.skip_markduplicates && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
+shell = """
+set -euo pipefail
+mkdir -p variants/bowtie2
+rm -f -- "{output[0]}" "{output[1]}"
+[ -s "{input[0]}" ] || { echo "route_analysis_plain: missing/empty pre-MarkDuplicates BAM {input[0]}" 1>&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "route_analysis_plain: missing/empty pre-MarkDuplicates BAI {input[1]}" 1>&2; exit 1; }
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/route_analysis_plain_{sample}.XXXXXX")
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
+ln "{input[0]}" "$tmp/bam" 2>/dev/null || cp -- "{input[0]}" "$tmp/bam"
+ln "{input[1]}" "$tmp/bai" 2>/dev/null || cp -- "{input[1]}" "$tmp/bai"
+[ -s "$tmp/bam" ] || { echo "route_analysis_plain: staged BAM missing/empty" 1>&2; exit 1; }
+[ -s "$tmp/bai" ] || { echo "route_analysis_plain: staged BAI missing/empty" 1>&2; exit 1; }
+mv -- "$tmp/bam" "{output[0]}"
+mv -- "$tmp/bai" "{output[1]}"
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/coreutils.yaml"
+
+[[rules]]
 name = "markduplicates"
-input = ["variants/bowtie2/{sample}.ivar_trim.sorted.bam", "reference/genome.fa"]
+input = ["variants/bowtie2/{sample}.pre_markdup.sorted.bam", "reference/genome.fa"]
 output = [
     "variants/bowtie2/{sample}.markduplicates.sorted.bam",
     "variants/bowtie2/{sample}.markduplicates.sorted.bam.bai",
@@ -1412,11 +1765,11 @@ output = [
     "variants/bowtie2/picard_metrics/{sample}.markduplicates.sorted.MarkDuplicates.metrics.txt",
 ]
 description = "Mark (and optionally filter) duplicates with Picard, then index and collect stats (upstream BAM_MARKDUPLICATES_PICARD)"
-# upstream BAM_MARKDUPLICATES_PICARD replaces ch_bam so picard_metrics,
-# mosdepth, variant calling etc. all consume the marked BAM; the port
-# keeps the pre-dedup BAM in the main pipeline and publishes the marked
-# BAM alongside (a deliberate simplification — variant calling stays on the
-# pre-dedup BAM)
+# upstream BAM_MARKDUPLICATES_PICARD replaces ch_bam/ch_bai
+# (workflows/viralrecon.nf:403-411) so picard_metrics, mosdepth, variant
+# calling, consensus and Freyja all consume the marked/filtered BAM:
+# route_analysis_markdup routes markduplicates.sorted.bam onto the canonical
+# analysis path, while skip_markduplicates=true uses route_analysis_plain
 when = "!config.skip_variants && !config.skip_markduplicates && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
 shell = """
 set -euo pipefail
@@ -1477,7 +1830,7 @@ conda = "envs/picard.yaml"
 
 [[rules]]
 name = "markduplicates_wgs"
-input = ["variants/bowtie2/{sample}.sorted.bam", "reference/genome.fa"]
+input = ["variants/bowtie2/{sample}.pre_markdup.sorted.bam", "reference/genome.fa"]
 output = [
     "variants/bowtie2/{sample}.markduplicates.sorted.bam",
     "variants/bowtie2/{sample}.markduplicates.sorted.bam.bai",
@@ -1551,7 +1904,7 @@ conda = "envs/picard.yaml"
 
 [[rules]]
 name = "picard_metrics"
-input = ["variants/bowtie2/{sample}.ivar_trim.sorted.bam", "reference/genome.fa"]
+input = ["variants/bowtie2/{sample}.analysis.sorted.bam", "reference/genome.fa"]
 output = [
     "variants/bowtie2/picard_metrics/{sample}.CollectMultipleMetrics.alignment_summary_metrics",
     "variants/bowtie2/picard_metrics/{sample}.CollectMultipleMetrics.base_distribution_by_cycle_metrics",
@@ -1603,7 +1956,7 @@ conda = "envs/picard.yaml"
 
 [[rules]]
 name = "picard_metrics_wgs"
-input = ["variants/bowtie2/{sample}.sorted.bam", "reference/genome.fa"]
+input = ["variants/bowtie2/{sample}.analysis.sorted.bam", "reference/genome.fa"]
 output = [
     "variants/bowtie2/picard_metrics/{sample}.CollectMultipleMetrics.alignment_summary_metrics",
     "variants/bowtie2/picard_metrics/{sample}.CollectMultipleMetrics.base_distribution_by_cycle_metrics",
@@ -1654,21 +2007,24 @@ conda = "envs/picard.yaml"
 
 [[rules]]
 name = "mosdepth_genome"
-input = ["variants/bowtie2/{sample}.ivar_trim.sorted.bam"]
+input = ["variants/bowtie2/{sample}.analysis.sorted.bam"]
 output = [
-    # mosdepth appends its own ".mosdepth." segment to the prefix
-    # (live: the port declared {sample}.mosdepth.summary.txt but the
-    # tool wrote {sample}.mosdepth.mosdepth.summary.txt)
-    "variants/bowtie2/mosdepth/genome/{sample}.mosdepth.mosdepth.summary.txt",
-    "variants/bowtie2/mosdepth/genome/{sample}.mosdepth.mosdepth.global.dist.txt",
-    "variants/bowtie2/mosdepth/genome/{sample}.mosdepth.per-base.bed.gz",
-    "variants/bowtie2/mosdepth/genome/{sample}.mosdepth.regions.bed.gz",
+    "variants/bowtie2/mosdepth/_work/genome/{sample}.mosdepth.summary.txt",
+    "variants/bowtie2/mosdepth/_work/genome/{sample}.mosdepth.global.dist.txt",
+    "variants/bowtie2/mosdepth/_work/genome/{sample}.per-base.bed.gz",
+    "variants/bowtie2/mosdepth/_work/genome/{sample}.regions.bed.gz",
 ]
 description = "Genome-wide coverage with mosdepth (upstream MOSDEPTH_GENOME)"
+# Upstream MOSDEPTH_GENOME runs mosdepth with prefix ${meta.id}:
+# {sample}.mosdepth.summary.txt, {sample}.mosdepth.global.dist.txt,
+# {sample}.per-base.bed.gz and {sample}.regions.bed.gz. The work outputs keep
+# that upstream naming under _work/genome; PLOT_MOSDEPTH_REGIONS_GENOME
+# publishes the upstream layout (summary + *.tsv/pdf) to
+# variants/bowtie2/mosdepth/genome.
 when = "!config.skip_variants && config.platform != 'nanopore' && !config.skip_mosdepth && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
 shell = """
 set -euo pipefail
-mkdir -p variants/bowtie2/mosdepth/genome
+mkdir -p variants/bowtie2/mosdepth/_work/genome
 rm -f -- "{output[0]}" "{output[1]}" "{output[2]}" "{output[3]}"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/mosdepth_genome_{sample}.XXXXXX")
 cleanup_scratch() { rm -rf -- "$tmp"; }
@@ -1677,19 +2033,19 @@ trap cleanup_scratch EXIT
 mosdepth \\
     --threads {threads} \\
     --fast-mode --by 200 \\
-    "$tmp/{sample}.mosdepth" \\
+    "$tmp/{sample}" \\
     {input[0]}
-[ -s "$tmp/{sample}.mosdepth.mosdepth.summary.txt" ] || { echo "mosdepth_genome: missing/empty summary for {sample}" 1>&2; exit 1; }
-awk -F'\\t' 'NR == 1 && $1 == "chrom" {ok=1} END {exit !ok}' "$tmp/{sample}.mosdepth.mosdepth.summary.txt" || { echo "mosdepth_genome: malformed summary for {sample}" 1>&2; exit 1; }
-[ -s "$tmp/{sample}.mosdepth.mosdepth.global.dist.txt" ] || { echo "mosdepth_genome: missing/empty global distribution for {sample}" 1>&2; exit 1; }
-[ -s "$tmp/{sample}.mosdepth.per-base.bed.gz" ] || { echo "mosdepth_genome: missing/empty per-base BED for {sample}" 1>&2; exit 1; }
-gzip -t "$tmp/{sample}.mosdepth.per-base.bed.gz" || { echo "mosdepth_genome: corrupt per-base BED for {sample}" 1>&2; exit 1; }
-[ -s "$tmp/{sample}.mosdepth.regions.bed.gz" ] || { echo "mosdepth_genome: missing/empty regions BED for {sample}" 1>&2; exit 1; }
-gzip -t "$tmp/{sample}.mosdepth.regions.bed.gz" || { echo "mosdepth_genome: corrupt regions BED for {sample}" 1>&2; exit 1; }
-mv -- "$tmp/{sample}.mosdepth.mosdepth.summary.txt" "{output[0]}"
-mv -- "$tmp/{sample}.mosdepth.mosdepth.global.dist.txt" "{output[1]}"
-mv -- "$tmp/{sample}.mosdepth.per-base.bed.gz" "{output[2]}"
-mv -- "$tmp/{sample}.mosdepth.regions.bed.gz" "{output[3]}"
+[ -s "$tmp/{sample}.mosdepth.summary.txt" ] || { echo "mosdepth_genome: missing/empty summary for {sample}" 1>&2; exit 1; }
+awk -F'\\t' 'NR == 1 && $1 == "chrom" {ok=1} END {exit !ok}' "$tmp/{sample}.mosdepth.summary.txt" || { echo "mosdepth_genome: malformed summary for {sample}" 1>&2; exit 1; }
+[ -s "$tmp/{sample}.mosdepth.global.dist.txt" ] || { echo "mosdepth_genome: missing/empty global distribution for {sample}" 1>&2; exit 1; }
+[ -s "$tmp/{sample}.per-base.bed.gz" ] || { echo "mosdepth_genome: missing/empty per-base BED for {sample}" 1>&2; exit 1; }
+gzip -t "$tmp/{sample}.per-base.bed.gz" || { echo "mosdepth_genome: corrupt per-base BED for {sample}" 1>&2; exit 1; }
+[ -s "$tmp/{sample}.regions.bed.gz" ] || { echo "mosdepth_genome: missing/empty regions BED for {sample}" 1>&2; exit 1; }
+gzip -t "$tmp/{sample}.regions.bed.gz" || { echo "mosdepth_genome: corrupt regions BED for {sample}" 1>&2; exit 1; }
+mv -- "$tmp/{sample}.mosdepth.summary.txt" "{output[0]}"
+mv -- "$tmp/{sample}.mosdepth.global.dist.txt" "{output[1]}"
+mv -- "$tmp/{sample}.per-base.bed.gz" "{output[2]}"
+mv -- "$tmp/{sample}.regions.bed.gz" "{output[3]}"
 """
 
 [rules.resources]
@@ -1699,30 +2055,43 @@ time_limit = "8h"
 
 [rules.environment]
 conda = "envs/mosdepth.yaml"
-
 [[rules]]
 name = "mosdepth_genome_wgs"
-input = ["variants/bowtie2/{sample}.sorted.bam"]
+input = ["variants/bowtie2/{sample}.analysis.sorted.bam"]
 output = [
-    "variants/bowtie2/mosdepth/genome/{sample}.mosdepth.mosdepth.summary.txt",
-    "variants/bowtie2/mosdepth/genome/{sample}.mosdepth.mosdepth.global.dist.txt",
-    "variants/bowtie2/mosdepth/genome/{sample}.mosdepth.per-base.bed.gz",
-    "variants/bowtie2/mosdepth/genome/{sample}.mosdepth.regions.bed.gz",
+    "variants/bowtie2/mosdepth/_work/genome/{sample}.mosdepth.summary.txt",
+    "variants/bowtie2/mosdepth/_work/genome/{sample}.mosdepth.global.dist.txt",
+    "variants/bowtie2/mosdepth/_work/genome/{sample}.per-base.bed.gz",
+    "variants/bowtie2/mosdepth/_work/genome/{sample}.regions.bed.gz",
 ]
 description = "Genome-wide coverage with mosdepth on untrimmed reads (upstream MOSDEPTH_GENOME, metagenomic branch)"
 # upstream MOSDEPTH_GENOME runs for both protocols on ch_bam; the wgs
-# branch consumes the untrimmed sorted bam and writes the same canonical
-# mosdepth/genome outputs as mosdepth_genome (mutually-exclusive gates)
+# branch consumes the analysis bam and writes the same canonical
+# mosdepth _work/genome outputs as mosdepth_genome (mutually-exclusive gates)
 when = "!config.skip_variants && !config.skip_mosdepth && config.protocol == 'metagenomic' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
 shell = """
 set -euo pipefail
-mkdir -p variants/bowtie2/mosdepth/genome
-rm -f {output[0]} {output[1]} {output[2]} {output[3]}
+mkdir -p variants/bowtie2/mosdepth/_work/genome
+rm -f -- "{output[0]}" "{output[1]}" "{output[2]}" "{output[3]}"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/mosdepth_genome_wgs_{sample}.XXXXXX")
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
+[ -s "{input[0]}" ] || { echo "mosdepth_genome_wgs: missing/empty BAM {input[0]}" 1>&2; exit 1; }
 mosdepth \\
     --threads {threads} \\
     --fast-mode --by 200 \\
-    variants/bowtie2/mosdepth/genome/{sample}.mosdepth \\
+    "$tmp/{sample}" \\
     {input[0]}
+for ext in mosdepth.summary.txt mosdepth.global.dist.txt per-base.bed.gz regions.bed.gz; do
+    [ -s "$tmp/{sample}.$ext" ] || { echo "mosdepth_genome_wgs: missing/empty $ext for {sample}" 1>&2; exit 1; }
+done
+awk -F'\\t' 'NR == 1 && $1 == "chrom" {ok=1} END {exit !ok}' "$tmp/{sample}.mosdepth.summary.txt" || { echo "mosdepth_genome_wgs: malformed summary for {sample}" 1>&2; exit 1; }
+gzip -t "$tmp/{sample}.per-base.bed.gz" || { echo "mosdepth_genome_wgs: corrupt per-base BED for {sample}" 1>&2; exit 1; }
+gzip -t "$tmp/{sample}.regions.bed.gz" || { echo "mosdepth_genome_wgs: corrupt regions BED for {sample}" 1>&2; exit 1; }
+mv -- "$tmp/{sample}.mosdepth.summary.txt" "{output[0]}"
+mv -- "$tmp/{sample}.mosdepth.global.dist.txt" "{output[1]}"
+mv -- "$tmp/{sample}.per-base.bed.gz" "{output[2]}"
+mv -- "$tmp/{sample}.regions.bed.gz" "{output[3]}"
 """
 
 [rules.resources]
@@ -1732,39 +2101,62 @@ time_limit = "8h"
 
 [rules.environment]
 conda = "envs/mosdepth.yaml"
-
 [[rules]]
 name = "plot_mosdepth_genome"
-input = ["variants/bowtie2/mosdepth/genome/*.regions.bed.gz", "scripts/plot_mosdepth_regions.r"]
-output = [
-    "variants/bowtie2/mosdepth/genome/all_samples.mosdepth.coverage.tsv",
-    "variants/bowtie2/mosdepth/genome/all_samples.mosdepth.heatmap.tsv",
-    "variants/bowtie2/mosdepth/genome/all_samples.mosdepth.heatmap.pdf",
-]
+input = ["variants/bowtie2/mosdepth/_work/genome/*.regions.bed.gz", "scripts/plot_mosdepth_regions.r"]
+output = ["variants/bowtie2/mosdepth/genome"]
 description = "Coverage plots across all samples (upstream PLOT_MOSDEPTH_REGIONS_GENOME)"
 when = "!config.skip_variants && !config.skip_mosdepth"
-depends_on = ["mosdepth_genome", "mosdepth_genome_wgs", "mosdepth_genome_nanopore"]
+depends_on = ["mosdepth_genome", "mosdepth_genome_wgs"]
 shell = """
 set -euo pipefail
 wd=$(pwd)
-outdir="$wd/variants/bowtie2/mosdepth/genome"
-out_cov="$outdir/all_samples.mosdepth.coverage.tsv"
-out_htsv="$outdir/all_samples.mosdepth.heatmap.tsv"
-out_hpdf="$outdir/all_samples.mosdepth.heatmap.pdf"
-rm -f "$out_cov" "$out_htsv" "$out_hpdf" "$outdir/NO_INPUTS.txt"
-mkdir -p "$outdir"
-shopt -s nullglob
-all_beds=(variants/bowtie2/mosdepth/genome/*.mosdepth.regions.bed.gz)
-shopt -u nullglob
-# Production mosdepth outputs are SAMPLE.mosdepth.regions.bed.gz (prefix
-# SAMPLE.mosdepth). Mirror the upstream channel: consume only regions from
-# currently selected samples that passed the min_mapped_reads flagstat gate;
-# unselected/stale/gate-failed beds are dropped like the upstream channel.
+resolve_path() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) printf '%s' "$wd/$1" ;;
+    esac
+}
+assert_not_input() {
+    local out
+    out=$(resolve_path "$1")
+    shift
+    local inp
+    for inp in "$@"; do
+        [ -n "$inp" ] || continue
+        inp=$(resolve_path "$inp")
+        case "$inp" in
+            "$out"|"$out"/*)
+                echo "refusing to clear output $out: input $inp is inside it" 1>&2
+                exit 1
+                ;;
+        esac
+    done
+}
+outdir=$(resolve_path "{output[0]}")
+script=$(resolve_path "{input[1]}")
+glob_matches() {
+    case "$1" in
+        *"*"*|*"?"*|*"["*)
+            compgen -G "$1" | LC_ALL=C sort
+            ;;
+        *)
+            printf '%s\n' "$1"
+            ;;
+    esac
+}
+all_beds=()
+while IFS= read -r f; do
+    all_beds+=("$f")
+done < <(glob_matches "{input[0]}")
+assert_not_input "$outdir" "${all_beds[@]+"${all_beds[@]}"}" "$script"
+rm -rf -- "$outdir"
+[ -s "$script" ] || { echo "plot_mosdepth_genome: missing/empty plot script {input[1]}" 1>&2; exit 1; }
 samples_csv=$(printf '%s' "{config.samples_list}" | tr -d '[:space:]')
 beds=()
 if [ "${#all_beds[@]}" -gt 0 ]; then
     for bed in "${all_beds[@]}"; do
-        samp=$(basename "$bed" .mosdepth.regions.bed.gz)
+        samp=$(basename "$bed" .regions.bed.gz)
         case ",${samples_csv}," in
             *",${samp},"*) ;;
             *) continue ;;
@@ -1782,31 +2174,11 @@ if [ "${#all_beds[@]}" -gt 0 ]; then
 fi
 if [ "${#beds[@]}" -eq 0 ]; then
     # Upstream only launches PLOT_MOSDEPTH_REGIONS when mosdepth produced
-    # regions (e.g. every sample failed min_mapped_reads -> empty channel).
-    # Keep the declared outputs as explicit non-data placeholders.
+    # regions (empty channel -> no plot outputs). The declared output
+    # directory exists but stays empty; no placeholder TSV/PDF is written.
     echo "plot_mosdepth_genome: no regions.bed.gz inputs; upstream plot channel empty" 1>&2
-    printf 'chrom\tstart\tend\tcoverage\tsample\n' > "$out_cov"
-    printf 'sample\tnote\n' > "$out_htsv"
-    printf '%%PDF-1.4\n%% no regions.bed.gz inputs: upstream plot channel empty\n' > "$out_hpdf"
-    printf 'no input regions\n' > "$outdir/NO_INPUTS.txt"
+    mkdir -p -- "$outdir"
     exit 0
-fi
-# Upstream plot_mosdepth_regions.r emits the heatmap only when
-# ncol(dat) == 6 (raw regions width after dropping column 6, plus the
-# sample column) and length(inputs) > 1. mosdepth --by 200 writes
-# 4-column genome regions (chrom start end mean) -> 5 combined columns
-# -> no heatmap for any cohort size; 5-column named regions (amplicon)
-# -> 6 combined columns -> heatmap for multi-sample cohorts.
-raw_ncol=$(set +o pipefail; gzip -cd "${beds[0]}" | awk -F'\\t' 'NF {print NF; exit}')
-[ -n "$raw_ncol" ] || { echo "plot_mosdepth: cannot determine regions columns from ${beds[0]}" 1>&2; exit 1; }
-if [ "$raw_ncol" -eq 6 ]; then
-    eff_ncol=5
-else
-    eff_ncol=$raw_ncol
-fi
-want_heatmap=0
-if [ "${#beds[@]}" -gt 1 ] && [ "$eff_ncol" -eq 5 ]; then
-    want_heatmap=1
 fi
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/oxo-vr-plot-mosdepth-genome.XXXXXX")
 cleanup_scratch() { rm -rf -- "$tmp"; }
@@ -1815,36 +2187,32 @@ input_csv=$(IFS=,; echo "${beds[*]}")
 Rscript "$wd/scripts/plot_mosdepth_regions.r" \\
     --input_files "$input_csv" \\
     --output_dir "$tmp" \\
-    --output_suffix mosdepth_genome \\
-    --input_suffix .mosdepth.regions.bed.gz
-cov="$tmp/all_samples.mosdepth_genome.coverage.tsv"
-htsv="$tmp/all_samples.mosdepth_genome.heatmap.tsv"
-hpdf="$tmp/all_samples.mosdepth_genome.heatmap.pdf"
+    --output_suffix mosdepth \\
+    --input_suffix .regions.bed.gz
+raw_ncol=$(set +o pipefail; gzip -cd "${beds[0]}" | awk -F'\\t' 'NF {print NF; exit}')
+[ -n "$raw_ncol" ] || { echo "plot_mosdepth_genome: cannot determine regions columns from ${beds[0]}" 1>&2; exit 1; }
+if [ "$raw_ncol" -eq 6 ]; then
+    eff_ncol=5
+else
+    eff_ncol=$raw_ncol
+fi
+if [ "${#beds[@]}" -gt 1 ] && [ "$eff_ncol" -eq 5 ]; then
+    [ -s "$tmp/all_samples.mosdepth.heatmap.tsv" ] || { echo "plot_mosdepth_genome: multi-sample heatmap TSV missing" 1>&2; exit 1; }
+    [ -s "$tmp/all_samples.mosdepth.heatmap.pdf" ] || { echo "plot_mosdepth_genome: multi-sample heatmap PDF missing" 1>&2; exit 1; }
+fi
+cov="$tmp/all_samples.mosdepth.coverage.tsv"
 [ -s "$cov" ] || { echo "plot_mosdepth_genome: Rscript produced no coverage TSV" 1>&2; exit 1; }
 [ "$(wc -l < "$cov")" -ge 2 ] || { echo "plot_mosdepth_genome: coverage TSV has no data rows" 1>&2; exit 1; }
 for bed in "${beds[@]}"; do
-    samp=$(basename "$bed" .mosdepth.regions.bed.gz)
-    [ -s "$tmp/${samp}.mosdepth_genome.coverage.tsv" ] || { echo "plot_mosdepth_genome: missing per-sample coverage TSV for $samp" 1>&2; exit 1; }
-    [ -s "$tmp/${samp}.mosdepth_genome.coverage.pdf" ] || { echo "plot_mosdepth_genome: missing per-sample coverage PDF for $samp" 1>&2; exit 1; }
+    samp=$(basename "$bed" .regions.bed.gz)
+    [ -s "$tmp/${samp}.mosdepth.coverage.tsv" ] || { echo "plot_mosdepth_genome: missing per-sample coverage TSV for $samp" 1>&2; exit 1; }
+    [ -s "$tmp/${samp}.mosdepth.coverage.pdf" ] || { echo "plot_mosdepth_genome: missing per-sample coverage PDF for $samp" 1>&2; exit 1; }
+    summary="variants/bowtie2/mosdepth/_work/genome/${samp}.mosdepth.summary.txt"
+    [ -s "$summary" ] || { echo "plot_mosdepth_genome: missing mosdepth summary for $samp" 1>&2; exit 1; }
+    cp -- "$summary" "$tmp/${samp}.mosdepth.summary.txt"
 done
-if [ "$want_heatmap" -eq 1 ]; then
-    [ -s "$htsv" ] || { echo "plot_mosdepth_genome: multi-sample heatmap TSV missing" 1>&2; exit 1; }
-    [ -s "$hpdf" ] || { echo "plot_mosdepth_genome: multi-sample heatmap PDF missing" 1>&2; exit 1; }
-else
-    # Upstream emits no heatmap for single-sample cohorts or 4-column
-    # genome regions (ncol(dat) != 6). R succeeded above; keep clearly
-    # marked non-data sentinels for the declared output paths.
-    if [ ! -s "$htsv" ]; then
-        printf 'sample\tnote\n' > "$htsv"
-    fi
-    if [ ! -s "$hpdf" ]; then
-        printf '%%PDF-1.4\n%% no upstream multi-sample heatmap (single-sample cohort or 4-column genome regions)\n' > "$hpdf"
-    fi
-    [ -s "$htsv" ] && [ -s "$hpdf" ] || { echo "plot_mosdepth_genome: incomplete heatmap sentinel outputs" 1>&2; exit 1; }
-fi
-mv "$cov" "$out_cov"
-mv "$htsv" "$out_htsv"
-mv "$hpdf" "$out_hpdf"
+mkdir -p -- "$outdir"
+cp -a -- "$tmp/." "$outdir/"
 """
 
 [rules.resources]
@@ -1854,22 +2222,20 @@ time_limit = "8h"
 
 [rules.environment]
 conda = "envs/r.yaml"
-
 [[rules]]
 name = "mosdepth_amplicon"
-input = ["variants/bowtie2/{sample}.ivar_trim.sorted.bam", "reference/primers.collapsed.bed"]
+input = ["variants/bowtie2/{sample}.analysis.sorted.bam", "reference/primers.collapsed.bed"]
 output = [
-    # same mosdepth ".mosdepth." naming as mosdepth_genome
-    "variants/bowtie2/mosdepth/amplicon/{sample}.mosdepth.mosdepth.summary.txt",
-    "variants/bowtie2/mosdepth/amplicon/{sample}.mosdepth.mosdepth.global.dist.txt",
-    "variants/bowtie2/mosdepth/amplicon/{sample}.mosdepth.per-base.bed.gz",
-    "variants/bowtie2/mosdepth/amplicon/{sample}.mosdepth.regions.bed.gz",
+    "variants/bowtie2/mosdepth/_work/amplicon/{sample}.mosdepth.summary.txt",
+    "variants/bowtie2/mosdepth/_work/amplicon/{sample}.mosdepth.global.dist.txt",
+    "variants/bowtie2/mosdepth/_work/amplicon/{sample}.per-base.bed.gz",
+    "variants/bowtie2/mosdepth/_work/amplicon/{sample}.regions.bed.gz",
 ]
 description = "Amplicon coverage with mosdepth (upstream MOSDEPTH_AMPLICON)"
 when = "!config.skip_variants && config.platform != 'nanopore' && !config.skip_mosdepth && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
 shell = """
 set -euo pipefail
-mkdir -p variants/bowtie2/mosdepth/amplicon
+mkdir -p variants/bowtie2/mosdepth/_work/amplicon
 rm -f -- "{output[0]}" "{output[1]}" "{output[2]}" "{output[3]}"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/mosdepth_amplicon_{sample}.XXXXXX")
 cleanup_scratch() { rm -rf -- "$tmp"; }
@@ -1880,19 +2246,19 @@ mosdepth \\
     --threads {threads} \\
     --fast-mode --use-median --thresholds 0,1,10,50,100,500 \\
     --by {input[1]} \\
-    "$tmp/{sample}.mosdepth" \\
+    "$tmp/{sample}" \\
     {input[0]}
-[ -s "$tmp/{sample}.mosdepth.mosdepth.summary.txt" ] || { echo "mosdepth_amplicon: missing/empty summary for {sample}" 1>&2; exit 1; }
-awk -F'\\t' 'NR == 1 && $1 == "chrom" {ok=1} END {exit !ok}' "$tmp/{sample}.mosdepth.mosdepth.summary.txt" || { echo "mosdepth_amplicon: malformed summary for {sample}" 1>&2; exit 1; }
-[ -s "$tmp/{sample}.mosdepth.mosdepth.global.dist.txt" ] || { echo "mosdepth_amplicon: missing/empty global distribution for {sample}" 1>&2; exit 1; }
-[ -s "$tmp/{sample}.mosdepth.per-base.bed.gz" ] || { echo "mosdepth_amplicon: missing/empty per-base BED for {sample}" 1>&2; exit 1; }
-gzip -t "$tmp/{sample}.mosdepth.per-base.bed.gz" || { echo "mosdepth_amplicon: corrupt per-base BED for {sample}" 1>&2; exit 1; }
-[ -s "$tmp/{sample}.mosdepth.regions.bed.gz" ] || { echo "mosdepth_amplicon: missing/empty regions BED for {sample}" 1>&2; exit 1; }
-gzip -t "$tmp/{sample}.mosdepth.regions.bed.gz" || { echo "mosdepth_amplicon: corrupt regions BED for {sample}" 1>&2; exit 1; }
-mv -- "$tmp/{sample}.mosdepth.mosdepth.summary.txt" "{output[0]}"
-mv -- "$tmp/{sample}.mosdepth.mosdepth.global.dist.txt" "{output[1]}"
-mv -- "$tmp/{sample}.mosdepth.per-base.bed.gz" "{output[2]}"
-mv -- "$tmp/{sample}.mosdepth.regions.bed.gz" "{output[3]}"
+[ -s "$tmp/{sample}.mosdepth.summary.txt" ] || { echo "mosdepth_amplicon: missing/empty summary for {sample}" 1>&2; exit 1; }
+awk -F'\\t' 'NR == 1 && $1 == "chrom" {ok=1} END {exit !ok}' "$tmp/{sample}.mosdepth.summary.txt" || { echo "mosdepth_amplicon: malformed summary for {sample}" 1>&2; exit 1; }
+[ -s "$tmp/{sample}.mosdepth.global.dist.txt" ] || { echo "mosdepth_amplicon: missing/empty global distribution for {sample}" 1>&2; exit 1; }
+[ -s "$tmp/{sample}.per-base.bed.gz" ] || { echo "mosdepth_amplicon: missing/empty per-base BED for {sample}" 1>&2; exit 1; }
+gzip -t "$tmp/{sample}.per-base.bed.gz" || { echo "mosdepth_amplicon: corrupt per-base BED for {sample}" 1>&2; exit 1; }
+[ -s "$tmp/{sample}.regions.bed.gz" ] || { echo "mosdepth_amplicon: missing/empty regions BED for {sample}" 1>&2; exit 1; }
+gzip -t "$tmp/{sample}.regions.bed.gz" || { echo "mosdepth_amplicon: corrupt regions BED for {sample}" 1>&2; exit 1; }
+mv -- "$tmp/{sample}.mosdepth.summary.txt" "{output[0]}"
+mv -- "$tmp/{sample}.mosdepth.global.dist.txt" "{output[1]}"
+mv -- "$tmp/{sample}.per-base.bed.gz" "{output[2]}"
+mv -- "$tmp/{sample}.regions.bed.gz" "{output[3]}"
 """
 
 [rules.resources]
@@ -1902,39 +2268,62 @@ time_limit = "8h"
 
 [rules.environment]
 conda = "envs/mosdepth.yaml"
-
 [[rules]]
 name = "plot_mosdepth_amplicon"
-input = ["variants/bowtie2/mosdepth/amplicon/*.regions.bed.gz", "scripts/plot_mosdepth_regions.r"]
-output = [
-    "variants/bowtie2/mosdepth/amplicon/all_samples.mosdepth.coverage.tsv",
-    "variants/bowtie2/mosdepth/amplicon/all_samples.mosdepth.heatmap.tsv",
-    "variants/bowtie2/mosdepth/amplicon/all_samples.mosdepth.heatmap.pdf",
-]
+input = ["variants/bowtie2/mosdepth/_work/amplicon/*.regions.bed.gz", "scripts/plot_mosdepth_regions.r"]
+output = ["variants/bowtie2/mosdepth/amplicon"]
 description = "Amplicon coverage plots across all samples (upstream PLOT_MOSDEPTH_REGIONS_AMPLICON)"
 when = "!config.skip_variants && !config.skip_mosdepth && config.protocol == 'amplicon'"
-depends_on = ["mosdepth_amplicon", "mosdepth_amplicon_nanopore"]
+depends_on = ["mosdepth_amplicon"]
 shell = """
 set -euo pipefail
 wd=$(pwd)
-outdir="$wd/variants/bowtie2/mosdepth/amplicon"
-out_cov="$outdir/all_samples.mosdepth.coverage.tsv"
-out_htsv="$outdir/all_samples.mosdepth.heatmap.tsv"
-out_hpdf="$outdir/all_samples.mosdepth.heatmap.pdf"
-rm -f "$out_cov" "$out_htsv" "$out_hpdf" "$outdir/NO_INPUTS.txt"
-mkdir -p "$outdir"
-shopt -s nullglob
-all_beds=(variants/bowtie2/mosdepth/amplicon/*.mosdepth.regions.bed.gz)
-shopt -u nullglob
-# Production mosdepth outputs are SAMPLE.mosdepth.regions.bed.gz (prefix
-# SAMPLE.mosdepth). Mirror the upstream channel: consume only regions from
-# currently selected samples that passed the min_mapped_reads flagstat gate;
-# unselected/stale/gate-failed beds are dropped like the upstream channel.
+resolve_path() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) printf '%s' "$wd/$1" ;;
+    esac
+}
+assert_not_input() {
+    local out
+    out=$(resolve_path "$1")
+    shift
+    local inp
+    for inp in "$@"; do
+        [ -n "$inp" ] || continue
+        inp=$(resolve_path "$inp")
+        case "$inp" in
+            "$out"|"$out"/*)
+                echo "refusing to clear output $out: input $inp is inside it" 1>&2
+                exit 1
+                ;;
+        esac
+    done
+}
+outdir=$(resolve_path "{output[0]}")
+script=$(resolve_path "{input[1]}")
+glob_matches() {
+    case "$1" in
+        *"*"*|*"?"*|*"["*)
+            compgen -G "$1" | LC_ALL=C sort
+            ;;
+        *)
+            printf '%s\n' "$1"
+            ;;
+    esac
+}
+all_beds=()
+while IFS= read -r f; do
+    all_beds+=("$f")
+done < <(glob_matches "{input[0]}")
+assert_not_input "$outdir" "${all_beds[@]+"${all_beds[@]}"}" "$script"
+rm -rf -- "$outdir"
+[ -s "$script" ] || { echo "plot_mosdepth_amplicon: missing/empty plot script {input[1]}" 1>&2; exit 1; }
 samples_csv=$(printf '%s' "{config.samples_list}" | tr -d '[:space:]')
 beds=()
 if [ "${#all_beds[@]}" -gt 0 ]; then
     for bed in "${all_beds[@]}"; do
-        samp=$(basename "$bed" .mosdepth.regions.bed.gz)
+        samp=$(basename "$bed" .regions.bed.gz)
         case ",${samples_csv}," in
             *",${samp},"*) ;;
             *) continue ;;
@@ -1951,31 +2340,9 @@ if [ "${#all_beds[@]}" -gt 0 ]; then
     done
 fi
 if [ "${#beds[@]}" -eq 0 ]; then
-    # Upstream only launches PLOT_MOSDEPTH_REGIONS when MOSDEPTH_AMPLICON
-    # produced regions (e.g. every sample failed min_mapped_reads -> empty
-    # channel). Keep the declared outputs as explicit non-data placeholders.
     echo "plot_mosdepth_amplicon: no regions.bed.gz inputs; upstream plot channel empty" 1>&2
-    printf 'chrom\tstart\tend\tregion\tcoverage\tsample\n' > "$out_cov"
-    printf 'sample\tnote\n' > "$out_htsv"
-    printf '%%PDF-1.4\n%% no regions.bed.gz inputs: upstream plot channel empty\n' > "$out_hpdf"
-    printf 'no input regions\n' > "$outdir/NO_INPUTS.txt"
+    mkdir -p -- "$outdir"
     exit 0
-fi
-# Upstream plot_mosdepth_regions.r emits the heatmap only when
-# ncol(dat) == 6 (raw regions width after dropping column 6, plus the
-# sample column) and length(inputs) > 1: 5-column named amplicon
-# regions -> heatmap for multi-sample cohorts; 4-column genome regions
-# -> never (the genome rule shares this contract).
-raw_ncol=$(set +o pipefail; gzip -cd "${beds[0]}" | awk -F'\\t' 'NF {print NF; exit}')
-[ -n "$raw_ncol" ] || { echo "plot_mosdepth: cannot determine regions columns from ${beds[0]}" 1>&2; exit 1; }
-if [ "$raw_ncol" -eq 6 ]; then
-    eff_ncol=5
-else
-    eff_ncol=$raw_ncol
-fi
-want_heatmap=0
-if [ "${#beds[@]}" -gt 1 ] && [ "$eff_ncol" -eq 5 ]; then
-    want_heatmap=1
 fi
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/oxo-vr-plot-mosdepth-amplicon.XXXXXX")
 cleanup_scratch() { rm -rf -- "$tmp"; }
@@ -1984,36 +2351,32 @@ input_csv=$(IFS=,; echo "${beds[*]}")
 Rscript "$wd/scripts/plot_mosdepth_regions.r" \\
     --input_files "$input_csv" \\
     --output_dir "$tmp" \\
-    --output_suffix mosdepth_amplicon \\
-    --input_suffix .mosdepth.regions.bed.gz
-cov="$tmp/all_samples.mosdepth_amplicon.coverage.tsv"
-htsv="$tmp/all_samples.mosdepth_amplicon.heatmap.tsv"
-hpdf="$tmp/all_samples.mosdepth_amplicon.heatmap.pdf"
+    --output_suffix mosdepth \\
+    --input_suffix .regions.bed.gz
+raw_ncol=$(set +o pipefail; gzip -cd "${beds[0]}" | awk -F'\\t' 'NF {print NF; exit}')
+[ -n "$raw_ncol" ] || { echo "plot_mosdepth_amplicon: cannot determine regions columns from ${beds[0]}" 1>&2; exit 1; }
+if [ "$raw_ncol" -eq 6 ]; then
+    eff_ncol=5
+else
+    eff_ncol=$raw_ncol
+fi
+if [ "${#beds[@]}" -gt 1 ] && [ "$eff_ncol" -eq 5 ]; then
+    [ -s "$tmp/all_samples.mosdepth.heatmap.tsv" ] || { echo "plot_mosdepth_amplicon: multi-sample heatmap TSV missing" 1>&2; exit 1; }
+    [ -s "$tmp/all_samples.mosdepth.heatmap.pdf" ] || { echo "plot_mosdepth_amplicon: multi-sample heatmap PDF missing" 1>&2; exit 1; }
+fi
+cov="$tmp/all_samples.mosdepth.coverage.tsv"
 [ -s "$cov" ] || { echo "plot_mosdepth_amplicon: Rscript produced no coverage TSV" 1>&2; exit 1; }
 [ "$(wc -l < "$cov")" -ge 2 ] || { echo "plot_mosdepth_amplicon: coverage TSV has no data rows" 1>&2; exit 1; }
 for bed in "${beds[@]}"; do
-    samp=$(basename "$bed" .mosdepth.regions.bed.gz)
-    [ -s "$tmp/${samp}.mosdepth_amplicon.coverage.tsv" ] || { echo "plot_mosdepth_amplicon: missing per-sample coverage TSV for $samp" 1>&2; exit 1; }
-    [ -s "$tmp/${samp}.mosdepth_amplicon.coverage.pdf" ] || { echo "plot_mosdepth_amplicon: missing per-sample coverage PDF for $samp" 1>&2; exit 1; }
+    samp=$(basename "$bed" .regions.bed.gz)
+    [ -s "$tmp/${samp}.mosdepth.coverage.tsv" ] || { echo "plot_mosdepth_amplicon: missing per-sample coverage TSV for $samp" 1>&2; exit 1; }
+    [ -s "$tmp/${samp}.mosdepth.coverage.pdf" ] || { echo "plot_mosdepth_amplicon: missing per-sample coverage PDF for $samp" 1>&2; exit 1; }
+    summary="variants/bowtie2/mosdepth/_work/amplicon/${samp}.mosdepth.summary.txt"
+    [ -s "$summary" ] || { echo "plot_mosdepth_amplicon: missing mosdepth summary for $samp" 1>&2; exit 1; }
+    cp -- "$summary" "$tmp/${samp}.mosdepth.summary.txt"
 done
-if [ "$want_heatmap" -eq 1 ]; then
-    [ -s "$htsv" ] || { echo "plot_mosdepth_amplicon: multi-sample heatmap TSV missing" 1>&2; exit 1; }
-    [ -s "$hpdf" ] || { echo "plot_mosdepth_amplicon: multi-sample heatmap PDF missing" 1>&2; exit 1; }
-else
-    # Upstream emits no heatmap for single-sample cohorts or non-amplicon
-    # (4-column) regions. R succeeded above; keep clearly marked non-data
-    # sentinels for the declared output paths.
-    if [ ! -s "$htsv" ]; then
-        printf 'sample\tnote\n' > "$htsv"
-    fi
-    if [ ! -s "$hpdf" ]; then
-        printf '%%PDF-1.4\n%% no upstream multi-sample heatmap (single-sample cohort or non-amplicon regions)\n' > "$hpdf"
-    fi
-    [ -s "$htsv" ] && [ -s "$hpdf" ] || { echo "plot_mosdepth_amplicon: incomplete heatmap sentinel outputs" 1>&2; exit 1; }
-fi
-mv "$cov" "$out_cov"
-mv "$htsv" "$out_htsv"
-mv "$hpdf" "$out_hpdf"
+mkdir -p -- "$outdir"
+cp -a -- "$tmp/." "$outdir/"
 """
 
 [rules.resources]
@@ -2023,14 +2386,9 @@ time_limit = "8h"
 
 [rules.environment]
 conda = "envs/r.yaml"
-
-# ---------------------------------------------------------------------------
-# 6. Freyja lineage deconvolution (upstream BAM_VARIANT_DEMIX_BOOT_FREYJA)
-# ---------------------------------------------------------------------------
-
 [[rules]]
 name = "freyja_variants"
-input = ["variants/bowtie2/{sample}.ivar_trim.sorted.bam", "reference/genome.fa"]
+input = ["variants/bowtie2/{sample}.analysis.sorted.bam", "reference/genome.fa"]
 output = [
     "variants/freyja/variants/{sample}.variants.tsv",
     "variants/freyja/variants/{sample}.depth.tsv",
@@ -2070,7 +2428,7 @@ conda = "envs/freyja.yaml"
 
 [[rules]]
 name = "freyja_variants_wgs"
-input = ["variants/bowtie2/{sample}.sorted.bam", "reference/genome.fa"]
+input = ["variants/bowtie2/{sample}.analysis.sorted.bam", "reference/genome.fa"]
 output = [
     "variants/freyja/variants/{sample}.variants.tsv",
     "variants/freyja/variants/{sample}.depth.tsv",
@@ -2120,31 +2478,39 @@ input = [
 ]
 output = ["variants/freyja/demix/{sample}.tsv"]
 description = "Deconvolute the sample lineage mixture with Freyja (upstream FREYJA_DEMIX)"
-# upstream runs FREYJA_DEMIX for both protocols; when either database path is
-# empty the freyja_demix_updated rule (fed by freyja_update) takes over
+# Upstream FREYJA_DEMIX runs on every mapped sample (bam_variant_demix_boot_freyja
+# has no zero-variant filter); Freyja fails on an empty PASS mutation set, so
+# a 0-PASS sample fails closed here instead of emitting a header-only
+# success file. Scratch output is published atomically only after validation.
 when = "!config.skip_variants && !config.skip_freyja && config.freyja_barcodes != '' && config.freyja_lineages != '' && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads))"
 depends_on = ["filter_bam_samtools_nanopore"]
 shell = """
 set -euo pipefail
 mkdir -p variants/freyja/demix
-# same zero-variant guard as freyja_boot: freyja demix degenerates on
-# the empty mutation set (live) and upstream drops such samples
-n_pass=$(awk -F"\\t" 'NR > 1 && $14 == "TRUE" {n++} END {print n+0}' {input[0]})
+rm -f -- "{output[0]}"
+[ -s "{input[0]}" ] || { echo "freyja_demix: missing/empty variants TSV {input[0]}" 1>&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "freyja_demix: missing/empty depth TSV {input[1]}" 1>&2; exit 1; }
+n_pass=$(awk -F"\t" 'NR > 1 && $14 == "TRUE" {n++} END {print n+0}' "{input[0]}")
 if [ "$n_pass" -eq 0 ]; then
-    echo "0 PASSing variants — emitting the empty freyja demix channel" 1>&2
-    echo -e "lineage\\tabundance" > {output[0]}
-else
-    args=""
-    [ "{config.freyja_depthcutoff}" != "0" ] && args="--depthcutoff {config.freyja_depthcutoff}"
-    freyja \\
-        demix \\
-        $args \\
-        --output {output[0]} \\
-        --barcodes {input[2]} \\
-        --meta {input[3]} \\
-        {input[0]} \\
-        {input[1]}
+    echo "freyja_demix: 0 PASSing variants for {sample} — upstream FREYJA_DEMIX fails on an empty mutation set (no upstream zero-variant drop); failing closed" 1>&2
+    exit 1
 fi
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/freyja_demix_{sample}.XXXXXX")
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
+args=""
+[ "{config.freyja_depthcutoff}" != "0" ] && args="--depthcutoff {config.freyja_depthcutoff}"
+freyja \\
+    demix \\
+    $args \\
+    --output "$tmp/{sample}.tsv" \\
+    --barcodes "{input[2]}" \\
+    --meta "{input[3]}" \\
+    "{input[0]}" \\
+    "{input[1]}"
+[ -s "$tmp/{sample}.tsv" ] || { echo "freyja_demix: freyja demix produced no output for {sample}" 1>&2; exit 1; }
+awk -F'\t' 'NR == 1 && NF >= 2 {ok=1} END {exit !ok}' "$tmp/{sample}.tsv" || { echo "freyja_demix: malformed freyja demix output for {sample}" 1>&2; exit 1; }
+mv -- "$tmp/{sample}.tsv" "{output[0]}"
 """
 
 [rules.resources]
@@ -2164,41 +2530,62 @@ input = [
     "{config.freyja_lineages}",
 ]
 output = [
-    "variants/freyja/bootstrap/{sample}.lineages.csv",
+    "variants/freyja/bootstrap/{sample}_lineages.csv",
     "variants/freyja/bootstrap/{sample}_summarized.csv",
+    "variants/freyja/bootstrap/{sample}_lineages.pdf",
+    "variants/freyja/bootstrap/{sample}_summarized.pdf",
 ]
 description = "Bootstrap the lineage assignment with Freyja (upstream FREYJA_BOOT)"
+# Upstream FREYJA_BOOT (freyja 2.0.1) writes {sample}_lineages.csv,
+# {sample}_summarized.csv and, with --boxplot pdf, {sample}_lineages.pdf /
+# {sample}_summarized.pdf; all four are declared and published here
+# (upstream publishDir pattern *.{tsv,csv,pdf}). A 0-PASS sample fails closed
+# (upstream has no zero-variant drop and Freyja raises on the empty mutation
+# set). Outputs are written in private scratch, validated, then moved.
 when = "!config.skip_variants && !config.skip_freyja && !config.skip_freyja_boot && config.freyja_barcodes != '' && config.freyja_lineages != '' && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads))"
 depends_on = ["filter_bam_samtools_nanopore"]
 shell = """
 set -euo pipefail
 mkdir -p variants/freyja/bootstrap
-# zero-variant samples: freyja boot degenerates on an empty mutation
-# set (live: IndexError inside build_mix_and_depth_arrays — upstream
-# drops such samples via the zero-variant-sample filter, ported as the
-# platform-conditional regex_extract gate on the annotated/consensus
-# consumers). Emit the empty channel.
-n_pass=$(awk -F"\\t" 'NR > 1 && $14 == "TRUE" {n++} END {print n+0}' {input[0]})
+rm -f -- "{output[0]}" "{output[1]}" "{output[2]}" "{output[3]}"
+# clear legacy/renamed boot artifacts from earlier runs so a rerun never
+# leaves undeclared or stale {sample}.boot* / {sample}.lineages.csv files
+rm -f -- "variants/freyja/bootstrap/{sample}_lineages.csv" "variants/freyja/bootstrap/{sample}_summarized.csv" "variants/freyja/bootstrap/{sample}.lineages.pdf" "variants/freyja/bootstrap/{sample}.summarized.pdf" "variants/freyja/bootstrap/{sample}.boot_lineages.csv" "variants/freyja/bootstrap/{sample}.boot_summarized.csv" "variants/freyja/bootstrap/{sample}.boot_lineages.pdf" "variants/freyja/bootstrap/{sample}.boot_summarized.pdf"
+[ -s "{input[0]}" ] || { echo "freyja_boot: missing/empty variants TSV {input[0]}" 1>&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "freyja_boot: missing/empty depth TSV {input[1]}" 1>&2; exit 1; }
+n_pass=$(awk -F"\t" 'NR > 1 && $14 == "TRUE" {n++} END {print n+0}' "{input[0]}")
 if [ "$n_pass" -eq 0 ]; then
-    echo "0 PASSing variants — emitting the empty freyja boot channel" 1>&2
-    echo "lineage,abundance" > {output[0]}
-    echo "lineage,abundance" > {output[1]}
-else
-    args="--boxplot pdf"
-    [ "{config.freyja_depthcutoff}" != "0" ] && args="--depthcutoff {config.freyja_depthcutoff} --boxplot pdf"
-    freyja \\
-        boot \\
-        $args \\
-        --nt {threads} \\
-        --nb {config.freyja_repeats} \\
-        --output_base variants/freyja/bootstrap/{sample}.boot \\
-        --barcodes {input[2]} \\
-        --meta {input[3]} \\
-        {input[0]} \\
-        {input[1]}
-    mv variants/freyja/bootstrap/{sample}.boot_lineages.csv {output[0]}
-    mv variants/freyja/bootstrap/{sample}.boot_summarized.csv {output[1]}
+    echo "freyja_boot: 0 PASSing variants for {sample} — upstream FREYJA_BOOT fails on an empty mutation set (no upstream zero-variant drop); failing closed" 1>&2
+    exit 1
 fi
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/freyja_boot_{sample}.XXXXXX")
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
+args="--boxplot pdf"
+[ "{config.freyja_depthcutoff}" != "0" ] && args="--depthcutoff {config.freyja_depthcutoff} --boxplot pdf"
+freyja \\
+    boot \\
+    $args \\
+    --nt {threads} \\
+    --nb {config.freyja_repeats} \\
+    --output_base "$tmp/{sample}" \\
+    --barcodes "{input[2]}" \\
+    --meta "{input[3]}" \\
+    "{input[0]}" \\
+    "{input[1]}"
+for csv in "$tmp/{sample}_lineages.csv" "$tmp/{sample}_summarized.csv"; do
+    [ -s "$csv" ] || { echo "freyja_boot: freyja boot produced no $(basename "$csv") for {sample}" 1>&2; exit 1; }
+    awk -F, 'NR == 1 && NF >= 1 {ok=1} END {exit !ok}' "$csv" || { echo "freyja_boot: malformed $(basename "$csv") for {sample}" 1>&2; exit 1; }
+done
+for pdf in "$tmp/{sample}_lineages.pdf" "$tmp/{sample}_summarized.pdf"; do
+    [ -s "$pdf" ] || { echo "freyja_boot: freyja boot produced no $(basename "$pdf") for {sample}" 1>&2; exit 1; }
+    [ "$(head -c 5 "$pdf")" = "%PDF-" ] || { echo "freyja_boot: invalid PDF header in $(basename "$pdf") for {sample}" 1>&2; exit 1; }
+    grep -q '%%EOF' "$pdf" || { echo "freyja_boot: incomplete PDF (missing %%EOF) in $(basename "$pdf") for {sample}" 1>&2; exit 1; }
+done
+mv -- "$tmp/{sample}_lineages.csv" "{output[0]}"
+mv -- "$tmp/{sample}_summarized.csv" "{output[1]}"
+mv -- "$tmp/{sample}_lineages.pdf" "{output[2]}"
+mv -- "$tmp/{sample}_summarized.pdf" "{output[3]}"
 """
 
 [rules.resources]
@@ -2263,28 +2650,39 @@ input = [
 ]
 output = ["variants/freyja/demix/{sample}.tsv"]
 description = "Deconvolute the sample lineage mixture with the downloaded Freyja DB (upstream FREYJA_DEMIX after FREYJA_UPDATE)"
+# Upstream FREYJA_DEMIX runs on every mapped sample (bam_variant_demix_boot_freyja
+# has no zero-variant filter); Freyja fails on an empty PASS mutation set, so
+# a 0-PASS sample fails closed here instead of emitting a header-only
+# success file. Scratch output is published atomically only after validation.
 when = "!config.skip_variants && !config.skip_freyja && (config.freyja_barcodes == '' || config.freyja_lineages == '') && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads))"
 depends_on = ["freyja_update", "filter_bam_samtools_nanopore"]
 shell = """
 set -euo pipefail
 mkdir -p variants/freyja/demix
-# same zero-variant guard as freyja_demix (upstream drops such samples)
-n_pass=$(awk -F"\\t" 'NR > 1 && $14 == "TRUE" {n++} END {print n+0}' {input[0]})
+rm -f -- "{output[0]}"
+[ -s "{input[0]}" ] || { echo "freyja_demix_updated: missing/empty variants TSV {input[0]}" 1>&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "freyja_demix_updated: missing/empty depth TSV {input[1]}" 1>&2; exit 1; }
+n_pass=$(awk -F"\t" 'NR > 1 && $14 == "TRUE" {n++} END {print n+0}' "{input[0]}")
 if [ "$n_pass" -eq 0 ]; then
-    echo "0 PASSing variants — emitting the empty freyja demix channel" 1>&2
-    echo -e "lineage\\tabundance" > {output[0]}
-else
-    args=""
-    [ "{config.freyja_depthcutoff}" != "0" ] && args="--depthcutoff {config.freyja_depthcutoff}"
-    freyja \\
-        demix \\
-        $args \\
-        --output {output[0]} \\
-        --barcodes {input[2]} \\
-        --meta {input[3]} \\
-        {input[0]} \\
-        {input[1]}
+    echo "freyja_demix_updated: 0 PASSing variants for {sample} — upstream FREYJA_DEMIX fails on an empty mutation set (no upstream zero-variant drop); failing closed" 1>&2
+    exit 1
 fi
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/freyja_demix_updated_{sample}.XXXXXX")
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
+args=""
+[ "{config.freyja_depthcutoff}" != "0" ] && args="--depthcutoff {config.freyja_depthcutoff}"
+freyja \\
+    demix \\
+    $args \\
+    --output "$tmp/{sample}.tsv" \\
+    --barcodes "{input[2]}" \\
+    --meta "{input[3]}" \\
+    "{input[0]}" \\
+    "{input[1]}"
+[ -s "$tmp/{sample}.tsv" ] || { echo "freyja_demix_updated: freyja demix produced no output for {sample}" 1>&2; exit 1; }
+awk -F'\t' 'NR == 1 && NF >= 2 {ok=1} END {exit !ok}' "$tmp/{sample}.tsv" || { echo "freyja_demix_updated: malformed freyja demix output for {sample}" 1>&2; exit 1; }
+mv -- "$tmp/{sample}.tsv" "{output[0]}"
 """
 
 [rules.resources]
@@ -2304,38 +2702,62 @@ input = [
     "{config.freyja_db_name}/curated_lineages.json",
 ]
 output = [
-    "variants/freyja/bootstrap/{sample}.lineages.csv",
+    "variants/freyja/bootstrap/{sample}_lineages.csv",
     "variants/freyja/bootstrap/{sample}_summarized.csv",
+    "variants/freyja/bootstrap/{sample}_lineages.pdf",
+    "variants/freyja/bootstrap/{sample}_summarized.pdf",
 ]
 description = "Bootstrap the lineage assignment with the downloaded Freyja DB (upstream FREYJA_BOOT after FREYJA_UPDATE)"
+# Upstream FREYJA_BOOT (freyja 2.0.1) writes {sample}_lineages.csv,
+# {sample}_summarized.csv and, with --boxplot pdf, {sample}_lineages.pdf /
+# {sample}_summarized.pdf; all four are declared and published here
+# (upstream publishDir pattern *.{tsv,csv,pdf}). A 0-PASS sample fails closed
+# (upstream has no zero-variant drop and Freyja raises on the empty mutation
+# set). Outputs are written in private scratch, validated, then moved.
 when = "!config.skip_variants && !config.skip_freyja && !config.skip_freyja_boot && (config.freyja_barcodes == '' || config.freyja_lineages == '') && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads && regex_extract('variants/bowtie2/samtools_stats/{sample}.mapped.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads))"
 depends_on = ["freyja_update", "filter_bam_samtools_nanopore"]
 shell = """
 set -euo pipefail
 mkdir -p variants/freyja/bootstrap
-# zero-variant guard: same rationale as freyja_boot (live: IndexError
-# inside build_mix_and_depth_arrays on the empty mutation set)
-n_pass=$(awk -F"\\t" 'NR > 1 && $14 == "TRUE" {n++} END {print n+0}' {input[0]})
+rm -f -- "{output[0]}" "{output[1]}" "{output[2]}" "{output[3]}"
+# clear legacy/renamed boot artifacts from earlier runs so a rerun never
+# leaves undeclared or stale {sample}.boot* / {sample}.lineages.csv files
+rm -f -- "variants/freyja/bootstrap/{sample}_lineages.csv" "variants/freyja/bootstrap/{sample}_summarized.csv" "variants/freyja/bootstrap/{sample}.lineages.pdf" "variants/freyja/bootstrap/{sample}.summarized.pdf" "variants/freyja/bootstrap/{sample}.boot_lineages.csv" "variants/freyja/bootstrap/{sample}.boot_summarized.csv" "variants/freyja/bootstrap/{sample}.boot_lineages.pdf" "variants/freyja/bootstrap/{sample}.boot_summarized.pdf"
+[ -s "{input[0]}" ] || { echo "freyja_boot_updated: missing/empty variants TSV {input[0]}" 1>&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "freyja_boot_updated: missing/empty depth TSV {input[1]}" 1>&2; exit 1; }
+n_pass=$(awk -F"\t" 'NR > 1 && $14 == "TRUE" {n++} END {print n+0}' "{input[0]}")
 if [ "$n_pass" -eq 0 ]; then
-    echo "0 PASSing variants — emitting the empty freyja boot channel" 1>&2
-    echo "lineage,abundance" > {output[0]}
-    echo "lineage,abundance" > {output[1]}
-else
-    args="--boxplot pdf"
-    [ "{config.freyja_depthcutoff}" != "0" ] && args="--depthcutoff {config.freyja_depthcutoff} --boxplot pdf"
-    freyja \\
-        boot \\
-        $args \\
-        --nt {threads} \\
-        --nb {config.freyja_repeats} \\
-        --output_base variants/freyja/bootstrap/{sample}.boot \\
-        --barcodes {input[2]} \\
-        --meta {input[3]} \\
-        {input[0]} \\
-        {input[1]}
-    mv variants/freyja/bootstrap/{sample}.boot_lineages.csv {output[0]}
-    mv variants/freyja/bootstrap/{sample}.boot_summarized.csv {output[1]}
+    echo "freyja_boot_updated: 0 PASSing variants for {sample} — upstream FREYJA_BOOT fails on an empty mutation set (no upstream zero-variant drop); failing closed" 1>&2
+    exit 1
 fi
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/freyja_boot_updated_{sample}.XXXXXX")
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
+args="--boxplot pdf"
+[ "{config.freyja_depthcutoff}" != "0" ] && args="--depthcutoff {config.freyja_depthcutoff} --boxplot pdf"
+freyja \\
+    boot \\
+    $args \\
+    --nt {threads} \\
+    --nb {config.freyja_repeats} \\
+    --output_base "$tmp/{sample}" \\
+    --barcodes "{input[2]}" \\
+    --meta "{input[3]}" \\
+    "{input[0]}" \\
+    "{input[1]}"
+for csv in "$tmp/{sample}_lineages.csv" "$tmp/{sample}_summarized.csv"; do
+    [ -s "$csv" ] || { echo "freyja_boot_updated: freyja boot produced no $(basename "$csv") for {sample}" 1>&2; exit 1; }
+    awk -F, 'NR == 1 && NF >= 1 {ok=1} END {exit !ok}' "$csv" || { echo "freyja_boot_updated: malformed $(basename "$csv") for {sample}" 1>&2; exit 1; }
+done
+for pdf in "$tmp/{sample}_lineages.pdf" "$tmp/{sample}_summarized.pdf"; do
+    [ -s "$pdf" ] || { echo "freyja_boot_updated: freyja boot produced no $(basename "$pdf") for {sample}" 1>&2; exit 1; }
+    [ "$(head -c 5 "$pdf")" = "%PDF-" ] || { echo "freyja_boot_updated: invalid PDF header in $(basename "$pdf") for {sample}" 1>&2; exit 1; }
+    grep -q '%%EOF' "$pdf" || { echo "freyja_boot_updated: incomplete PDF (missing %%EOF) in $(basename "$pdf") for {sample}" 1>&2; exit 1; }
+done
+mv -- "$tmp/{sample}_lineages.csv" "{output[0]}"
+mv -- "$tmp/{sample}_summarized.csv" "{output[1]}"
+mv -- "$tmp/{sample}_lineages.pdf" "{output[2]}"
+mv -- "$tmp/{sample}_summarized.pdf" "{output[3]}"
 """
 
 [rules.resources]
@@ -2346,48 +2768,65 @@ time_limit = "16h"
 [rules.environment]
 conda = "envs/freyja.yaml"
 
-# ---------------------------------------------------------------------------
-# 7. Variant calling (upstream VARIANTS_IVAR subworkflow)
-# ---------------------------------------------------------------------------
-
 [[rules]]
 name = "call_variants_ivar"
-input = ["variants/bowtie2/{sample}.ivar_trim.sorted.bam", "reference/genome.fa", "reference/genome.gff"]
-output = ["variants/ivar/{sample}.tsv", "variants/ivar/{sample}.mpileup"]
+input = ["variants/bowtie2/{sample}.analysis.sorted.bam", "reference/genome.fa", "reference/genome.gff"]
+output = ["variants/ivar/{sample}.tsv"]
 description = "Call intrahost variants with iVar (upstream IVAR_VARIANTS)"
 when = "!config.skip_variants && config.platform != 'nanopore' && config.variant_caller == 'ivar' && config.protocol == 'amplicon' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
 shell = """
 set -euo pipefail
 mkdir -p variants/ivar
-rm -f "{output[0]}" "{output[1]}"
+rm -f "{output[0]}"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/call_variants_ivar_{sample}.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
-mpileup_out="$tmp/{sample}.mpileup"
-mpileup_cmd=(samtools mpileup --ignore-overlaps --count-orphans --no-BAQ --max-depth 0 --min-BQ 0 --reference "{input[1]}" "{input[0]}")
-# upstream params.save_mpileup: tee the mpileup stream to a file; off by
-# default (empty placeholder keeps the declared output present). A literal
-# pipe cannot be stored in a shell variable (it is not re-parsed as an
-# operator), so branch explicitly.
-if [ "{config.save_mpileup}" = "true" ]; then
-    "${mpileup_cmd[@]}" | tee "$mpileup_out" | ivar \\
-        variants \\
-        -t 0.25 -q 20 -m 10 \\
-        -g "{input[2]}" \\
-        -r "{input[1]}" \\
-        -p "$tmp/{sample}"
-else
-    : > "$mpileup_out"
-    "${mpileup_cmd[@]}" | ivar \\
-        variants \\
-        -t 0.25 -q 20 -m 10 \\
-        -g "{input[2]}" \\
-        -r "{input[1]}" \\
-        -p "$tmp/{sample}"
-fi
+# upstream params.save_mpileup is emitted by the separate save_mpileup_ivar
+# rule (upstream IVAR_VARIANTS declares *.mpileup optional: true, so no file
+# exists when save_mpileup=false; this rule never writes an empty placeholder).
+samtools mpileup --ignore-overlaps --count-orphans --no-BAQ --max-depth 0 --min-BQ 0 --reference "{input[1]}" "{input[0]}" | ivar \\
+    variants \\
+    -t 0.25 -q 20 -m 10 \\
+    -g "{input[2]}" \\
+    -r "{input[1]}" \\
+    -p "$tmp/{sample}"
 [ -s "$tmp/{sample}.tsv" ] || { echo "ivar variants produced no TSV" >&2; exit 1; }
 head -n 1 "$tmp/{sample}.tsv" | grep -q '^REGION' || { echo "ivar variants TSV missing header" >&2; exit 1; }
 mv "$tmp/{sample}.tsv" "{output[0]}"
-mv "$mpileup_out" "{output[1]}"
+"""
+
+[rules.resources]
+threads = 6
+memory = "36G"
+time_limit = "8h"
+
+[rules.environment]
+conda = "envs/ivar_mpileup.yaml"
+
+
+[[rules]]
+name = "save_mpileup_ivar"
+input = ["variants/bowtie2/{sample}.analysis.sorted.bam", "reference/genome.fa"]
+output = ["variants/ivar/{sample}.mpileup"]
+description = "Save the samtools mpileup stream for the iVar caller when save_mpileup=true (upstream IVAR_VARIANTS optional *.mpileup output)"
+# Upstream runs IVAR_VARIANTS for the ivar caller on amplicon data and tees
+# the samtools mpileup stream to {sample}.mpileup only when save_mpileup is
+# true. oxo-flow outputs are not per-output optional, so the mpileup is
+# produced by this gated rule with the identical samtools mpileup command;
+# when save_mpileup=false no file is emitted (no zero-byte placeholder).
+when = "!config.skip_variants && config.platform != 'nanopore' && config.variant_caller == 'ivar' && config.protocol == 'amplicon' && config.save_mpileup && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
+shell = """
+set -euo pipefail
+mkdir -p variants/ivar
+rm -f -- "{output[0]}"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/save_mpileup_ivar_{sample}.XXXXXX")
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
+[ -s "{input[0]}" ] || { echo "save_mpileup_ivar: missing/empty BAM {input[0]}" 1>&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "save_mpileup_ivar: missing/empty FASTA {input[1]}" 1>&2; exit 1; }
+samtools mpileup --ignore-overlaps --count-orphans --no-BAQ --max-depth 0 --min-BQ 0 --reference "{input[1]}" "{input[0]}" > "$tmp/{sample}.mpileup"
+[ -s "$tmp/{sample}.mpileup" ] || { echo "save_mpileup_ivar: samtools mpileup produced no output for {sample}" 1>&2; exit 1; }
+awk 'NR == 1 && NF >= 6 {ok=1} END {exit !ok}' "$tmp/{sample}.mpileup" || { echo "save_mpileup_ivar: malformed mpileup output for {sample}" 1>&2; exit 1; }
+mv -- "$tmp/{sample}.mpileup" "{output[0]}"
 """
 
 [rules.resources]
@@ -2400,7 +2839,7 @@ conda = "envs/ivar_mpileup.yaml"
 
 [[rules]]
 name = "call_variants_bcftools"
-input = ["variants/bowtie2/{sample}.ivar_trim.sorted.bam", "reference/genome.fa"]
+input = ["variants/bowtie2/{sample}.analysis.sorted.bam", "reference/genome.fa"]
 output = ["variants/ivar/{sample}.orig.vcf.gz"]
 description = "Call intrahost variants with bcftools on primer-trimmed reads (upstream BCFTOOLS_MPILEUP, amplicon branch)"
 # upstream BCFTOOLS_MPILEUP emits vcf.gz + tbi + stats; the stats only feed
@@ -2442,7 +2881,7 @@ conda = "envs/bcftools.yaml"
 
 [[rules]]
 name = "call_variants_bcftools_wgs"
-input = ["variants/bowtie2/{sample}.sorted.bam", "reference/genome.fa"]
+input = ["variants/bowtie2/{sample}.analysis.sorted.bam", "reference/genome.fa"]
 output = ["variants/ivar/{sample}.orig.vcf.gz"]
 description = "Call intrahost variants with bcftools on untrimmed reads (upstream BCFTOOLS_MPILEUP, metagenomic branch)"
 when = "!config.skip_variants && config.platform != 'nanopore' && config.protocol == 'metagenomic' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
@@ -2465,6 +2904,52 @@ bcftools \\
 [ -s "$tmp/{sample}.orig.vcf.gz" ] || { echo "bcftools produced no VCF" >&2; exit 1; }
 bcftools view -h "$tmp/{sample}.orig.vcf.gz" > /dev/null
 mv "$tmp/{sample}.orig.vcf.gz" "{output[0]}"
+"""
+
+[rules.resources]
+threads = 6
+memory = "36G"
+time_limit = "8h"
+
+[rules.environment]
+conda = "envs/bcftools.yaml"
+
+
+[[rules]]
+name = "save_mpileup_bcftools"
+input = ["variants/bowtie2/{sample}.analysis.sorted.bam", "reference/genome.fa"]
+output = ["variants/bcftools/{sample}.orig.mpileup.gz"]
+description = "Save the bgzipped bcftools mpileup stream when save_mpileup=true (upstream BCFTOOLS_MPILEUP optional *.mpileup.gz output)"
+# Upstream BCFTOOLS_MPILEUP tees the mpileup stream to {sample}.orig.mpileup
+# (then bgzip -> .mpileup.gz) only when save_mpileup is true, for the
+# bcftools-caller amplicon branch and the metagenomic branch. oxo-flow has no
+# per-output optional flag, so this rule re-runs the identical
+# bcftools mpileup command when save_mpileup=true. Deviation: the stream is
+# generated by a second mpileup pass rather than tee'd inside the caller rule
+# (same deterministic output, extra compute); the published path follows
+# upstream's variants/bcftools directory (upstream's publishDir pattern
+# '*.mpileup' does not match the module's own bgzipped *.mpileup.gz output).
+when = "!config.skip_variants && config.platform != 'nanopore' && config.save_mpileup && ((config.variant_caller == 'bcftools' && config.protocol == 'amplicon') || config.protocol == 'metagenomic') && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
+shell = """
+set -euo pipefail
+mkdir -p variants/bcftools
+rm -f -- "{output[0]}"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/save_mpileup_bcftools_{sample}.XXXXXX")
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
+[ -s "{input[0]}" ] || { echo "save_mpileup_bcftools: missing/empty BAM {input[0]}" 1>&2; exit 1; }
+[ -s "{input[1]}" ] || { echo "save_mpileup_bcftools: missing/empty FASTA {input[1]}" 1>&2; exit 1; }
+bcftools \\
+    mpileup \\
+    --fasta-ref "{input[1]}" \\
+    --ignore-overlaps --count-orphans --no-BAQ --max-depth 0 --min-BQ 20 \\
+    --annotate FORMAT/AD,FORMAT/ADF,FORMAT/ADR,FORMAT/DP,FORMAT/SP,INFO/AD,INFO/ADF,INFO/ADR \\
+    "{input[0]}" \\
+    | bgzip -c > "$tmp/{sample}.orig.mpileup.gz"
+[ -s "$tmp/{sample}.orig.mpileup.gz" ] || { echo "save_mpileup_bcftools: bcftools mpileup produced no output for {sample}" 1>&2; exit 1; }
+gzip -t "$tmp/{sample}.orig.mpileup.gz" || { echo "save_mpileup_bcftools: corrupt bgzip output for {sample}" 1>&2; exit 1; }
+awk 'NR == 1 && NF >= 6 {ok=1} END {exit !ok}' <(gzip -cd "$tmp/{sample}.orig.mpileup.gz") || { echo "save_mpileup_bcftools: malformed mpileup output for {sample}" 1>&2; exit 1; }
+mv -- "$tmp/{sample}.orig.mpileup.gz" "{output[0]}"
 """
 
 [rules.resources]
@@ -2720,6 +3205,12 @@ gzip -t "$in0" || { echo "snpeff_ann: corrupt input VCF {input[0]}" 1>&2; exit 1
 [ -s "$in1" ] || { echo "snpeff_ann: missing/empty reference genome {input[1]}" 1>&2; exit 1; }
 [ -d "$in2" ] || { echo "snpeff_ann: missing snpEff database {input[2]}" 1>&2; exit 1; }
 [ -s "$in3" ] || { echo "snpeff_ann: missing snpEff config {input[3]}" 1>&2; exit 1; }
+# DB name comes from the config line written by build_snpeff_db
+# ("<fasta basename>.genome : <fasta basename>", upstream
+# modules/local/snpeff/build/main.nf:47-58) so custom reference basenames
+# annotate against the DB that was actually built.
+db_name=$(awk 'NF { sub(/[.]genome$/, "", $1); print $1; exit }' "$in3")
+[ -n "$db_name" ] || { echo "snpeff_ann: cannot read snpEff DB name from {input[3]}" 1>&2; exit 1; }
 # snpEff writes fixed-name cwd scratch (snpEff_summary.html, ...); each
 # instance runs in a private temp dir so concurrent rules never share it.
 if ! (
@@ -2727,7 +3218,7 @@ if ! (
     # heap = machine-effective memory (upstream hardcodes task.memory.giga 36G)
     snpEff \\
         -Xmx{effective_memory_mb}m \\
-        genome \\
+        "$db_name" \\
         -config "$in3" \\
         -dataDir "$in2" \\
         "$in0" \\
@@ -2993,7 +3484,7 @@ conda = "envs/bcftools.yaml"
 [[rules]]
 name = "consensus_call"
 input = [
-    "variants/bowtie2/{sample}.ivar_trim.sorted.bam",
+    "variants/bowtie2/{sample}.analysis.sorted.bam",
     "variants/ivar/consensus/bcftools/{sample}.filtered.vcf.gz",
     "reference/genome.fa",
 ]
@@ -3082,7 +3573,7 @@ conda = "envs/consensus.yaml"
 [[rules]]
 name = "consensus_call_wgs"
 input = [
-    "variants/bowtie2/{sample}.sorted.bam",
+    "variants/bowtie2/{sample}.analysis.sorted.bam",
     "variants/ivar/consensus/bcftools/{sample}.filtered.vcf.gz",
     "reference/genome.fa",
 ]
@@ -3172,14 +3663,15 @@ conda = "envs/consensus.yaml"
 
 [[rules]]
 name = "consensus_ivar"
-input = ["variants/bowtie2/{sample}.ivar_trim.sorted.bam", "reference/genome.fa"]
+input = ["variants/bowtie2/{sample}.analysis.sorted.bam", "reference/genome.fa"]
 output = ["variants/ivar/consensus/bcftools/{sample}.consensus.fa"]
 description = "Call the consensus sequence with iVar (upstream IVAR_CONSENSUS, amplicon branch)"
 # upstream CONSENSUS_IVAR publishes to variants/<caller>/consensus/ivar; the
 # port writes the canonical consensus path (variants/ivar/consensus/bcftools/)
 # so the shared CONSENSUS_QC rules (quast_consensus, pangolin, nextclade,
 # plot_base_density, nextclade_clade_mqc) work unchanged for either
-# consensus caller — internal path canonicalization, see README fidelity table
+# consensus caller — internal path canonicalization, see README "Fidelity
+# and deviations"
 when = "!config.skip_consensus && config.consensus_caller == 'ivar' && config.protocol == 'amplicon' && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
 shell = """
 set -euo pipefail
@@ -3243,7 +3735,7 @@ conda = "envs/ivar.yaml"
 
 [[rules]]
 name = "consensus_ivar_wgs"
-input = ["variants/bowtie2/{sample}.sorted.bam", "reference/genome.fa"]
+input = ["variants/bowtie2/{sample}.analysis.sorted.bam", "reference/genome.fa"]
 output = ["variants/ivar/consensus/bcftools/{sample}.consensus.fa"]
 description = "Call the consensus sequence with iVar on untrimmed reads (upstream IVAR_CONSENSUS, metagenomic branch)"
 when = "!config.skip_consensus && config.consensus_caller == 'ivar' && config.protocol == 'metagenomic' && config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads"
@@ -3416,7 +3908,8 @@ description = "Assign lineages with Pangolin (upstream PANGOLIN_RUN)"
 # upstream PANGOLIN_RUN uses pango_database when set and PANGOLIN_UPDATEDATA
 # otherwise; when pango_database is empty the pangolin_run_updated rule
 # (fed by pangolin_updatedata) takes over
-when = "!config.skip_consensus && !config.skip_pangolin && config.pango_database != '' && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0))"
+when = "!config.skip_consensus && !config.skip_pangolin && config.pango_database != '' && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && (config.consensus_caller == 'ivar' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)))"
+
 depends_on = ["artic_minion", "bam_sort_index"]
 shell = """
 set -euo pipefail
@@ -3510,7 +4003,8 @@ name = "pangolin_run_updated"
 input = ["variants/ivar/consensus/bcftools/{sample}.consensus.fa", "reference/pangolin_db"]
 output = ["variants/ivar/consensus/bcftools/pangolin/{sample}.pangolin.csv"]
 description = "Assign lineages with the downloaded Pangolin data dir (upstream PANGOLIN_RUN after PANGOLIN_UPDATEDATA)"
-when = "!config.skip_consensus && !config.skip_pangolin && config.pango_database == '' && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0))"
+when = "!config.skip_consensus && !config.skip_pangolin && config.pango_database == '' && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && (config.consensus_caller == 'ivar' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)))"
+
 depends_on = ["pangolin_updatedata", "artic_minion", "bam_sort_index"]
 shell = """
 set -euo pipefail
@@ -3574,7 +4068,8 @@ name = "nextclade"
 input = ["variants/ivar/consensus/bcftools/{sample}.consensus.fa", "reference/nextclade_db"]
 output = ["variants/ivar/consensus/bcftools/nextclade/{sample}.csv"]
 description = "Assign clades with Nextclade (upstream NEXTCLADE_RUN)"
-when = "!config.skip_consensus && !config.skip_nextclade && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0))"
+when = "!config.skip_consensus && !config.skip_nextclade && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && (config.consensus_caller == 'ivar' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)))"
+
 depends_on = ["get_nextclade_dataset", "artic_minion", "bam_sort_index"]
 shell = """
 set -euo pipefail
@@ -3644,7 +4139,8 @@ output = [
     "variants/ivar/consensus/bcftools/base_qc/{sample}.consensus.ACTG_density.pdf",
 ]
 description = "Plot consensus base density (upstream PLOT_BASE_DENSITY)"
-when = "!config.skip_consensus && !config.skip_consensus_plots && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0))"
+when = "!config.skip_consensus && !config.skip_consensus_plots && ((config.platform == 'nanopore' && reads_count('fastq/{sample}.fastq.gz') > config.min_guppyplex_reads) || (config.platform != 'nanopore' && regex_extract('variants/bowtie2/samtools_stats/{sample}.sorted.bam.flagstat', '^(\\d+) \\+ \\d+ mapped \\x28', 1) > config.min_mapped_reads && (config.consensus_caller == 'ivar' || regex_extract('variants/ivar/{sample}.bcftools_stats.txt', 'SN\\s*0\\s*number\\sof\\srecords:\\s*(\\d+)', 1) > 0)))"
+
 depends_on = ["artic_minion", "bam_sort_index"]
 shell = """
 set -euo pipefail
@@ -6085,14 +6581,13 @@ output = [
     "qc/fail_barcodes_no_sample_mqc.tsv",
     "qc/fail_no_barcode_samples_mqc.tsv",
     "qc/fail_barcode_count_samples_mqc.tsv",
-    "qc/fail_guppyplex_count_samples_mqc.tsv",
 ]
-description = "Barcode QC fail tables from the raw barcode dirs (upstream fail_barcodes_no_sample/fail_no_barcode_samples/fail_barcode_count/fail_guppyplex_count)"
+description = "Barcode QC fail tables from the raw barcode dirs (upstream fail_barcodes_no_sample/fail_no_barcode_samples/fail_barcode_count; fail_guppyplex_count is produced by guppyplex_qc from guppyplex outputs)"
 when = "config.platform == 'nanopore'"
 shell = """
 set -euo pipefail
 mkdir -p qc
-rm -f -- "{output[0]}" "{output[1]}" "{output[2]}" "{output[3]}"
+rm -f -- "{output[0]}" "{output[1]}" "{output[2]}"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/barcode_qc_manifest.XXXXXX")
 cleanup_scratch() { rm -rf -- "$tmp"; }
 trap cleanup_scratch EXIT
@@ -6121,7 +6616,6 @@ done
 printf 'Barcode\\tRead count\\n' > "$tmp/fail_barcodes_no_sample_mqc.tsv"
 printf 'Sample\\tMissing barcode\\n' > "$tmp/fail_no_barcode_samples_mqc.tsv"
 printf 'Sample\\tBarcode count\\n' > "$tmp/fail_barcode_count_samples_mqc.tsv"
-printf 'Sample\\tRead count\\n' > "$tmp/fail_guppyplex_count_samples_mqc.tsv"
 # fail_no_barcode_samples / fail_barcode_count: per samplesheet row
 while read -r s b _; do
     [ -n "$s" ] || continue
@@ -6148,13 +6642,61 @@ awk -F'\\t' 'NR == 1 && $1 == "Barcode" && $2 == "Read count" {ok=1} END {exit !
 awk -F'\\t' 'NR == 1 && $1 == "Sample" && $2 == "Missing barcode" {ok=1} END {exit !ok}' "$tmp/fail_no_barcode_samples_mqc.tsv" || { echo "barcode_qc_manifest: malformed fail_no_barcode_samples header" 1>&2; exit 1; }
 [ -s "$tmp/fail_barcode_count_samples_mqc.tsv" ] || { echo "barcode_qc_manifest: missing fail_barcode_count table" 1>&2; exit 1; }
 awk -F'\\t' 'NR == 1 && $1 == "Sample" && $2 == "Barcode count" {ok=1} END {exit !ok}' "$tmp/fail_barcode_count_samples_mqc.tsv" || { echo "barcode_qc_manifest: malformed fail_barcode_count header" 1>&2; exit 1; }
-[ -s "$tmp/fail_guppyplex_count_samples_mqc.tsv" ] || { echo "barcode_qc_manifest: missing fail_guppyplex_count table" 1>&2; exit 1; }
-awk -F'\\t' 'NR == 1 && $1 == "Sample" && $2 == "Read count" {ok=1} END {exit !ok}' "$tmp/fail_guppyplex_count_samples_mqc.tsv" || { echo "barcode_qc_manifest: malformed fail_guppyplex_count header" 1>&2; exit 1; }
-awk -F'\\t' 'FNR > 1 && $2 !~ /^[0-9]+$/ {bad=1} END {exit bad?1:0}' "$tmp/fail_barcodes_no_sample_mqc.tsv" "$tmp/fail_barcode_count_samples_mqc.tsv" "$tmp/fail_guppyplex_count_samples_mqc.tsv" || { echo "barcode_qc_manifest: non-numeric read count in fail table" 1>&2; exit 1; }
+awk -F'\\t' 'FNR > 1 && $2 !~ /^[0-9]+$/ {bad=1} END {exit bad?1:0}' "$tmp/fail_barcodes_no_sample_mqc.tsv" "$tmp/fail_barcode_count_samples_mqc.tsv" || { echo "barcode_qc_manifest: non-numeric read count in fail table" 1>&2; exit 1; }
 mv -- "$tmp/fail_barcodes_no_sample_mqc.tsv" "{output[0]}"
 mv -- "$tmp/fail_no_barcode_samples_mqc.tsv" "{output[1]}"
 mv -- "$tmp/fail_barcode_count_samples_mqc.tsv" "{output[2]}"
-mv -- "$tmp/fail_guppyplex_count_samples_mqc.tsv" "{output[3]}"
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/coreutils.yaml"
+
+[[rules]]
+name = "barcode_read_count"
+input = { path = "{config.fastq_dir}/{meta.barcode}", pattern = "*.fastq.gz" }
+output = ["qc/barcode_reads/{sample}.count.txt"]
+description = "Count raw reads in the sample's barcode directory (upstream workflows/viralrecon.nf:735-840 barcode dir countFastq() feeding the min_barcode_reads filter)"
+# Upstream filters ch_fastq_dirs on dir read count > params.min_barcode_reads
+# BEFORE ARTIC_GUPPLYPLEX (workflows/viralrecon.nf:839-841). The engine's
+# reads_count() only reads a regular file, so this rule materializes the
+# per-barcode count and artic_guppyplex gates on it with regex_extract.
+when = "config.platform == 'nanopore'"
+shell = """
+set -euo pipefail
+mkdir -p qc/barcode_reads
+rm -f -- "{output[0]}"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/barcode_read_count_{sample}.XXXXXX")
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
+dir="{input[0]}"
+[ -d "$dir" ] || { echo "barcode_read_count: missing barcode directory $dir for {sample}" 1>&2; exit 1; }
+nlines=0
+for f in "$dir"/*.fastq.gz "$dir"/*.fastq; do
+    [ -f "$f" ] || continue
+    case "$f" in
+        *.gz)
+            gzip -t "$f" || { echo "barcode_read_count: corrupt FASTQ gzip $f for {sample}" 1>&2; exit 1; }
+            nl=$(gzip -cd "$f" | wc -l)
+            ;;
+        *)
+            nl=$(wc -l < "$f")
+            ;;
+    esac
+    nlines=$((nlines + nl))
+done
+if [ $((nlines % 4)) -ne 0 ]; then
+    echo "barcode_read_count: FASTQ line count $nlines is not a multiple of 4 for {sample} ($dir)" 1>&2
+    exit 1
+fi
+count=$((nlines / 4))
+printf '%s\\n' "$count" > "$tmp/{sample}.count.txt"
+[ -s "$tmp/{sample}.count.txt" ] || { echo "barcode_read_count: failed to write count for {sample}" 1>&2; exit 1; }
+mv -- "$tmp/{sample}.count.txt" "{output[0]}"
 """
 
 [rules.resources]
@@ -6168,13 +6710,13 @@ conda = "envs/coreutils.yaml"
 [[rules]]
 name = "pycoqc"
 input = ["{config.sequencing_summary}"]
-output = ["pycoqc/pycoqc.json"]
+output = ["pycoqc/pycoqc.json", "pycoqc/pycoqc.html"]
 description = "PycoQC on the sequencing summary (upstream PYCOQC)"
 when = "config.platform == 'nanopore' && config.sequencing_summary != '' && !config.skip_pycoqc"
 shell = """
 set -euo pipefail
 mkdir -p pycoqc
-rm -f -- "{output[0]}"
+rm -f -- "{output[0]}" "{output[1]}"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/pycoqc.XXXXXX")
 cleanup_scratch() { rm -rf -- "$tmp"; }
 trap cleanup_scratch EXIT
@@ -6182,19 +6724,23 @@ trap cleanup_scratch EXIT
 # pycoQC 2.5.2 CLI defines --summary_file/-f and --json_outfile/-j
 # (pycoQC/__main__.py; upstream nf-core/pycoqc uses -f/-o/-j). The old
 # --json_output flag does not exist and made real pycoQC exit on an
-# unrecognized argument; the port only declares the JSON output.
+# unrecognized argument; the port declares both upstream outputs (JSON + HTML).
 pycoqc \\
     --summary_file {input[0]} \\
+    --html_outfile "$tmp/pycoqc.html" \\
     --json_outfile "$tmp/pycoqc.json"
 [ -s "$tmp/pycoqc.json" ] || { echo "pycoqc: pycoQC produced no JSON output" 1>&2; exit 1; }
 python -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if isinstance(d, dict) and d else 1)' "$tmp/pycoqc.json" || { echo "pycoqc: invalid or empty JSON output" 1>&2; exit 1; }
+[ -s "$tmp/pycoqc.html" ] || { echo "pycoqc: pycoQC produced no HTML output" 1>&2; exit 1; }
+grep -qi '<html' "$tmp/pycoqc.html" || { echo "pycoqc: HTML output is not an HTML document" 1>&2; exit 1; }
 mv -- "$tmp/pycoqc.json" "{output[0]}"
+mv -- "$tmp/pycoqc.html" "{output[1]}"
 """
 
 [rules.resources]
-threads = 1
-memory = "6G"
-time_limit = "4h"
+threads = 6
+memory = "36G"
+time_limit = "8h"
 
 [rules.environment]
 conda = "envs/pycoqc.yaml"
@@ -6203,8 +6749,11 @@ conda = "envs/pycoqc.yaml"
 name = "artic_guppyplex"
 input = { path = "{config.fastq_dir}/{meta.barcode}", pattern = "*.fastq.gz" }
 output = ["fastq/{sample}.fastq.gz"]
-description = "Concatenate per-barcode reads with artic guppyplex (upstream ARTIC_GUPPLYPLEX)"
-when = "config.platform == 'nanopore'"
+description = "Concatenate per-barcode reads with artic guppyplex (upstream ARTIC_GUPPLYPLEX, after the min_barcode_reads channel filter)"
+# upstream workflows/viralrecon.nf:839-841 filters barcode dirs on
+# read count > params.min_barcode_reads BEFORE ARTIC_GUPPLYPLEX (strict >;
+# a barcode exactly at the threshold is excluded upstream).
+when = "config.platform == 'nanopore' && regex_extract('qc/barcode_reads/{sample}.count.txt', '^(\\d+)\\s*$', 1) > config.min_barcode_reads"
 shell = """
 set -euo pipefail
 mkdir -p fastq
@@ -6229,12 +6778,70 @@ mv "$tmp/{sample}.fastq.gz" "{output[0]}"
 """
 
 [rules.resources]
-threads = 6
-memory = "36G"
-time_limit = "8h"
+threads = 12
+memory = "72G"
+time_limit = "16h"
 
 [rules.environment]
 conda = "envs/artic.yaml"
+
+[[rules]]
+name = "guppyplex_qc"
+input = ["fastq/*.fastq.gz"]
+output = ["qc/fail_guppyplex_count_samples_mqc.tsv"]
+description = "MultiQC fail table of samples whose guppyplex output has fewer than min_guppyplex_reads (upstream workflows/viralrecon.nf:880-906)"
+# Upstream computes this table from ARTIC_GUPPLYPLEX.out.fastq counts:
+# pass > min_guppyplex_reads, fail < min_guppyplex_reads (strict; equal
+# yields neither row). Counts are read from the real guppyplex outputs,
+# not echoed from raw barcode counts.
+when = "config.platform == 'nanopore'"
+shell = """
+set -euo pipefail
+mkdir -p qc
+rm -f -- "{output[0]}"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/guppyplex_qc.XXXXXX")
+cleanup_scratch() { rm -rf -- "$tmp"; }
+trap cleanup_scratch EXIT
+out="$tmp/fail_guppyplex_count_samples_mqc.tsv"
+printf 'Sample\\tRead count\\n' > "$out"
+sample_list_csv=$(printf '%s' "{config.samples_list}" | tr -d '[:space:]')
+old_ifs=$IFS
+IFS=','
+for s in $sample_list_csv; do
+    IFS=$old_ifs
+    [ -n "$s" ] || { IFS=','; continue; }
+    f="fastq/${s}.fastq.gz"
+    if [ ! -f "$f" ]; then
+        IFS=','
+        continue
+    fi
+    gzip -t "$f" || { echo "guppyplex_qc: corrupt guppyplex FASTQ $f for $s" 1>&2; exit 1; }
+    nl=$(gzip -cd "$f" | wc -l)
+    if [ $((nl % 4)) -ne 0 ]; then
+        echo "guppyplex_qc: FASTQ line count $nl is not a multiple of 4 for $s" 1>&2
+        exit 1
+    fi
+    count=$((nl / 4))
+    if [ "$count" -lt {config.min_guppyplex_reads} ]; then
+        printf '%s\\t%s\\n' "$s" "$count" >> "$out"
+    fi
+    IFS=','
+done
+IFS=$old_ifs
+awk -F'\\t' 'NR == 1 && $1 == "Sample" && $2 == "Read count" {ok=1} FNR > 1 && $2 !~ /^[0-9]+$/ {bad=1} END {exit (ok && !bad) ? 0 : 1}' "$out" || {
+    echo "guppyplex_qc: malformed fail_guppyplex_count table" 1>&2
+    exit 1
+}
+mv -- "$out" "{output[0]}"
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+time_limit = "4h"
+
+[rules.environment]
+conda = "envs/coreutils.yaml"
 
 [[rules]]
 name = "kraken2_nanopore"
@@ -6249,7 +6856,8 @@ description = "Kraken2 host filtering on guppyplex reads (upstream KRAKEN2_KRAKE
 # (artic_minion, via nanopore_variants_reads_kraken2) consumes the
 # unclassified reads. The port wires the flag on nanopore too (upstream 3.0.0
 # computes ch_variants_fastq from the unclassified reads but then passes the
-# guppyplex channel to ARTIC_MINION — see README deviation).
+# guppyplex channel to ARTIC_MINION — see README "Fidelity and
+# deviations").
 when = "config.platform == 'nanopore' && !config.skip_kraken2"
 depends_on = ["untar_kraken2_db"]
 shell = """
@@ -6291,9 +6899,9 @@ mv "$tmp/{sample}.report.txt" "{output[1]}"
 """
 
 [rules.resources]
-threads = 6
-memory = "36G"
-time_limit = "8h"
+threads = 12
+memory = "72G"
+time_limit = "16h"
 
 [rules.environment]
 conda = "envs/kraken2.yaml"
@@ -6567,6 +7175,9 @@ mv "$tmp/{sample}.mapped.sorted.bam.idxstats" "{output[4]}"
 """
 
 [rules.resources]
+# consolidated request: upstream runs SAMTOOLS_VIEW + SAMTOOLS_INDEX
+# (process_low 2c/12G/4h) then BAM_STATS_SAMTOOLS (process_single
+# 1c/6G/4h); this single rule covers all subprocesses in one request.
 threads = 6
 memory = "36G"
 time_limit = "8h"
@@ -7052,11 +7663,11 @@ expand_inputs = [
     # The genome summary.txt is kept in addition (feeds the MultiQC mosdepth
     # General Stats table); the inert genome coverage.tsv and the amplicon
     # per-sample summary.txt are deliberately not fed.
-    { pattern = "variants/bowtie2/mosdepth/genome/{sample}.mosdepth.mosdepth.summary.txt", variables = { sample = "config.samples_list" } },
-    { pattern = "variants/bowtie2/mosdepth/genome/{sample}.mosdepth.mosdepth.global.dist.txt", variables = { sample = "config.samples_list" } },
-    { pattern = "variants/bowtie2/mosdepth/amplicon/all_samples.mosdepth.coverage.tsv", variables = {} },
+    { pattern = "variants/bowtie2/mosdepth/_work/genome/{sample}.mosdepth.summary.txt", variables = { sample = "config.samples_list" } },
+    { pattern = "variants/bowtie2/mosdepth/_work/genome/{sample}.mosdepth.global.dist.txt", variables = { sample = "config.samples_list" } },
+    { pattern = "variants/bowtie2/mosdepth/amplicon", variables = {} },
     { pattern = "variants/freyja/demix/{sample}.tsv", variables = { sample = "config.samples_list" } },
-    { pattern = "variants/freyja/bootstrap/{sample}.lineages.csv", variables = { sample = "config.samples_list" } },
+    { pattern = "variants/freyja/bootstrap/{sample}_lineages.csv", variables = { sample = "config.samples_list" } },
     { pattern = "variants/freyja/bootstrap/{sample}_summarized.csv", variables = { sample = "config.samples_list" } },
     { pattern = "variants/ivar/{sample}.variant_counts_mqc.tsv", variables = { sample = "config.samples_list" } },
     { pattern = "variants/ivar/{sample}.bcftools_stats.txt", variables = { sample = "config.samples_list" } },
@@ -7239,11 +7850,11 @@ expand_inputs = [
     # The genome summary.txt is kept in addition (feeds the MultiQC mosdepth
     # General Stats table); the inert genome coverage.tsv and the amplicon
     # per-sample summary.txt are deliberately not fed.
-    { pattern = "variants/bowtie2/mosdepth/genome/{sample}.mosdepth.mosdepth.summary.txt", variables = { sample = "config.samples_list" } },
-    { pattern = "variants/bowtie2/mosdepth/genome/{sample}.mosdepth.mosdepth.global.dist.txt", variables = { sample = "config.samples_list" } },
-    { pattern = "variants/bowtie2/mosdepth/amplicon/all_samples.mosdepth.coverage.tsv", variables = {} },
+    { pattern = "variants/bowtie2/mosdepth/_work/genome/{sample}.mosdepth.summary.txt", variables = { sample = "config.samples_list" } },
+    { pattern = "variants/bowtie2/mosdepth/_work/genome/{sample}.mosdepth.global.dist.txt", variables = { sample = "config.samples_list" } },
+    { pattern = "variants/bowtie2/mosdepth/amplicon", variables = {} },
     { pattern = "variants/freyja/demix/{sample}.tsv", variables = { sample = "config.samples_list" } },
-    { pattern = "variants/freyja/bootstrap/{sample}.lineages.csv", variables = { sample = "config.samples_list" } },
+    { pattern = "variants/freyja/bootstrap/{sample}_lineages.csv", variables = { sample = "config.samples_list" } },
     { pattern = "variants/freyja/bootstrap/{sample}_summarized.csv", variables = { sample = "config.samples_list" } },
     { pattern = "variants/ivar/{sample}.variant_counts_mqc.tsv", variables = { sample = "config.samples_list" } },
     { pattern = "variants/bcftools_stats/{sample}.bcftools.stats.txt", variables = { sample = "config.samples_list" } },
