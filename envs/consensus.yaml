@@ -2,8 +2,9 @@
 # BEDTOOLS_MERGE + BEDTOOLS_MASKFASTA + BCFTOOLS_CONSENSUS +
 # RENAME_FASTA_HEADER). Consolidates the upstream local/make_bed_mask
 # (python 3.9.5 + samtools 1.14), bedtools (2.31.1), bcftools (1.22) and
-# rename_fasta_header (sed 4.9) envs; samtools 1.14 -> 1.22.1 consolidation
-# documented in the README fidelity table.
+# rename_fasta_header (sed 4.9) envs; the python 3.9.5 -> 3.10 and samtools
+# 1.14 -> 1.22.1 consolidation deviations are documented in README
+# "Fidelity and deviations".
 name: consensus
 channels:
   - conda-forge
